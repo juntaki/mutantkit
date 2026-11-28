@@ -90,9 +90,7 @@ enum ConfigurationLoader {
             throw ConfigurationError.unreadable(path: url.path, underlying: error.localizedDescription)
         }
 
-        var configuration = try decode(data, sourceDescription: url.path)
-        try applyEnvironment(environment, rawYAML: data, to: &configuration)
-        return configuration
+        return try resolve(decode(data, sourceDescription: url.path), environment: environment)
     }
 
     /// Decodes a `mutantkit.yml`-shaped YAML string directly, without
@@ -107,27 +105,28 @@ enum ConfigurationLoader {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> Configuration {
         let data = Data(text.utf8)
-        var configuration = try decode(data, sourceDescription: "<generated mutantkit.yml preview>")
-        try applyEnvironment(environment, rawYAML: data, to: &configuration)
-        return configuration
+        return try resolve(decode(data, sourceDescription: "<generated mutantkit.yml preview>"), environment: environment)
     }
 
-    private static func decode(_ data: Data, sourceDescription: String) throws -> Configuration {
-        let configuration: Configuration
+    /// One typed decode of the file's bytes; the file's own explicit-vs-omitted
+    /// information is captured by that same decode (`FileConfiguration`), not
+    /// recovered by parsing the text again.
+    private static func decode(_ data: Data, sourceDescription: String) throws -> FileConfiguration {
+        let file: FileConfiguration
         do {
-            configuration = try YAMLDecoder().decode(Configuration.self, from: data)
+            file = try YAMLDecoder().decode(FileConfiguration.self, from: data)
         } catch {
             throw ConfigurationError.malformed(path: sourceDescription, underlying: "\(error)")
         }
 
-        guard configuration.version == 1 else {
+        guard file.configuration.version == 1 else {
             throw ConfigurationError.unsupportedVersion(
-                path: sourceDescription, found: configuration.version, expected: 1
+                path: sourceDescription, found: file.configuration.version, expected: 1
             )
         }
 
         try validateKeys(data, sourceDescription: sourceDescription)
-        return configuration
+        return file
     }
 
     /// Runs after the typed decode and version check so a legacy-key message or
@@ -163,77 +162,75 @@ enum ConfigurationLoader {
         parent.isEmpty ? source : "\(source) (\(parent))"
     }
 
-    /// Environment sits *below* the config file, so it only fills gaps the file
-    /// left. A CI variable must not silently redirect a run that the checked-in
-    /// config already pinned.
-    ///
-    /// v1 contract (2026-09-12): fail closed, not just "sit below the file."
-    /// An env var this loader recognizes is a deliberate user action once
-    /// set — `MUTANTKIT_WORKERS=abc` or an unknown
-    /// `MUTANTKIT_OPERATOR_PROFILE` value must not be silently discarded in
-    /// favor of a default, the same way a typo in `mutantkit.yml` itself is
-    /// `.malformed`, not a quiet fallback.
-    ///
-    /// `operators.profile` needed a second fix on top of that: unlike
-    /// `scheme`/`destination`/`workers` (all `Optional` in `Configuration`,
-    /// so `== nil` alone distinguishes "the file left this gap" from "the
-    /// file set it"), `OperatorSettings.profile` decodes to `.default`
-    /// whether the file wrote `profile: default` explicitly or omitted the
-    /// key entirely (`OperatorSettings.init(from:)`'s own
-    /// `decodeIfPresent(...) ?? .default`). Comparing the decoded value
-    /// against `.default` cannot tell those two cases apart, so this reads
-    /// `rawYAML` a second time, structurally, only for that one presence
-    /// question — never for the value itself, which still comes from the
-    /// strongly-typed `Configuration` the normal decode already produced.
-    private static func applyEnvironment(
-        _ environment: [String: String], rawYAML: Data, to configuration: inout Configuration
-    ) throws {
-        if configuration.project.scheme == nil, let scheme = environment[EnvironmentKey.scheme] {
-            configuration.project.scheme = scheme
+    /// The file's configuration plus the one fact its typed value cannot
+    /// carry: `OperatorSettings.profile` decodes to `.default` whether the
+    /// file wrote `profile: default` or omitted the key. Captured during the
+    /// single decode, so precedence is resolved from one parsed
+    /// representation.
+    private struct FileConfiguration: Decodable {
+        let configuration: Configuration
+        /// `operators.profile` is present and not null in the file.
+        let operatorsProfileExplicit: Bool
+
+        private enum RootKeys: String, CodingKey { case operators }
+        private enum OperatorKeys: String, CodingKey { case profile }
+
+        init(from decoder: Decoder) throws {
+            configuration = try Configuration(from: decoder)
+            let root = try decoder.container(keyedBy: RootKeys.self)
+            if root.contains(.operators), try !root.decodeNil(forKey: .operators) {
+                let operators = try root.nestedContainer(keyedBy: OperatorKeys.self, forKey: .operators)
+                operatorsProfileExplicit = try operators.contains(.profile) && !operators.decodeNil(forKey: .profile)
+            } else {
+                operatorsProfileExplicit = false
+            }
         }
-        if configuration.project.destination == nil, let destination = environment[EnvironmentKey.destination] {
-            configuration.project.destination = destination
-        }
-        if configuration.execution.workers == nil, let raw = environment[EnvironmentKey.workers] {
-            guard let workers = Int(raw), workers > 0 else {
+    }
+
+    /// The single precedence resolution below the CLI: file > environment >
+    /// defaults (CLI flags are applied last, by `OverrideOptions`). Environment
+    /// sits *below* the config file, so it only fills gaps the file left — a
+    /// CI variable must not silently redirect a run the checked-in config
+    /// already pinned.
+    ///
+    /// Fail closed, uniformly: every recognized variable that is set is
+    /// validated whether or not the file shadows it. A deliberate but
+    /// uninterpretable value (`MUTANTKIT_WORKERS=abc`, an unknown
+    /// `MUTANTKIT_OPERATOR_PROFILE`) is an error, not something that becomes
+    /// harmless only when another source happens to win.
+    private static func resolve(
+        _ file: FileConfiguration, environment: [String: String]
+    ) throws -> Configuration {
+        var configuration = file.configuration
+
+        var workers: Int?
+        if let raw = environment[EnvironmentKey.workers] {
+            guard let parsed = Int(raw), parsed > 0 else {
                 throw ConfigurationError.invalidEnvironmentValue(
                     variable: EnvironmentKey.workers, value: raw,
                     reason: "expected a positive integer"
                 )
             }
-            configuration.execution.workers = workers
+            workers = parsed
         }
+        var profile: OperatorProfile?
         if let raw = environment[EnvironmentKey.profile] {
-            guard let profile = OperatorProfile(rawValue: raw) else {
+            guard let parsed = OperatorProfile(rawValue: raw) else {
                 throw ConfigurationError.invalidEnvironmentValue(
                     variable: EnvironmentKey.profile, value: raw,
                     reason: "expected one of: \(OperatorProfile.allCases.map(\.rawValue).joined(separator: ", "))"
                 )
             }
-            if !configurationExplicitlySetOperatorProfile(rawYAML) {
-                configuration.operators.profile = profile
-            }
+            profile = parsed
         }
-    }
 
-    /// Whether `mutantkit.yml`'s own text names `operators.profile`
-    /// explicitly, independent of what value `Configuration`'s strongly-typed
-    /// decode produced for it. A structural (not string-search) check: walks
-    /// the same YAML `Yams.compose` already parses into a `Node` tree,
-    /// looking only for the key's presence under `operators:`. Malformed or
-    /// unparsable YAML here is never an error condition on its own — `decode`
-    /// above already ran the real, error-surfacing decode against the same
-    /// bytes, so if that succeeded, this structural walk failing to confirm
-    /// presence is treated as "not present" rather than duplicating that
-    /// error path.
-    private static func configurationExplicitlySetOperatorProfile(_ rawYAML: Data) -> Bool {
-        guard let yamlText = String(data: rawYAML, encoding: .utf8),
-              let root = try? Yams.compose(yaml: yamlText),
-              case let .mapping(topLevel) = root,
-              let operatorsNode = topLevel["operators"],
-              case let .mapping(operatorsMapping) = operatorsNode
-        else { return false }
-        return operatorsMapping["profile"] != nil
+        if configuration.project.scheme == nil { configuration.project.scheme = environment[EnvironmentKey.scheme] }
+        if configuration.project.destination == nil {
+            configuration.project.destination = environment[EnvironmentKey.destination]
+        }
+        if configuration.execution.workers == nil { configuration.execution.workers = workers }
+        if !file.operatorsProfileExplicit, let profile { configuration.operators.profile = profile }
+        return configuration
     }
 
     /// The starting config `init` writes. Commented, because a config file the

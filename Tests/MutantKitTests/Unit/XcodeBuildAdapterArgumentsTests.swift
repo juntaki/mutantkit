@@ -139,19 +139,19 @@ struct XcodeBuildAdapterDerivedDataPathTests {
 
     @Test("No configured path resolves under the workspace's own .mutantkit directory")
     func defaultsUnderWorkspace() {
-        let path = adapter(derivedDataPath: nil).derivedDataPath(in: Self.workspace)
+        let path = adapter(derivedDataPath: nil).invocationShape.derivedDataPath(in: Self.workspace)
         #expect(path.path == Self.workspace.appendingPathComponent(".mutantkit/DerivedData").path)
     }
 
     @Test("A relative configured path resolves against the workspace")
     func relativePathResolvesAgainstWorkspace() {
-        let path = adapter(derivedDataPath: "Build/DD").derivedDataPath(in: Self.workspace)
+        let path = adapter(derivedDataPath: "Build/DD").invocationShape.derivedDataPath(in: Self.workspace)
         #expect(path.path == Self.workspace.appendingPathComponent("Build/DD").path)
     }
 
     @Test("An absolute configured path is still returned unchanged, as a defensive fallback")
     func absolutePathFallsBackToItself() {
-        let path = adapter(derivedDataPath: "/tmp/SharedDerivedData").derivedDataPath(in: Self.workspace)
+        let path = adapter(derivedDataPath: "/tmp/SharedDerivedData").invocationShape.derivedDataPath(in: Self.workspace)
         #expect(path.path == "/tmp/SharedDerivedData")
     }
 }

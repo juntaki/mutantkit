@@ -59,7 +59,7 @@ struct RunCommandTestAdapterResolutionTests {
             base: base, priorityStoreURL: priorityStoreURL
         )
         #expect(adapter is PrioritizingTestAdapter, "must wrap in the serial early-abort adapter, not hand back the raw base")
-        #expect(store == nil, "the runner has no wave loop to consult a store for here")
+        #expect(store != nil, "the runner learns from verified outcomes even without a wave loop")
     }
 
     @Test("No testBatchSize configured: falls back to PrioritizingTestAdapter even for a batchable adapter")
@@ -70,7 +70,7 @@ struct RunCommandTestAdapterResolutionTests {
             base: base, priorityStoreURL: priorityStoreURL
         )
         #expect(adapter is PrioritizingTestAdapter)
-        #expect(store == nil)
+        #expect(store != nil)
     }
 
     // MARK: - PrioritizingTestAdapter.wouldWrap

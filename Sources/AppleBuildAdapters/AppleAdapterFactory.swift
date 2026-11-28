@@ -14,7 +14,7 @@ public enum AppleAdapterFactory {
     public struct Resolution: Sendable {
         public let adapter: any ProjectAdapter
         /// The layout `adapter` was built with, once one is resolved (see
-        /// `withSandboxLayout(_:configuration:projectRoot:)`).
+        /// `withSandboxLayout(_:resolution:configuration:)`).
         public let sandboxLayout: SandboxLayout?
         /// The invocation context `adapter` was built from; consumers read
         /// root, package directory, container, scheme and destination here.
@@ -51,16 +51,11 @@ public enum AppleAdapterFactory {
         let resolvedDestination = try await resolveDestinationIfNeeded(
             for: detection, configuration: configuration, in: directory
         )
-        return Resolution(
-            adapter: adapter(
-                for: detection, configuration: configuration, projectRoot: directory,
-                resolvedDestination: resolvedDestination
-            ),
-            context: ResolvedInvocationContext(
-                projectRoot: directory, projectPath: configuration.project.path, detection: detection,
-                scheme: configuration.project.scheme, resolvedDestination: resolvedDestination
-            )
+        let context = ResolvedInvocationContext(
+            projectRoot: directory, projectPath: configuration.project.path, detection: detection,
+            scheme: configuration.project.scheme, resolvedDestination: resolvedDestination
         )
+        return Resolution(adapter: adapter(for: context, configuration: configuration), context: context)
     }
 
     /// Resolves an adapter using a destination already resolved by an
@@ -83,42 +78,35 @@ public enum AppleAdapterFactory {
         let completed = try await DestinationResolver.completingForReplay(
             resolvedDestination, using: SimulatorPool(workingDirectory: directory)
         )
-        return Resolution(
-            adapter: adapter(
-                for: detection, configuration: configuration, projectRoot: directory,
-                resolvedDestination: completed
-            ),
-            context: ResolvedInvocationContext(
-                projectRoot: directory, projectPath: configuration.project.path, detection: detection,
-                scheme: configuration.project.scheme, resolvedDestination: completed
-            )
+        let context = ResolvedInvocationContext(
+            projectRoot: directory, projectPath: configuration.project.path, detection: detection,
+            scheme: configuration.project.scheme, resolvedDestination: completed
         )
+        return Resolution(adapter: adapter(for: context, configuration: configuration), context: context)
     }
 
     /// Builds the adapter for an already-known kind.
     ///
-    /// - Parameter projectRoot: the real project root. The adapter needs it to
-    ///   re-resolve the project file against each sandbox; without it, builds
-    ///   would read the user's unmutated sources.
+    /// The adapter re-resolves `context`'s container against each sandbox
+    /// (relative to `context.projectRoot`); without that, builds would read
+    /// the user's unmutated sources.
     public static func adapter(
-        for detection: ProjectDetection,
+        for context: ResolvedInvocationContext,
         configuration: Configuration,
-        projectRoot: URL,
-        resolvedDestination: ResolvedDestination? = nil,
         workerDevicesByWorkspace: [String: SimulatorDevice]? = nil,
         sandboxLayout: SandboxLayout? = nil
     ) -> any ProjectAdapter {
-        switch detection.kind {
+        switch context.kind {
         case .swiftPackageMacOS:
             SwiftPackageMacOSProjectAdapter(configuration: configuration, sandboxLayout: sandboxLayout)
 
         case .swiftPackageApple, .xcodeProject, .xcodeWorkspace:
             XcodeBuildProjectAdapter(
                 configuration: configuration,
-                kind: detection.kind,
-                projectFile: detection.projectFile,
-                projectRoot: projectRoot,
-                resolvedDestination: resolvedDestination,
+                kind: context.kind,
+                projectFile: context.detection.projectFile,
+                projectRoot: context.projectRoot,
+                resolvedDestination: context.resolvedDestination,
                 workerDevicesByWorkspace: workerDevicesByWorkspace,
                 sandboxLayout: sandboxLayout
             )
@@ -267,14 +255,10 @@ public extension AppleAdapterFactory {
     /// `resolution` with its adapter rebuilt for `layout`, keeping the
     /// destination it already resolved.
     static func withSandboxLayout(
-        _ layout: SandboxLayout, resolution: Resolution, configuration: Configuration, projectRoot: URL
+        _ layout: SandboxLayout, resolution: Resolution, configuration: Configuration
     ) -> Resolution {
         Resolution(
-            adapter: adapter(
-                for: resolution.detection, configuration: configuration, projectRoot: projectRoot,
-                resolvedDestination: (resolution.adapter as? XcodeBuildProjectAdapter)?.resolvedDestination,
-                sandboxLayout: layout
-            ),
+            adapter: adapter(for: resolution.context, configuration: configuration, sandboxLayout: layout),
             context: resolution.context,
             sandboxLayout: layout
         )

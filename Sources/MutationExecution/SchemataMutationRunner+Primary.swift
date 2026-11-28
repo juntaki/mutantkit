@@ -348,16 +348,18 @@ extension SchemataMutationRunner {
         // confirmation gates ultimately encode — never a policy check this
         // runner re-derives on its own (the re-enabled schemata scoring).
         //
+        // (The claim below that schemata batching never sets `.sharedBatch` is unverified.)
+        //
         // Never a cascade of more than one confirmation, unlike
         // `MutationConfirmationCoordinator.confirmTimeout`'s own nested `retestKilledMutants`/
         // `confirmCrashKills` calls: that cascade only fires for a
-        // *batch-attributed* timeout (`TestRunResult.isBatchAttributedTimeout`,
+        // *batch-attributed* timeout (`TestRunResult.timeoutOrigin == .sharedBatch`,
         // set only by isolated mode's own `runBatch`). Schemata batching
         // never sets it either — `runSchemataTokenBatch`'s own results,
         // like `runSchemataToken`'s, are individually attributed per
         // `MutationID` from the start, never an ambiguous batch-wide
-        // placeholder — so a schemata timeout's own `isBatchAttributedTimeout`
-        // is always `false` whether or not this entry's primary came from a
+        // placeholder — so a schemata timeout's own origin
+        // is never `.sharedBatch` whether or not this entry's primary came from a
         // batch call, and `MutationVerdictVerifier.confirmTimeout`'s cascade
         // branch stays structurally unreachable here: a schemata timeout
         // confirmation that finishes normally is `.flaky`, exactly like
@@ -516,6 +518,9 @@ extension SchemataMutationRunner {
             let runs = await batchable.runSchemataTokenBatch(
                 state.artifact, in: state.sandbox, items: items, timeoutSeconds: outerTimeoutSeconds,
                 nativeTimeoutAllowanceSeconds: nativeTimeoutAllowanceSeconds
+            ).recordingTimeoutLimits(
+                processLimit: nativeTimeoutAllowanceSeconds ?? (group.count == 1 ? outerTimeoutSeconds : nil),
+                sharedLimit: outerTimeoutSeconds
             )
             await GateTimingRecorder.shared.record(
                 "token.batch.total", chunkID: state.chunkLabel, start: tokenSpanStart

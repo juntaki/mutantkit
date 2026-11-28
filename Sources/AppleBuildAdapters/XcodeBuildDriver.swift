@@ -25,17 +25,8 @@ import MutationModel
 // so capturing its value at `BuildDriver`'s own construction time would stop
 // observing later mutations.
 //
-// `projectArguments(in:)`/`derivedDataPath(in:)`/`productsDirectory(in:)` are
-// each this type's own copy of the identical logic on `XcodeBuildAdapter`,
-// not a shared call back into it — the same choice `XcodeSchemeResolver`
-// already made for its own `projectArguments(in:)` copy in Step 1, for the
-// same reason: the adapter's own versions stay in place because other code
-// still reads them directly (`derivedDataPath(in:)` is tested directly and
-// read by `Diagnostics.swift`; `projectArguments(in:)` is also called from
-// `resolveSchemataBuildReceipt`; `productsDirectory(in:)` is the documented,
-// canonical spot two other files' doc comments already point readers at —
-// see plan §7 Step 7's own description of what remains on the adapter as its
-// "hub").
+// `projectArguments(in:)`/`derivedDataPath(in:)`/`productsDirectory(in:)` come from the one
+// `XcodeInvocationShape` the adapter owns (it also feeds `XcodeSchemeResolver`).
 //
 // No behavior change: every argument, flag, and diagnosis string below is
 // identical to the code this replaced. No unit test reaches `build(in:...)`
@@ -52,9 +43,7 @@ import MutationModel
 /// simulator — see this file's own header comment for how that is made a
 /// structural fact, not an incidental one.
 struct BuildDriver: Sendable {
-    let kind: ProjectKind
-    /// See `XcodeBuildAdapter.projectFileRelativePath`'s own doc comment.
-    let projectFileRelativePath: String?
+    let shape: XcodeInvocationShape
     let configuration: Configuration
     /// Step 1's collaborator — build needs scheme resolution too. The same
     /// instance the adapter holds as `schemeResolver`, not a copy: unlike
@@ -88,12 +77,12 @@ struct BuildDriver: Sendable {
         extraArguments: [String] = []
     ) async throws -> BuildArtifact {
         let resolvedScheme = try await scheme.resolve(in: workspace, logPath: schemeDiscoveryLogPath)
-        let derivedData = derivedDataPath(in: workspace)
+        let derivedData = shape.derivedDataPath(in: workspace)
 
         // `build-for-testing`, not `build`: it produces the test bundles *and* the
         // `.xctestrun` that `test-without-building` needs, which is what lets the
         // build and test phases be timed and classified separately.
-        var arguments = projectArguments(in: workspace) + [
+        var arguments = shape.projectArguments(in: workspace) + [
             "build-for-testing",
             "-scheme", resolvedScheme,
             "-destination", buildDestination,
@@ -141,7 +130,7 @@ struct BuildDriver: Sendable {
             throw BuildClassifier.failure(from: result, command: command)
         }
 
-        let products = productsDirectory(in: workspace)
+        let products = shape.productsDirectory(in: workspace)
         let xctestrun = try XCTestRunLocator.locate(in: products, command: command)
 
         return BuildArtifact(
@@ -150,43 +139,5 @@ struct BuildDriver: Sendable {
             xctestrunPath: xctestrun,
             command: command
         )
-    }
-
-    /// `-workspace`/`-project` resolved inside `workspace`, or nothing for a
-    /// package. Identical to `XcodeBuildAdapter.projectArguments(in:)`,
-    /// which stays on the adapter (`resolveSchemataBuildReceipt` also needs
-    /// it) — this is this type's own copy over the same two inputs, not a
-    /// shared call, matching `XcodeSchemeResolver`'s own precedent.
-    private func projectArguments(in workspace: URL) -> [String] {
-        guard let projectFileRelativePath else { return [] }
-        let path = workspace.appendingPathComponent(projectFileRelativePath).path
-        switch kind {
-        case .xcodeWorkspace: return ["-workspace", path]
-        case .xcodeProject: return ["-project", path]
-        case .swiftPackageApple, .swiftPackageMacOS, .auto: return []
-        }
-    }
-
-    /// Where DerivedData goes for this workspace. Identical to
-    /// `XcodeBuildAdapter.derivedDataPath(in:)`, which stays on the adapter
-    /// (tested directly, and read by `Diagnostics.swift`) — this is this
-    /// type's own copy, not a shared call.
-    private func derivedDataPath(in workspace: URL) -> URL {
-        if let configured = configuration.project.derivedDataPath {
-            guard configured.hasPrefix("/") else {
-                return workspace.appendingPathComponent(configured)
-            }
-            return URL(fileURLWithPath: configured)
-        }
-        return workspace.appendingPathComponent(".mutantkit/DerivedData", isDirectory: true)
-    }
-
-    /// `XcodeBuildAdapter`'s own former copy of this (identical body) was
-    /// deleted as dead code once nothing outside this driver called it any
-    /// more — this is now the one real implementation; other files' doc
-    /// comments pointing at "`XcodeBuildAdapter.productsDirectory(in:)`"
-    /// mean this type.
-    private func productsDirectory(in workspace: URL) -> URL {
-        derivedDataPath(in: workspace).appendingPathComponent("Build/Products", isDirectory: true)
     }
 }

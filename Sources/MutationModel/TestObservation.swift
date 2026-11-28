@@ -68,6 +68,27 @@ public enum TestRunStatus: String, Codable, Sendable {
     case infrastructureFailure
 }
 
+/// Why a run reports `.timedOut`. One typed cause instead of a status plus a
+/// Boolean, so every runner records the same thing and the verifier checks one
+/// proof shape.
+public enum TimeoutOrigin: String, Codable, Sendable, Hashable {
+    /// One mutant's own run hit its process limit, or the runner's native
+    /// per-test allowance named exactly this configuration. A real,
+    /// specific observation of this mutant.
+    case process
+    /// A shared batch invocation was terminated; every configuration in it is
+    /// reported timed out whether or not it individually hung. Which mutant
+    /// caused it is unknown.
+    case sharedBatch
+    /// A scheduling wrapper's cumulative wall-clock budget ran out between
+    /// completed tests. No process timed out: the suite may simply have been
+    /// slow. Never evidence that the mutation caused anything.
+    case schedulingBudget
+
+    /// Whether a test process was actually observed running out of time.
+    public var isObservedTimeout: Bool { self != .schedulingBudget }
+}
+
 public struct TestRunResult: Codable, Sendable {
     public let status: TestRunStatus
     /// `nil` when the runner produced no structured record of *which* tests ran.
@@ -85,21 +106,20 @@ public struct TestRunResult: Codable, Sendable {
     public let resultArtifactPath: URL?
     /// One sentence explaining the status, from structured data — not a regex over stdout.
     public let diagnosis: String
-    /// `true` only when `status == .timedOut` and that `.timedOut` came from
-    /// a *batch-wide* timeout — the killed batch process's per-configuration
-    /// results are all unattributed, so every mutant sharing that batch is
-    /// reported `.timedOut` whether or not it individually hung (see
-    /// `XcodeBuildAdapter.runBatchOnDestination`). `false` (the default) for
-    /// every other status, and for a `.timedOut` observed against a single
-    /// mutant on its own (`testBatchSize` of 1, or a non-batching adapter) —
-    /// that *is* a real, specific observation of this mutant, unlike a
-    /// batch-wide placeholder. `MutationVerdictVerifier` reads this to
-    /// decide whether a confirming rebuild's disagreement is proof the
-    /// mutant never really timed out (batch-attributed case) or the
-    /// pipeline disagreeing with itself about a real observation (the
-    /// genuine-timeout case, where the conservative `.flaky`
-    /// reclassification still applies).
-    public let isBatchAttributedTimeout: Bool
+    /// Where a `.timedOut` came from; `nil` for every other status. A timeout
+    /// whose origin is `nil` or not `isObservedTimeout` is never promoted to a
+    /// verified kill (`MutationVerdictVerifier`).
+    public let timeoutOrigin: TimeoutOrigin?
+    /// The wall-clock limit, in seconds, the process that timed out was actually given; `nil` for every
+    /// other status and for a `.schedulingBudget` expiry (no process ran out of time). It is the one
+    /// number a timeout confirmation is compared on: the verifier credits a confirmation only when the
+    /// confirming run timed out under the same limit as the primary run.
+    public let timeoutLimitSeconds: Double?
+    /// The `-only-testing:` argument of the one selected test whose own run produced this
+    /// non-passing status, when a scheduling wrapper ran the selection one test at a time; `nil`
+    /// when the whole selection ran as one invocation. It is the witness the verifier and any
+    /// confirmation must re-check, and the only test a verified detection may credit.
+    public let witnessTest: String?
     /// Present only when `status == .crashed` was inferred from a fixed diagnostic line the test
     /// runner itself printed, because the structured outputs (exit status, xunit) could not record the
     /// crash. It is an observation, never a verdict: a crash that carries it must be independently
@@ -130,7 +150,9 @@ public struct TestRunResult: Codable, Sendable {
         command: CommandRecord,
         resultArtifactPath: URL?,
         diagnosis: String,
-        isBatchAttributedTimeout: Bool = false,
+        timeoutOrigin: TimeoutOrigin? = nil,
+        timeoutLimitSeconds: Double? = nil,
+        witnessTest: String? = nil,
         crashProvenance: CrashProvenance? = nil,
         cleanupVerified: Bool,
         cleanupDiagnosis: String? = nil
@@ -143,7 +165,44 @@ public struct TestRunResult: Codable, Sendable {
         self.command = command
         self.resultArtifactPath = resultArtifactPath
         self.diagnosis = diagnosis
-        self.isBatchAttributedTimeout = isBatchAttributedTimeout
+        self.timeoutOrigin = timeoutOrigin
+        self.timeoutLimitSeconds = timeoutLimitSeconds
+        self.witnessTest = witnessTest
+    }
+
+    /// This result with the limit its timed-out process ran under recorded. A no-op unless the result is a
+    /// `.timedOut` with an observed origin that has no limit yet, so a limit an inner runner already
+    /// recorded (the scheduling wrapper's per-test limit) is never overwritten by an outer, wider one.
+    public func recordingTimeoutLimit(_ seconds: Double) -> TestRunResult {
+        guard status == .timedOut, timeoutOrigin?.isObservedTimeout == true, timeoutLimitSeconds == nil else { return self }
+        return TestRunResult(
+            status: status, summary: summary, command: command, resultArtifactPath: resultArtifactPath,
+            diagnosis: diagnosis, timeoutOrigin: timeoutOrigin, timeoutLimitSeconds: seconds, witnessTest: witnessTest,
+            crashProvenance: crashProvenance, cleanupVerified: cleanupVerified, cleanupDiagnosis: cleanupDiagnosis
+        )
+    }
+
+    /// This result, attributed to the one selected test that produced it.
+    public func witnessed(by onlyTestingArgument: String) -> TestRunResult {
+        TestRunResult(
+            status: status, summary: summary, command: command, resultArtifactPath: resultArtifactPath,
+            diagnosis: diagnosis, timeoutOrigin: timeoutOrigin, timeoutLimitSeconds: timeoutLimitSeconds,
+            witnessTest: onlyTestingArgument,
+            crashProvenance: crashProvenance, cleanupVerified: cleanupVerified, cleanupDiagnosis: cleanupDiagnosis
+        )
+    }
+}
+
+public extension Dictionary where Value == TestRunResult {
+    /// Every timed-out member with its limit recorded: a `.process` timeout ran under `processLimit` (the native
+    /// per-configuration allowance when one was set, else the invocation's own limit when it ran one configuration;
+    /// `nil` leaves it unrecorded, so it is never compared as if known); a `.sharedBatch` one
+    /// under the invocation's `sharedLimit`.
+    func recordingTimeoutLimits(processLimit: Double?, sharedLimit: Double) -> [Key: TestRunResult] {
+        mapValues { run in
+            guard let limit = run.timeoutOrigin == .sharedBatch ? sharedLimit : processLimit else { return run }
+            return run.recordingTimeoutLimit(limit)
+        }
     }
 }
 

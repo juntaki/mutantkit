@@ -369,7 +369,9 @@ extension MutationRunner {
             let runs = await Self.observingCleanup(batchable.runBatch(
                 items, in: batchSandbox.workspaceRoot, timeoutSeconds: batchTimeout,
                 nativeTimeoutAllowanceSeconds: nativeTimeoutAllowanceSeconds
-            ))
+            )).recordingTimeoutLimits(
+                processLimit: nativeTimeoutAllowanceSeconds ?? (chunk.count == 1 ? batchTimeout : nil), sharedLimit: batchTimeout
+            )
             let duration = monotonicNow() - batchStarted
             // What THIS mutant's own budget is charged for its share of the
             // batch — configurations in a shared invocation run
@@ -463,21 +465,29 @@ extension MutationRunner {
         // the batch's non-answers are.
         //
         // `.timedOut` is different from the other two, and is only
-        // ambiguous when `isBatchAttributedTimeout` says so (a
+        // ambiguous when `timeoutOrigin == .sharedBatch` (a
         // field introduced for exactly this
         // distinction, previously unused
         // on this path). A native-XCTest-timeout classification
-        // (`isBatchAttributedTimeout == false`) already names the one
+        // (`timeoutOrigin == .process`) already names the one
         // configuration responsible; rerunning it standalone here
         // before `finishAfterTest` below triggers its own, separate
         // `confirmTimedOutMutants` confirmation (narrowed to this
         // same witness test) pays for the identical single-test
         // confirmation twice. Only a genuine batch-wide kill
-        // (`isBatchAttributedTimeout == true` — the whole shared
+        // (`timeoutOrigin == .sharedBatch` — the whole shared
         // invocation was terminated with no way to tell which
         // configuration caused it) still needs this standalone rerun
         // to find out whether THIS mutant was actually responsible.
-        if (run.status == .timedOut && run.isBatchAttributedTimeout) || run.status == .infrastructureFailure
+        //
+        // The same holds for a `.process` timeout that did not run under the full per-mutant limit
+        // (a lone survivor's batch gets only what its earlier waves left of the budget, and a
+        // limit that was never recorded is unknown): a confirmation runs under the full limit, so a
+        // timeout under a smaller or unknown one is not comparable to it. The standalone rerun is
+        // the observation under the full limit that the confirmation is then compared with.
+        let ranUnderFullLimit = (run.timeoutLimitSeconds ?? 0) >= baseline.timeouts.mutantLimitSeconds - 0.001
+        if (run.status == .timedOut && (run.timeoutOrigin == .sharedBatch || !ranUnderFullLimit))
+            || run.status == .infrastructureFailure
             || batch.runs[survivor.prepared.point.id] == nil {
             let (standaloneRun, standaloneDuration) = await standaloneVerify(
                 survivor.prepared, selectedTests: [test], baseline: baseline
@@ -488,34 +498,19 @@ extension MutationRunner {
         }
 
         if run.status != .passed {
-            // Confirmation (retestKilledMutants/confirmCrashKills/
-            // confirmTimedOutMutants) reruns using `selectedTests` —
-            // narrowed here to just the one test that actually
-            // produced this wave's detection, not the mutant's whole
-            // original covering-test set, so a confirmation rerun
-            // reproduces the same single witness rather than a
-            // broader run that could reach a different result.
+            // `witness: test` narrows confirmation to this wave's one detecting test and credits
+            // it in the priority history only if the final outcome is a verified kill.
             //
             // testDurationSeconds is this mutant's *total* test time
             // across every wave, not just this final one — otherwise
             // a mutant killed on wave 3 would report only wave 3's
             // duration, silently dropping waves 1 and 2's.
             let result = await finishAfterTest(
-                survivor.prepared.narrowed(to: test), baseline: baseline, run: run, attribution: attribution,
+                survivor.prepared, baseline: baseline, run: run, attribution: attribution,
                 testDurationSeconds: survivor.cumulativeTestSeconds + (verifiedDurationSeconds ?? batch.perMutantShare),
-                priorTestAttempts: survivor.attempts, appendCurrentAttempt: true, currentAttemptWaveIndex: waveIndex
+                priorTestAttempts: survivor.attempts, appendCurrentAttempt: true, currentAttemptWaveIndex: waveIndex,
+                witness: test
             )
-            // Only a confirmed kill credits this test's priority
-            // history — checked against the *final* outcome, not the
-            // raw wave `run.status`: confirmation may have just
-            // downgraded it to `.flaky` or an unconfirmed `.timedOut`,
-            // and crediting a result that did not hold up would
-            // corrupt the learned ordering. Mirrors
-            // `PrioritizingTestAdapter.runMutant`'s identical
-            // distinction on the per-invocation path.
-            if result.outcome.isKilled {
-                await store.recordDetection(by: test)
-            }
             try? await workspaces.destroy(survivor.prepared.workspace)
             outcome.results.append(result)
         } else {

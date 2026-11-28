@@ -246,6 +246,9 @@ extension MutationRunner {
     func failClosedReport(startedAt: Date, baseline: BaselineRecord, diagnosis: String) -> RunReport {
         RunReport(
             planID: plan.planID,
+            workUnitID: plan.workUnitID,
+            configurationHash: plan.configurationHash,
+            executionImplementationVersion: ExecutionImplementationVersion.current,
             startedAt: startedAt,
             finishedAt: Date(),
             projectRoot: projectRoot.path,

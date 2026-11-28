@@ -38,9 +38,10 @@ extension XcodeBuildAdapter: SchemataBuildable {
         // product was written must not depend on the run's device still
         // existing — see `DestinationResolver.buildSettingsDestination(for:)`.
         let buildSettingsContext = XcodeCompilationUnitImageResolver.BuildSettingsContext(
-            projectArguments: projectArguments(in: workspace), scheme: try await resolveScheme(in: workspace),
+            projectArguments: invocationShape.projectArguments(in: workspace), scheme: try await resolveScheme(in: workspace),
             destination: DestinationResolver.buildSettingsDestination(for: destination()),
-            derivedDataPath: derivedDataPath(in: workspace), workspace: workspace, timeoutSeconds: configuration.timeouts.baselineSeconds
+            derivedDataPath: invocationShape.derivedDataPath(in: workspace), workspace: workspace,
+            timeoutSeconds: configuration.timeouts.baselineSeconds
         )
         let targetsByName = Dictionary(grouping: units, by: \.buildTarget.targetName)
 

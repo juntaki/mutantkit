@@ -78,6 +78,38 @@ public struct Configuration: Codable, Sendable, Hashable {
         }
     }
 
+    /// Identity of the settings a run was *configured with*, recorded in `RunReport`
+    /// so a shard merge can see execution-only drift that `configurationHash`
+    /// (the plan's, taken at `plan` time) cannot. Call it on the configuration
+    /// as loaded and overridden, *before* `execution.profile` is resolved: the
+    /// resolution is a per-plan decision (a shard with no schemata-eligible
+    /// mutation resolves differently from its sibling), so hashing its output
+    /// would make shards of one configuration look different.
+    ///
+    /// Like `buildIdentityHash` it names what it *drops*, so a setting added
+    /// later is folded in by default (a false refusal, never a missed drift).
+    /// Dropped: `qualityGate` and `evidence` (never affect what a run computes),
+    /// `reports` (output formatting), `execution.workers` and
+    /// `execution.coverageWorkers` (derived from each host's processor count
+    /// when unset, so shards on differently sized machines would otherwise
+    /// never merge) and `project.derivedDataPath` (a host path). Everything
+    /// else is kept, including `project.destination` (a different device or OS
+    /// can change verdicts, so differing shards are refused rather than merged):
+    /// timeouts, verification/confirmation policy, test
+    /// selection, batching, incremental build and the rest of `execution`.
+    public var runtimeIdentityHash: String {
+        get throws {
+            var hashed = self
+            hashed.qualityGate = QualityGateSettings()
+            hashed.evidence = nil
+            hashed.reports = []
+            hashed.execution.workers = nil
+            hashed.execution.coverageWorkers = nil
+            hashed.project.derivedDataPath = nil
+            return try ConfigurationIdentity.hash(hashed)
+        }
+    }
+
     /// Hash of only the settings that can reach a build command — the
     /// identity a lowered schemata plan is validated against
     /// (`SchemataPlan.validate`'s `buildArgumentsMismatch`).

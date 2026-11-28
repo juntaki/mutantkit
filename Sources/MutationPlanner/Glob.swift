@@ -1,6 +1,3 @@
-import Foundation
-import MutationModel
-
 /// Glob matching for source include/exclude patterns.
 ///
 /// Deliberately not `fnmatch`: matching has to behave identically for a config

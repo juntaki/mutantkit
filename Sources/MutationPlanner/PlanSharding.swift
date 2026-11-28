@@ -1,12 +1,25 @@
 import MutationModel
 
 /// Everything sharding and merging can refuse to do.
-public enum ShardingError: Error, CustomStringConvertible {
+public enum ShardingError: Error, Equatable, CustomStringConvertible {
     case invalidShardCount(Int)
     case noReports
     case planMismatch(expected: String, found: String)
     case toolchainMismatch
     case duplicateResult(MutationID)
+    /// A report lacks provenance the merge must check (written before the
+    /// field existed). Unknown is never assumed to match.
+    case missingProvenance(reportIndex: Int, field: String)
+    /// Two reports claim the same shard's work unit, or one claims a work unit
+    /// the plan's shards do not contain twice.
+    case duplicateWorkUnit(String)
+    /// A report's work unit is not one of this plan's shards.
+    case foreignWorkUnit(String)
+    case configurationMismatch(expected: String, found: String)
+    case implementationVersionMismatch(Int, Int)
+    /// Shards executed under different as-configured settings (timeouts,
+    /// verification policy, ...), so their verdicts are not comparable.
+    case runtimeConfigurationMismatch(String, String)
 
     public var description: String {
         switch self {
@@ -26,6 +39,19 @@ public enum ShardingError: Error, CustomStringConvertible {
             """
         case let .duplicateResult(id):
             "Mutation \(id) has a result in more than one shard."
+        case let .missingProvenance(index, field):
+            "Report #\(index) does not record its \(field), so it cannot be verified as a shard of this plan."
+        case let .duplicateWorkUnit(id):
+            "Work unit \(id) was reported by more than one shard report."
+        case let .foreignWorkUnit(id):
+            "Work unit \(id) is not a shard of this plan: a shard is missing (the reports are re-sharded by their own count) " +
+                "or the report belongs to a different plan or shard count."
+        case let .configurationMismatch(expected, found):
+            "A shard ran under configuration \(found), but the plan's is \(expected)."
+        case let .implementationVersionMismatch(a, b):
+            "Shards were produced by different execution implementations (\(a) and \(b))."
+        case let .runtimeConfigurationMismatch(a, b):
+            "Shards ran under different execution settings (\(a) and \(b)); their verdicts are not comparable."
         }
     }
 }
@@ -84,7 +110,6 @@ public enum PlanSharding {
 
         var mutations = [[MutationPoint]](repeating: [], count: count)
         var skipped = [[SkippedMutation]](repeating: [], count: count)
-        var inclusionReasons = [[InclusionReason]](repeating: [], count: count)
 
         for point in plan.mutations {
             mutations[index(of: point.id, count: count)].append(point)
@@ -92,32 +117,8 @@ public enum PlanSharding {
         for record in plan.skipped {
             skipped[index(of: record.id, count: count)].append(record)
         }
-        // Copied unchanged by the same `MutationID`-keyed rule `mutations`
-        // itself shards by — never recomputed from shard-local position or
-        // candidate count (the budget-selection schema contract's shard-stability requirement).
-        for reason in plan.budgetInclusionReasons {
-            inclusionReasons[index(of: reason.mutationID, count: count)].append(reason)
-        }
-
         return (0 ..< count).map { shardIndex in
-            MutationPlan(
-                planID: plan.planID,
-                createdAt: plan.createdAt,
-                projectRoot: plan.projectRoot,
-                toolchain: plan.toolchain,
-                configurationHash: plan.configurationHash,
-                sourceFileHashes: plan.sourceFileHashes,
-                mutations: mutations[shardIndex],
-                skipped: skipped[shardIndex],
-                operators: plan.operators,
-                budgetInclusionReasons: inclusionReasons[shardIndex],
-                // Carried through, never recomputed: a shard is a subset of
-                // an already-fixed selection, so it was planned under the
-                // parent's settings whatever this process's own
-                // configuration happens to say now.
-                planningHash: plan.planningHash,
-                identityVersion: plan.identityVersion
-            )
+            plan.narrowed(mutations: mutations[shardIndex], skipped: skipped[shardIndex])
         }
     }
 
@@ -162,19 +163,9 @@ public enum PlanSharding {
             throw PlanSubsetError.missingFromParent(missing.sorted { $0.rawValue < $1.rawValue })
         }
 
-        return MutationPlan(
-            planID: plan.planID,
-            createdAt: plan.createdAt,
-            projectRoot: plan.projectRoot,
-            toolchain: plan.toolchain,
-            configurationHash: plan.configurationHash,
-            sourceFileHashes: plan.sourceFileHashes,
+        return plan.narrowed(
             mutations: plan.mutations.filter { requested.contains($0.id) },
-            skipped: plan.skipped.filter { requested.contains($0.id) },
-            operators: plan.operators,
-            budgetInclusionReasons: plan.budgetInclusionReasons.filter { requested.contains($0.mutationID) },
-            planningHash: plan.planningHash,
-            identityVersion: plan.identityVersion
+            skipped: plan.skipped.filter { requested.contains($0.id) }
         )
     }
 
@@ -196,6 +187,8 @@ public enum PlanSharding {
                 throw ShardingError.toolchainMismatch
             }
         }
+
+        try validateShardIdentity(reports: reports, plan: plan)
 
         // Deduplicated by `MutationID`, not by `ResultLedger`'s own
         // `PlannedMutationRef` key: each shard's `MutationPlan.workUnitID`
@@ -234,6 +227,10 @@ public enum PlanSharding {
 
         return RunReport(
             planID: plan.planID,
+            workUnitID: plan.workUnitID,
+            configurationHash: plan.configurationHash,
+            runtimeConfigurationHash: first.runtimeConfigurationHash,
+            executionImplementationVersion: first.executionImplementationVersion,
             startedAt: reports.map(\.startedAt).min() ?? first.startedAt,
             finishedAt: reports.map(\.finishedAt).max() ?? first.finishedAt,
             projectRoot: first.projectRoot,
@@ -243,5 +240,61 @@ public enum PlanSharding {
             integrity: integrity,
             operationalIssues: reports.flatMap(\.operationalIssues)
         )
+    }
+
+    private static func validateProvenance(of report: RunReport, at index: Int, plan: MutationPlan) throws {
+        guard report.workUnitID != nil else { throw ShardingError.missingProvenance(reportIndex: index, field: "work unit") }
+        guard let configuration = report.configurationHash else {
+            throw ShardingError.missingProvenance(reportIndex: index, field: "configuration hash")
+        }
+        guard report.executionImplementationVersion != nil else {
+            throw ShardingError.missingProvenance(reportIndex: index, field: "execution implementation version")
+        }
+        guard report.runtimeConfigurationHash != nil else {
+            throw ShardingError.missingProvenance(reportIndex: index, field: "run-time configuration hash")
+        }
+        guard configuration == plan.configurationHash else {
+            throw ShardingError.configurationMismatch(expected: plan.configurationHash, found: configuration)
+        }
+    }
+
+    /// The reports must be exactly the plan's shards: every report records its
+    /// work unit, configuration and implementation version; the work units
+    /// are the ones `shard(plan:count: reports.count)` produces, each exactly
+    /// once. Compared as a multiset because shards with no mutations share one
+    /// work-unit ID.
+    private static func validateShardIdentity(reports: [RunReport], plan: MutationPlan) throws {
+        for (index, report) in reports.enumerated() {
+            try validateProvenance(of: report, at: index, plan: plan)
+        }
+        let versions = Set(reports.compactMap(\.executionImplementationVersion))
+        if versions.count > 1 {
+            let sorted = versions.sorted()
+            throw ShardingError.implementationVersionMismatch(sorted[0], sorted[sorted.count - 1])
+        }
+
+        let runtime = Set(reports.compactMap(\.runtimeConfigurationHash))
+        if runtime.count > 1 {
+            let sorted = runtime.sorted()
+            throw ShardingError.runtimeConfigurationMismatch(sorted[0], sorted[sorted.count - 1])
+        }
+
+        var expected: [String: Int] = [:]
+        for shard in try Self.shard(plan: plan, count: reports.count) {
+            expected[shard.workUnitID, default: 0] += 1
+        }
+        var actual: [String: Int] = [:]
+        for report in reports {
+            if let id = report.workUnitID { actual[id, default: 0] += 1 }
+        }
+        for id in actual.keys.sorted() where expected[id] == nil {
+            throw ShardingError.foreignWorkUnit(id)
+        }
+        for id in actual.keys.sorted() where actual[id, default: 0] > expected[id, default: 0] {
+            throw ShardingError.duplicateWorkUnit(id)
+        }
+        // No missing-shard case: the expected shards are derived from `reports.count`, so with no foreign and no
+        // over-counted work unit the two multisets have equal totals and are therefore equal. A dropped shard shows up
+        // as a foreign work unit (the survivors no longer match an N-1 way split).
     }
 }

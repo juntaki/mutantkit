@@ -12,15 +12,8 @@ import SwiftFrontend
 public struct XcodeBuildAdapter: Sendable {
     let configuration: Configuration
     public let kind: ProjectKind
-    /// The `.xcodeproj`/`.xcworkspace`, relative to the project root. `nil` for a
-    /// package, where `xcodebuild` reads the manifest from the working directory.
-    ///
-    /// Stored relative rather than absolute so it can be re-resolved against each
-    /// sandbox. Passing the original absolute path would build the user's real,
-    /// unmutated sources while the mutated copy sat unread in the sandbox — every
-    /// mutant would then produce a binary identical to the baseline's and the run
-    /// would report a confident, meaningless score.
-    let projectFileRelativePath: String?
+    /// Container arguments and DerivedData location, shared with the build driver and scheme resolver.
+    let invocationShape: XcodeInvocationShape
     let resultReader: XCResultAdapter
     /// Shared across every mutant, which is the entire point: it is what stops two
     /// of them being handed the same device.
@@ -148,7 +141,10 @@ public struct XcodeBuildAdapter: Sendable {
         self.configuration = configuration
         self.kind = kind
         self.sandboxLayout = sandboxLayout
-        projectFileRelativePath = projectFile.flatMap { Self.relativePath(of: $0, under: projectRoot) }
+        invocationShape = XcodeInvocationShape(
+            kind: kind, container: projectFile, projectRoot: projectRoot,
+            configuredDerivedDataPath: configuration.project.derivedDataPath
+        )
         resultReader = XCResultAdapter()
         simulators = SimulatorPool(workingDirectory: projectRoot)
         self.resolvedDestination = resolvedDestination
@@ -156,8 +152,7 @@ public struct XcodeBuildAdapter: Sendable {
         processRunner = defaultProcessRunner
         schemeResolver = XcodeSchemeResolver(
             configuredScheme: configuration.project.scheme,
-            projectFileRelativePath: projectFileRelativePath,
-            kind: kind,
+            shape: invocationShape,
             processRunner: processRunner
         )
         uninstaller = StaleAppUninstaller(processRunner: processRunner)
@@ -167,7 +162,7 @@ public struct XcodeBuildAdapter: Sendable {
         )
         leaseCoordinator = SimulatorLeaseCoordinator(simulators: simulators, resolvedDestination: resolvedDestination)
         buildDriver = BuildDriver(
-            kind: kind, projectFileRelativePath: projectFileRelativePath, configuration: configuration, scheme: schemeResolver
+            shape: invocationShape, configuration: configuration, scheme: schemeResolver
         )
     }
 
@@ -188,7 +183,10 @@ public struct XcodeBuildAdapter: Sendable {
     ) {
         self.configuration = configuration
         self.kind = kind
-        projectFileRelativePath = projectFile.flatMap { Self.relativePath(of: $0, under: projectRoot) }
+        invocationShape = XcodeInvocationShape(
+            kind: kind, container: projectFile, projectRoot: projectRoot,
+            configuredDerivedDataPath: configuration.project.derivedDataPath
+        )
         resultReader = XCResultAdapter()
         self.simulators = simulators
         self.resolvedDestination = resolvedDestination
@@ -196,8 +194,7 @@ public struct XcodeBuildAdapter: Sendable {
         self.processRunner = processRunner
         schemeResolver = XcodeSchemeResolver(
             configuredScheme: configuration.project.scheme,
-            projectFileRelativePath: projectFileRelativePath,
-            kind: kind,
+            shape: invocationShape,
             processRunner: processRunner
         )
         uninstaller = StaleAppUninstaller(processRunner: processRunner)
@@ -207,7 +204,7 @@ public struct XcodeBuildAdapter: Sendable {
         )
         leaseCoordinator = SimulatorLeaseCoordinator(simulators: simulators, resolvedDestination: resolvedDestination)
         buildDriver = BuildDriver(
-            kind: kind, projectFileRelativePath: projectFileRelativePath, configuration: configuration, scheme: schemeResolver
+            shape: invocationShape, configuration: configuration, scheme: schemeResolver
         )
     }
 
@@ -247,15 +244,6 @@ public struct XcodeBuildAdapter: Sendable {
             && !target.localizedCaseInsensitiveContains("generic/")
     }
 
-    /// `nil` when the file lies outside the root — a layout we cannot sandbox, and
-    /// one the caller must not silently paper over.
-    static func relativePath(of file: URL, under root: URL) -> String? {
-        let filePath = file.resolvingSymlinksInPath().standardizedFileURL.path
-        let rootPath = root.resolvingSymlinksInPath().standardizedFileURL.path
-        guard filePath.hasPrefix(rootPath + "/") else { return nil }
-        return String(filePath.dropFirst(rootPath.count + 1))
-    }
-
     /// Boots and verifies readiness of the device this adapter's tests will
     /// run on, if it has a resolved simulator destination. No-op for macOS
     /// destinations, packages without a simulator, and adapters that were
@@ -292,62 +280,6 @@ public struct XcodeBuildAdapter: Sendable {
     }
 
     // MARK: - Invocation shape
-
-    /// `-workspace`/`-project` resolved inside `workspace`, or nothing for a package.
-    func projectArguments(in workspace: URL) -> [String] {
-        guard let projectFileRelativePath else { return [] }
-        let path = workspace.appendingPathComponent(projectFileRelativePath).path
-        switch kind {
-        case .xcodeWorkspace: return ["-workspace", path]
-        case .xcodeProject: return ["-project", path]
-        case .swiftPackageApple, .swiftPackageMacOS, .auto: return []
-        }
-    }
-
-    /// Where DerivedData goes for this workspace.
-    ///
-    /// Always explicit, and meant to always stay inside the sandbox. Xcode's
-    /// default is a shared path keyed by project name, so every concurrent
-    /// mutant — each a copy of the same project, and therefore sharing that
-    /// name — would build into one directory and overwrite the binaries the
-    /// others are about to test. Mutants would then be scored against each
-    /// other's products.
-    ///
-    /// The primary guarantee against that is upstream: `ConfigurationValidator`
-    /// rejects an absolute `project.derivedDataPath` before a run ever starts,
-    /// so this function should never actually be asked to resolve one. The
-    /// `hasPrefix("/")` branch below is a defensive fallback, not the
-    /// guarantee itself — kept because this adapter can be constructed
-    /// directly (e.g. in tests) without going through that validation step.
-    ///
-    /// Same story for a symlinked path component that resolves outside the
-    /// workspace (`derivedDataPath: ExternalDD/build` where `ExternalDD` is
-    /// a symlink): `ConfigurationValidator` now rejects that too, by
-    /// resolving symlinks against the real project directory and requiring
-    /// a strict descendant. That check deliberately lives there, not here:
-    /// this function only ever sees `workspace`, a per-worker sandbox
-    /// already copied once the run has started, whereas the validator can
-    /// inspect the original tree before any worker exists — the earliest
-    /// point a symlink on disk can be observed at all. This function does
-    /// not re-resolve and refuse on its own; doing so here would either
-    /// silently coerce the path or crash a run a config-time check should
-    /// already have stopped, and this codebase prefers the latter checked
-    /// loudly up front (see the validator's doc comment).
-    func derivedDataPath(in workspace: URL) -> URL {
-        if let configured = configuration.project.derivedDataPath {
-            // Checked on `configured` itself, not on `URL(fileURLWithPath:
-            // configured).path` — that initializer always yields an absolute
-            // path (resolving a relative input against the current working
-            // directory), so testing the resolved URL's path would always be
-            // true and this fallback would never actually resolve a relative
-            // path against the workspace as intended.
-            guard configured.hasPrefix("/") else {
-                return workspace.appendingPathComponent(configured)
-            }
-            return URL(fileURLWithPath: configured)
-        }
-        return workspace.appendingPathComponent(".mutantkit/DerivedData", isDirectory: true)
-    }
 
     /// `xcodebuild test-without-building` arguments, extracted so the target
     /// filter can be pinned without needing a real toolchain to run it against.

@@ -1,5 +1,4 @@
 import Foundation
-import MutationExecution
 import MutationModel
 
 /// What one invocation is about, resolved once.

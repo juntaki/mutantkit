@@ -318,11 +318,21 @@ struct RunCommand: AsyncParsableCommand {
         )
 
         try await Self.resolveDependenciesForConfirmationRetestIfNeeded(
-            settings.resolved, testAdapter: testAdapter, root: root
+            settings.resolved, testAdapter: testAdapter, context: resolution.context
+        )
+
+        // The one capture of what every sandbox of this run is built from,
+        // proven against the sources the plan was made from. Both workspace
+        // managers materialize from it and the run's identities hash it, so
+        // an edit after this point fails the sandbox that would have carried
+        // it instead of being built, cached or resumed as the planned tree.
+        let inputClosure = try Self.captureInputClosure(
+            resolution: resolution, plan: loadedPlan, runDirectory: runDirectory
         )
 
         let executionContext = await prepareRunExecutionContext(
-            root: root, settings: settings, loadedPlan: loadedPlan, resolution: resolution, runDirectory: runDirectory, noResume: noResume
+            settings: settings, loadedPlan: loadedPlan, resolution: resolution, inputClosure: inputClosure,
+            runDirectory: runDirectory, noResume: noResume
         )
         let toolchain = executionContext.toolchain
         let checkpoints = executionContext.checkpoints
@@ -339,7 +349,8 @@ struct RunCommand: AsyncParsableCommand {
         let workspaces = try LocalPackageLayout.workspaceManager(
             layout: resolution.sandboxLayout ?? .projectOnly(root), kind: resolution.detection.kind,
             projectPath: settings.resolved.project.path,
-            scratchRoot: scratch, cleanSubtreeCloning: settings.resolved.execution.cleanSubtreeCloning
+            scratchRoot: scratch, cleanSubtreeCloning: settings.resolved.execution.cleanSubtreeCloning,
+            inputClosure: inputClosure
         )
         if await workspaces.supportsAPFSClone() {
             print("Sandboxes: APFS clone (copy-on-write)")
@@ -368,6 +379,11 @@ struct RunCommand: AsyncParsableCommand {
         let strategy = settings.resolved.execution.strategy
         let stop = strategy == .isolated ? RunStopRequest() : nil
         let progress = ProgressReporter(total: loadedPlan.mutations.count, label: "mutants")
+        // The run-time identity, derived once and before any work so an encoding failure costs nothing. From the
+        // as-configured settings, not `.resolved`: profile resolution decides from this (shard's) plan alone, so two
+        // shards of one configuration can legitimately resolve different strategies. The profile and the user's
+        // fields are the identity; the per-plan decisions follow from them.
+        let runtimeIdentity = try settings.asConfigured.runtimeIdentityHash
         let engineContext = HybridExecutionEngine.Context(
             plan: loadedPlan, configuration: settings.resolved, projectRoot: root,
             adapter: resolution.adapter, testAdapter: testAdapter, toolchain: toolchain,
@@ -392,12 +408,14 @@ struct RunCommand: AsyncParsableCommand {
         )
         let executed = try await Self.withInterruptHandling(stop: stop) {
             try await Self.execute(
-                strategy: strategy, context: engineContext, workspaces: workspaces,
-                runDirectory: runDirectory, isolatedOptions: isolatedOptions
+                strategy: strategy, context: engineContext,
+                scope: SchemataScope(invocation: resolution.context, inputClosure: inputClosure, runDirectory: runDirectory),
+                workspaces: workspaces, isolatedOptions: isolatedOptions
             )
         }
         await progress.finish()
         let report = Self.sealEvidenceArchive(evidenceArchive, in: executed, keep: settings.resolved.evidence?.keep)
+            .recordingRuntimeConfigurationHash(runtimeIdentity)
 
         try await publish(
             report, stop: stop, checkpointURL: checkpoints.fileURL, settings: settings.resolved, runDirectory: runDirectory
@@ -479,10 +497,19 @@ struct RunCommand: AsyncParsableCommand {
     /// does not decide *how* the two
     /// backends are sequenced, merged, or how a dynamic fallback is detected
     /// — that is 100% `HybridExecutionEngine` now.
+    /// What the schemata side of `execute` needs beyond the engine context: the resolved invocation (root,
+    /// package, container, scheme), the input capture and where the run's sandboxes live.
+    struct SchemataScope {
+        let invocation: ResolvedInvocationContext
+        let inputClosure: SandboxInputClosure
+        let runDirectory: URL
+    }
+
     private static func execute(
-        strategy: ExecutionMode, context: HybridExecutionEngine.Context, workspaces: WorkspaceManager,
-        runDirectory: URL, isolatedOptions: HybridExecutionEngine.IsolatedRunOptions
+        strategy: ExecutionMode, context: HybridExecutionEngine.Context, scope: SchemataScope,
+        workspaces: WorkspaceManager, isolatedOptions: HybridExecutionEngine.IsolatedRunOptions
     ) async throws -> RunReport {
+        let (invocation, inputClosure, runDirectory) = (scope.invocation, scope.inputClosure, scope.runDirectory)
         switch strategy {
         case .isolated:
             return try await HybridExecutionEngine.runIsolated(context: context, workspaces: workspaces, options: isolatedOptions)
@@ -514,7 +541,8 @@ struct RunCommand: AsyncParsableCommand {
                 kind: context.adapter.kind,
                 projectPath: context.configuration.project.path,
                 scratchRoot: schemataScratch,
-                cleanSubtreeCloning: context.configuration.execution.cleanSubtreeCloning
+                cleanSubtreeCloning: context.configuration.execution.cleanSubtreeCloning,
+                inputClosure: inputClosure
             )
             // Same "classify" timing span `SchemataRunOrchestration
             // .run`'s own former wrapper body used to wrap this call in
@@ -531,7 +559,7 @@ struct RunCommand: AsyncParsableCommand {
             // `context.configuration.timeouts` itself and resolves each
             // limit separately.
             let classifyStart = GateTimingRecorder.shared.now()
-            let classification = try await SchemataRunOrchestration.classify(context)
+            let classification = try await SchemataRunOrchestration.classify(context, invocation: invocation)
             await GateTimingRecorder.shared.record("classify", start: classifyStart)
             return try await HybridExecutionEngine.runHybrid(
                 context: context, classification: classification, workspaces: workspaces,

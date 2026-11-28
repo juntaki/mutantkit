@@ -97,6 +97,20 @@ public struct PrioritizingTestAdapter: TestSelecting, TestAdapterWrapping, Senda
         )
     }
 
+    /// One selected test under what is left of the budget. A test after the first that times out ran
+    /// under that remainder, not the full limit, so running out of it proves nothing about the test:
+    /// it is run once more alone under the full limit, and only a timeout there is an observed one.
+    private func runOne(
+        remaining: Double, fullLimit: Double, afterEarlierTests: Bool, _ run: (Double) async throws -> TestRunResult
+    ) async throws -> TestRunResult {
+        // The first test owns the whole budget: it is run under exactly the full limit, so a timeout
+        // there is recorded against the same number a confirmation will be given, not a few
+        // microseconds less.
+        let result = try await run(afterEarlierTests ? remaining : fullLimit)
+        guard result.status == .timedOut, afterEarlierTests, result.cleanupVerified else { return result }
+        return try await run(fullLimit)
+    }
+
     public func runMutant(
         _ point: MutationPoint,
         artifact: BuildArtifact,
@@ -117,13 +131,13 @@ public struct PrioritizingTestAdapter: TestSelecting, TestAdapterWrapping, Senda
         }
 
         let ordered = await priorityStore.order(selectedTests)
-        let startedAt = Date()
+        let clock = ContinuousClock()
+        let startedAt = clock.now
         var accumulated = AccumulatedSummary()
         var lastResult: TestRunResult?
 
-        for test in ordered {
-            let elapsed = Date().timeIntervalSince(startedAt)
-            let remaining = timeoutSeconds - elapsed
+        for (index, test) in ordered.enumerated() {
+            let remaining = timeoutSeconds - startedAt.duration(to: clock.now).secondsValue
             guard remaining > 0 else {
                 guard let lastResult else {
                     return try await selecting.runMutant(
@@ -134,23 +148,15 @@ public struct PrioritizingTestAdapter: TestSelecting, TestAdapterWrapping, Senda
                         selectedTests: [test]
                     )
                 }
-                return TestRunResult(
-                    status: .timedOut,
-                    summary: nil,
-                    command: lastResult.command,
-                    resultArtifactPath: lastResult.resultArtifactPath,
-                    diagnosis: "Selected-test execution exhausted the mutant timeout before all covering tests ran.",
-                    cleanupVerified: lastResult.cleanupVerified, cleanupDiagnosis: lastResult.cleanupDiagnosis
-                )
+                let why = "Selected-test execution exhausted the mutant timeout before all covering tests ran."
+                return Self.budgetExpiry(after: lastResult, why)
             }
 
-            let result = try await selecting.runMutant(
-                point,
-                artifact: artifact,
-                in: workspace,
-                timeoutSeconds: remaining,
-                selectedTests: [test]
-            )
+            let result = try await runOne(remaining: remaining, fullLimit: timeoutSeconds, afterEarlierTests: index > 0) {
+                try await selecting.runMutant(
+                    point, artifact: artifact, in: workspace, timeoutSeconds: $0, selectedTests: [test]
+                ).recordingTimeoutLimit($0)
+            }
             lastResult = result
             // An unverified cleanup ends the sequence here and is returned
             // as-is, never folded into an aggregate that could read as a
@@ -159,17 +165,12 @@ public struct PrioritizingTestAdapter: TestSelecting, TestAdapterWrapping, Senda
 
             if let summary = result.summary { accumulated.add(summary) }
 
-            // First detection wins. Mutation testing only needs one trustworthy
-            // witness that the mutant was caught; running the rest of the
-            // covering tests would add cost without changing the verdict.
+            // First non-passing run wins. Mutation testing only needs one trustworthy
+            // witness; running the rest of the covering tests would add cost without
+            // changing the verdict. The run is only an observation: the caller learns
+            // from `witnessTest` once the verifier has accepted the outcome, never here.
             if result.status != .passed {
-                switch result.status {
-                case .failed, .crashed, .timedOut:
-                    await priorityStore.recordDetection(by: test)
-                case .passed, .infrastructureFailure:
-                    break
-                }
-                return result
+                return result.witnessed(by: test.onlyTestingArgument)
             }
         }
 
@@ -189,6 +190,17 @@ public struct PrioritizingTestAdapter: TestSelecting, TestAdapterWrapping, Senda
             resultArtifactPath: lastResult.resultArtifactPath,
             diagnosis: "All \(ordered.count) covering test(s) passed; selected tests were executed in historical kill-priority order with early abort enabled.",
             cleanupVerified: lastResult.cleanupVerified, cleanupDiagnosis: lastResult.cleanupDiagnosis
+        )
+    }
+}
+
+private extension PrioritizingTestAdapter {
+    /// A `.timedOut` that no process produced: the wrapper's cumulative budget ran out.
+    static func budgetExpiry(after result: TestRunResult, _ diagnosis: String) -> TestRunResult {
+        TestRunResult(
+            status: .timedOut, summary: nil, command: result.command, resultArtifactPath: result.resultArtifactPath,
+            diagnosis: diagnosis, timeoutOrigin: .schedulingBudget,
+            cleanupVerified: result.cleanupVerified, cleanupDiagnosis: result.cleanupDiagnosis
         )
     }
 }
@@ -264,5 +276,11 @@ public actor TestPriorityStore {
             withIntermediateDirectories: true
         )
         try? data.write(to: url, options: .atomic)
+    }
+}
+
+private extension Duration {
+    var secondsValue: Double {
+        Double(components.seconds) + Double(components.attoseconds) / 1e18
     }
 }

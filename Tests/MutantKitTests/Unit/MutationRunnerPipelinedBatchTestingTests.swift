@@ -88,31 +88,20 @@ struct MutationRunnerPipelinedBatchTestingTests {
         )
     }
 
-    /// Polls `condition` every 2ms until it is true or `timeout` elapses.
-    /// Used instead of a fixed `Task.sleep` everywhere this suite needs to
-    /// observe a concurrently-running `run()`'s progress: the common case
-    /// resolves in well under a millisecond, and the generous timeout only
-    /// matters if something has actually regressed (in which case the
-    /// subsequent `#expect` fails with a clear message instead of hanging).
-    ///
-    /// The timeout is two minutes, not seconds: in the full parallel suite on a
-    /// busy or coverage-instrumented host, this test's tasks can wait that long
-    /// for a thread of the cooperative pool, which blocking subprocess tests
-    /// occupy. A few seconds failed here on every full run on an 8-core host
-    /// while the suite passed alone.
-    private func waitUntil(timeout: Duration = .seconds(120), _ condition: @Sendable () async -> Bool) async {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if await condition() { return }
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+    /// Suspends until `url` no longer exists, woken by directory-change
+    /// notifications on its parent rather than by polling. Cancelling the
+    /// task (e.g. by the test's `.timeLimit`) ends the wait too.
+    private func waitForRemoval(of url: URL) async {
+        let waiter = RemovalWaiter(url)
+        await withTaskCancellationHandler { await waiter.run() } onCancel: { waiter.finish() }
     }
 
     @Test(
         """
         A batch is tested for one worker's clone while a sibling worker is still mid-build, \
         and the finished worker's sandbox is torn down without waiting for the slower one
-        """
+        """,
+        .timeLimit(.minutes(10))
     )
     func batchFiresWhileASiblingWorkerIsStillBuilding() async throws {
         try writeProject([("Fast.swift", 1), ("Slow.swift", 1)])
@@ -122,49 +111,48 @@ struct MutationRunnerPipelinedBatchTestingTests {
         let fast = try #require(plan.mutations.first { $0.file.hasSuffix("Fast.swift") })
         let slow = try #require(plan.mutations.first { $0.file.hasSuffix("Slow.swift") })
 
+        let fastID = fast.id.rawValue
+        let slowID = slow.id.rawValue
         let log = CallLog()
         let gate = BuildGate()
-        let build = GatedBuildAdapter(log: log, gate: gate, gatedIDs: [slow.id.rawValue])
+        // Both builds are gated. A worker blocks inside its `buildMutant`, so
+        // seeing both `buildStarted` events proves two *different* workers
+        // each hold one mutant: neither can have drained the queue alone
+        // (were a lone worker to build `fast` and then pick up `slow` before
+        // its sibling was scheduled, both clones would share one sandbox and
+        // the "fast worker's sandbox is torn down early" claim below would be
+        // unobservable).
+        let build = GatedBuildAdapter(log: log, gate: gate, gatedIDs: [fastID, slowID])
         let test = GatedBatchAdapter(log: log, buildSpy: build, outcomes: [:])
         let runner = try makeRunner(plan: plan, configuration: configuration, build: build, test: test)
 
         async let reportTask = runner.run()
 
-        // Wait for the slow worker to have actually entered its build (and
-        // therefore be sitting on the gate, blocked) before looking for
-        // anything downstream of it.
-        await waitUntil {
-            await log.events.contains { if case .buildStarted(slow.id.rawValue) = $0 { true } else { false } }
+        await log.waitFor { events in
+            events.contains { if case .buildStarted(fastID) = $0 { true } else { false } }
+                && events.contains { if case .buildStarted(slowID) = $0 { true } else { false } }
         }
-        #expect(
-            await log.events.contains { if case .buildStarted(slow.id.rawValue) = $0 { true } else { false } },
-            "timed out waiting for the slow worker's build to start"
-        )
+        let fastSandbox = try #require(await build.buildMutantCalls.first { $0.mutationID == fastID }?.workspace)
+        let slowSandbox = try #require(await build.buildMutantCalls.first { $0.mutationID == slowID }?.workspace)
+        #expect(fastSandbox != slowSandbox, "the two mutants must be in flight in two different workers' sandboxes")
 
-        // Wait for the fast worker's single clone to have been tested as
-        // its own batch (testBatchSize: 1 makes this immediate, not
-        // dependent on a second clone ever arriving).
-        await waitUntil {
-            await log.events.contains { if case let .batch(ids) = $0 { ids == [fast.id.rawValue] } else { false } }
+        // Let only the fast worker's build finish; testBatchSize: 1 makes its
+        // single clone its own batch immediately.
+        await gate.release(fastID)
+        await log.waitFor { events in
+            events.contains { if case let .batch(ids) = $0 { ids == [fastID] } else { false } }
         }
-        #expect(
-            await log.events.contains { if case let .batch(ids) = $0 { ids == [fast.id.rawValue] } else { false } },
-            "timed out waiting for the fast worker's clone to be batch-tested"
-        )
 
-        // At this exact point in the test's own control flow, the only
-        // thing that can unblock the slow worker's build (`gate.release`)
-        // has not been called yet — so the slow worker is *provably* still
-        // mid-build right now, while the fast worker's whole lifecycle
-        // (build, clone, test, sandbox teardown) has had the chance to run
-        // to completion concurrently with it.
-        let fastSandbox = try #require(await build.buildMutantCalls.first { $0.mutationID == fast.id.rawValue }?.workspace)
-        let slowSandbox = try #require(await build.buildMutantCalls.first { $0.mutationID == slow.id.rawValue }?.workspace)
+        // The only thing that can unblock the slow worker's build
+        // (`gate.release(slowID)`) has not been called yet, so the slow
+        // worker is *provably* still mid-build right now, while the fast
+        // worker's whole lifecycle (build, clone, test, sandbox teardown) is
+        // free to run to completion concurrently with it.
         #expect(
             FileManager.default.fileExists(atPath: slowSandbox.path),
             "the slow worker's own sandbox must still be alive while its build is still in progress"
         )
-        await waitUntil { !FileManager.default.fileExists(atPath: fastSandbox.path) }
+        await waitForRemoval(of: fastSandbox)
         #expect(
             FileManager.default.fileExists(atPath: fastSandbox.path) == false,
             """
@@ -173,8 +161,12 @@ struct MutationRunnerPipelinedBatchTestingTests {
             lifetime is tracked per worker, not behind one barrier shared by every worker
             """
         )
+        #expect(
+            FileManager.default.fileExists(atPath: slowSandbox.path),
+            "tearing the fast worker's sandbox down must not touch the slow worker's"
+        )
 
-        await gate.release(slow.id.rawValue)
+        await gate.release(slowID)
         let report = try await reportTask
 
         #expect(report.results.count == 2)
@@ -183,10 +175,10 @@ struct MutationRunnerPipelinedBatchTestingTests {
 
         let events = await log.events
         let batchFastIndex = try #require(
-            events.firstIndex { if case let .batch(ids) = $0 { ids == [fast.id.rawValue] } else { false } }
+            events.firstIndex { if case let .batch(ids) = $0 { ids == [fastID] } else { false } }
         )
         let buildFinishedSlowIndex = try #require(
-            events.firstIndex { if case .buildFinished(slow.id.rawValue) = $0 { true } else { false } }
+            events.firstIndex { if case .buildFinished(slowID) = $0 { true } else { false } }
         )
         #expect(
             batchFastIndex < buildFinishedSlowIndex,
@@ -198,7 +190,8 @@ struct MutationRunnerPipelinedBatchTestingTests {
         """
         Two workers finishing their builds at the same moment share one final batch; \
         both sandboxes stay alive through it and are destroyed only afterward
-        """
+        """,
+        .timeLimit(.minutes(10))
     )
     func bothWorkerSandboxesOutliveTheSharedFinalBatch() async throws {
         try writeProject([("A.swift", 1), ("B.swift", 1)])
@@ -252,17 +245,11 @@ struct MutationRunnerPipelinedBatchTestingTests {
         // distinguish that from one worker racing ahead and draining the
         // queue before its sibling was ever scheduled (both leave the same
         // two-workspace footprint by the time the run completes).
-        await waitUntil {
-            let events = await log.events
-            return events.contains { if case .buildStarted(idA) = $0 { true } else { false } }
+        await log.waitFor { events in
+            events.contains { if case .buildStarted(idA) = $0 { true } else { false } }
                 && events.contains { if case .buildStarted(idB) = $0 { true } else { false } }
         }
         let startedEvents = await log.events
-        #expect(
-            startedEvents.contains { if case .buildStarted(idA) = $0 { true } else { false } },
-            "timed out waiting for both workers' builds to start"
-        )
-        #expect(startedEvents.contains { if case .buildStarted(idB) = $0 { true } else { false } })
         #expect(
             !startedEvents.contains { if case .buildFinished(idA) = $0 { true } else { false } },
             "the build for \(idA) must still be blocked on the gate here, or the two builds were never proven concurrent"
@@ -405,9 +392,106 @@ private actor CallLog {
     }
 
     private(set) var events: [Event] = []
+    private struct Waiter {
+        let id: UUID
+        let predicate: @Sendable ([Event]) -> Bool
+        let continuation: CheckedContinuation<Void, Never>
+    }
+
+    private var waiters: [Waiter] = []
 
     func record(_ event: Event) {
         events.append(event)
+        var remaining: [Waiter] = []
+        for waiter in waiters {
+            if waiter.predicate(events) { waiter.continuation.resume() } else { remaining.append(waiter) }
+        }
+        waiters = remaining
+    }
+
+    /// Returns once the recorded events satisfy `predicate` -- immediately if
+    /// they already do, otherwise from inside the `record` call that makes it
+    /// true. Event-driven: no poll interval and no time budget to starve. An
+    /// actor method has no suspension point between the check and the
+    /// registration, so no event can slip in between them. Cancelling the
+    /// waiting task also returns, so a regression that never produces the
+    /// event ends at the test's `.timeLimit` instead of hanging.
+    func waitFor(_ predicate: @escaping @Sendable ([Event]) -> Bool) async {
+        if predicate(events) { return }
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume()
+                } else {
+                    waiters.append(Waiter(id: id, predicate: predicate, continuation: continuation))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id) }
+        }
+    }
+
+    private func cancelWaiter(_ id: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        waiters.remove(at: index).continuation.resume()
+    }
+}
+
+/// Watches the parent directory of `url` and completes once `url` is gone,
+/// or once `finish()` is called (cancellation). `finish()` and the event
+/// handler may race; the lock makes exactly one of them resume the
+/// continuation, and the directory is re-checked after the watcher is armed
+/// so a removal that happened before registration is not missed.
+private final class RemovalWaiter: @unchecked Sendable {
+    private let url: URL
+    private let lock = NSLock()
+    private var done = false
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var source: DispatchSourceFileSystemObject?
+
+    init(_ url: URL) { self.url = url }
+
+    func run() async {
+        let fd = open(url.deletingLastPathComponent().path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if done {
+                lock.unlock()
+                close(fd)
+                continuation.resume()
+                return
+            }
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: fd, eventMask: [.write, .delete, .rename], queue: .global()
+            )
+            self.continuation = continuation
+            self.source = source
+            lock.unlock()
+            source.setEventHandler { [self] in
+                if !FileManager.default.fileExists(atPath: url.path) { finish() }
+            }
+            source.setCancelHandler { close(fd) }
+            source.resume()
+            if !FileManager.default.fileExists(atPath: url.path) { finish() }
+        }
+    }
+
+    func finish() {
+        lock.lock()
+        if done {
+            lock.unlock()
+            return
+        }
+        done = true
+        let continuation = continuation
+        let source = source
+        self.continuation = nil
+        self.source = nil
+        lock.unlock()
+        source?.cancel()
+        continuation?.resume()
     }
 }
 
@@ -426,10 +510,21 @@ private actor BuildGate {
         }
     }
 
+    /// Cancelling the waiting task counts as a release, so a test that fails
+    /// or is cancelled before it releases a gate cannot leave the runner
+    /// parked here forever.
     func wait(for id: String) async {
         if released.contains(id) { return }
-        await withCheckedContinuation { continuation in
-            waiters[id, default: []].append(continuation)
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume()
+                } else {
+                    waiters[id, default: []].append(continuation)
+                }
+            }
+        } onCancel: {
+            Task { await self.release(id) }
         }
     }
 }

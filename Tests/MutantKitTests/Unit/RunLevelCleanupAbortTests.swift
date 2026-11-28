@@ -395,7 +395,7 @@ private extension TestRunResult {
     func unverified() -> TestRunResult {
         TestRunResult(
             status: status, summary: summary, command: command, resultArtifactPath: resultArtifactPath, diagnosis: diagnosis,
-            isBatchAttributedTimeout: isBatchAttributedTimeout, crashProvenance: crashProvenance,
+            timeoutOrigin: timeoutOrigin, crashProvenance: crashProvenance,
             cleanupVerified: false, cleanupDiagnosis: "injected"
         )
     }
@@ -481,6 +481,7 @@ private actor ScriptedCleanupTestAdapter: TestAdapter, SchemataTestable {
                 : nil,
             command: CommandRecord(executable: "swift", arguments: ["test"], workingDirectory: "/t"),
             resultArtifactPath: nil, diagnosis: "scripted \(status.rawValue)",
+            timeoutOrigin: status == .timedOut ? .process : nil,
             cleanupVerified: cleanupVerified, cleanupDiagnosis: cleanupVerified ? nil : "injected unverified cleanup"
         )
     }

@@ -86,7 +86,7 @@ public actor WorkspaceManager {
     /// Built lazily, on the first `createSandbox` that needs it, and cached
     /// for the rest of this instance's lifetime -- see
     /// `cachedCleanSubtreeIndex()`.
-    private var cleanSubtreeIndex: CleanSubtreeIndex?
+    var cleanSubtreeIndex: CleanSubtreeIndex?
     /// Run on the first sandbox this instance creates; see
     /// `proveContainmentOnce(_:)`.
     private let containmentProof: (any SandboxContainmentProving)?
@@ -110,6 +110,11 @@ public actor WorkspaceManager {
     /// Root-level resolution-state names the previous materialization of the
     /// sandbox being reused took from its closure (see `retainedOnReuse`).
     var previouslyFromClosure: Set<String> = []
+    /// Where the Swift package under test sits inside the project copy
+    /// ("" at the root, "pkg" for `project.path: pkg`): the one directory
+    /// whose resolution state (`retainedOnReuse`) the adapters write and a
+    /// reused sandbox keeps.
+    let packageRelativePath: String
     /// This manager's own staging directory under the scratch root: unique per
     /// manager, so no other manager (or run) ever builds over or deletes it.
     /// Removed when the manager goes away.
@@ -168,9 +173,11 @@ public actor WorkspaceManager {
         cleanSubtreeCloning: Bool = false,
         containmentProof: (any SandboxContainmentProving)? = nil,
         onContainmentProven: (@Sendable () -> Void)? = nil,
-        inputClosure: SandboxInputClosure? = nil
+        inputClosure: SandboxInputClosure? = nil,
+        packageRelativePath: String = ""
     ) throws {
         self.layout = layout
+        self.packageRelativePath = packageRelativePath
         self.inputClosure = inputClosure
         self.containmentProof = containmentProof
         self.onContainmentProven = onContainmentProven
@@ -653,7 +660,10 @@ public actor WorkspaceManager {
                 // unbounded when it points at a parent.
                 try recreateSymbolicLink(to: target, target: entry.linkTarget ?? "")
             case .directory:
-                if usesCleanSubtreeIndex, cachedCleanSubtreeIndex().isClean(relativePath: entry.relativePath) {
+                // Never the package directory or one above it: a whole clone
+                // removes what a reused sandbox keeps there (`retainedOnReuse`).
+                if usesCleanSubtreeIndex, !holdsPackageDirectory(entry.relativePath),
+                   cachedCleanSubtreeIndex().isClean(relativePath: entry.relativePath) {
                     try cloneWholeDirectory(entry, from: source, to: target)
                     clonedDirs.append(entry.relativePath)
                     clonedWhole = entry.relativePath + "/"
@@ -687,18 +697,6 @@ public actor WorkspaceManager {
         } catch {
             throw WorkspaceError.unwritable(path: target.path, underlying: error.localizedDescription)
         }
-    }
-
-    private func cachedCleanSubtreeIndex() -> CleanSubtreeIndex {
-        if let existing = cleanSubtreeIndex { return existing }
-        let index = CleanSubtreeIndex.build(
-            projectRoot: projectRoot,
-            excludes: excludes,
-            scratchRootPath: scratchRoot.path,
-            fileManager: fileManager
-        )
-        cleanSubtreeIndex = index
-        return index
     }
 
     /// Materializes a whole subtree the clean-subtree index has proven safe
@@ -803,13 +801,12 @@ extension WorkspaceManager {
 
         try createDirectory(sandbox.workspaceRoot)
         let closure = try capturedClosure()
-        let retainedManifest = container.appendingPathExtension("retained")
-        previouslyFromClosure = Self.readRetainedManifest(retainedManifest)
+        previouslyFromClosure = Self.readRetainedManifest(container.appendingPathExtension("retained"))
         try populate(
             closure.project, from: stagedRoot(for: closure.project, closure: closure), to: sandbox.workspaceRoot,
             usesCleanSubtreeIndex: cleanSubtreeCloning, proving: false
         )
-        Self.writeRetainedManifest(retainedManifest, names: Self.retainedOnReuse.filter { closure.project.entry(at: $0) != nil })
+        writeRetainedManifest(container.appendingPathExtension("retained"), closure: closure)
         // The clean-subtree index is keyed on project-relative paths, so it
         // says nothing about an external root: those always take the walk.
         // Each root copy is rebuilt from nothing: `populate` only visits

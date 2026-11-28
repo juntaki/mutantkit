@@ -1,4 +1,3 @@
-import AppleBuildAdapters
 import ArgumentParser
 import Foundation
 import MutationExecution
@@ -141,20 +140,23 @@ extension RunCommand {
     ///    per-invocation `PrioritizingTestAdapter` wrapping, which runs one
     ///    test per xcodebuild call. `testBatchSize` being configured is not
     ///    enough on its own to pick wave mode: `MutationRunner` only enters
-    ///    the wave loop when its test adapter is genuinely `BatchTestable`,
-    ///  and handing it a priority store the runner will never consult
-    ///    would silently discard `earlyAbortSelectedTests` instead of
-    ///    falling back here.
+    ///    the wave loop when its test adapter is genuinely `BatchTestable`.
+    ///
+    /// In both modes the runner gets the one store and is the only writer:
+    /// it credits a test after the verifier accepted the outcome that test
+    /// witnessed. The wrapper only reads the store to order tests.
     static func resolveTestAdapter(
         _ settings: Configuration, base: any TestAdapter, priorityStoreURL: URL
     ) -> (testAdapter: any TestAdapter, runnerPriorityStore: TestPriorityStore?) {
         guard settings.execution.selectCoveringTests, settings.execution.earlyAbortSelectedTests else {
             return (base, nil)
         }
+        let store = TestPriorityStore(url: priorityStoreURL)
         guard PrioritizingTestAdapter.wouldWrap(settings, base: base) else {
-            return (base, TestPriorityStore(url: priorityStoreURL))
+            return (base, store)
         }
-        return (PrioritizingTestAdapter(base: base, priorityStore: TestPriorityStore(url: priorityStoreURL)), nil)
+        // The wrapper only orders by this history; the runner is the one that learns, from verified outcomes.
+        return (PrioritizingTestAdapter(base: base, priorityStore: store), store)
     }
 
     /// `report` (if given) replaces the config's own `reports:` outright,

@@ -124,10 +124,14 @@ struct XcodeWaveEarlyKillAcceptanceTests {
         // `>=` → `<` dies, `>=` → `>` survives. Wave 2 tests only the latter
         // with testCouponAtMinimum, where it dies. Uncovered mutants take the
         // noCoverage fast path and never enter a batch.
-        #expect(summary.batchCount == 2)
-        #expect(summary.totalConfigurations == 3)
-        #expect(summary.averageConfigurationsPerBatch == 1.5)
-        #expect(summary.batchDurations.count == 2)
+        //
+        // `expressCheckoutEnabled` is a lazy static initializer: xccov has no counter for it, and an
+        // unmeasured line makes no coverage claim, so it is not `noCoverage`. It runs the full test
+        // list as its own batch, in which it survives: 3 batches, 2 + 1 + 1 configurations.
+        #expect(summary.batchCount == 3)
+        #expect(summary.totalConfigurations == 4)
+        #expect(summary.averageConfigurationsPerBatch == 4.0 / 3.0)
+        #expect(summary.batchDurations.count == 3)
 
         #expect(wave.killed == [
             .init(declaration: "canApplyCoupon(subtotal:)", original: ">=", replacement: ">"),

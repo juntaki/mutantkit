@@ -15,10 +15,20 @@ import Testing
 /// with `Wikipedia`).
 @Suite("Xcode target resolution is scoped to the run's scheme")
 struct XcodeSchemeScopedTargetsAcceptanceTests {
+    private static func invocation(_ root: URL, scheme: String?) throws -> ResolvedInvocationContext {
+        ResolvedInvocationContext(
+            projectRoot: root, projectPath: nil,
+            detection: ProjectDetection(
+                kind: .xcodeProject, reason: "test", projectFile: try ProjectContainerLocator.project(in: root)
+            ),
+            scheme: scheme, resolvedDestination: nil
+        )
+    }
+
     @Test("shared sources keep the built targets' placements, drop the unbuilt target, and report sources only it compiles")
     func resolutionIsScopedToTheScheme() async throws {
         let root = try Acceptance.stageFixture("XcodeSchemeScope")
-        let resolution = try await XcodeTargetResolver.resolveSchemeScopedTargetInfo(projectRoot: root, scheme: "App")
+        let resolution = try await XcodeTargetResolver.resolveSchemeScopedTargetInfo(in: Self.invocation(root, scheme: "App"))
 
         func targets(_ file: String) -> [String] { (resolution.targetInfo[file] ?? []).map(\.target).sorted() }
         #expect(targets("Shared/Pricing.swift") == ["App"], "\(targets("Shared/Pricing.swift"))")
@@ -32,7 +42,7 @@ struct XcodeSchemeScopedTargetsAcceptanceTests {
         let root = try Acceptance.stageFixture("XcodeSchemeScope")
         for scheme in [nil, "NoSuchScheme"] as [String?] {
             await #expect(throws: XcodeTargetResolver.ResolutionError.self) {
-                _ = try await XcodeTargetResolver.resolveSchemeScopedTargetInfo(projectRoot: root, scheme: scheme)
+                _ = try await XcodeTargetResolver.resolveSchemeScopedTargetInfo(in: Self.invocation(root, scheme: scheme))
             }
         }
     }

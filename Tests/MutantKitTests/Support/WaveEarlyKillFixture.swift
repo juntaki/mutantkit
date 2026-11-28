@@ -333,7 +333,9 @@ actor SpyWaveAdapter: TestSelecting, BatchTestable {
             command: CommandRecord(executable: "xcodebuild", arguments: ["test"], workingDirectory: "/t"),
             resultArtifactPath: nil,
             diagnosis: "scripted \(status.rawValue)",
-            isBatchAttributedTimeout: isBatchAttributedTimeout
+            isBatchAttributedTimeout: isBatchAttributedTimeout,
+            // Unrecorded, like an adapter's own result: the runner stamps the limit its invocation ran under.
+            timeoutLimitSeconds: nil
         )
     }
 }

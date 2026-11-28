@@ -79,6 +79,7 @@ extension SwiftPackageMacOSAdapter {
                 The test run exceeded its time limit and was terminated after \
                 \(String(format: "%.1f", result.durationSeconds))s.
                 """,
+                timeoutOrigin: .process,
                 cleanupVerified: result.cleanupVerified, cleanupDiagnosis: result.cleanupDiagnosis
             )
         }

@@ -105,7 +105,7 @@ extension MutationPlan {
             planID: planID, createdAt: createdAt, projectRoot: projectRoot, toolchain: toolchain,
             configurationHash: configurationHash, sourceFileHashes: sourceFileHashes, mutations: mutations,
             skipped: skipped, operators: operators, budgetInclusionReasons: budgetInclusionReasons,
-            planningHash: planningHash, identityVersion: .current
+            budgetSelection: budgetInclusionReasons.isEmpty ? .v1 : .v2, planningHash: planningHash, identityVersion: .current
         )
     }
 }
@@ -495,6 +495,10 @@ func makeReport(
 ) -> RunReport {
     RunReport(
         planID: plan.planID,
+        workUnitID: plan.workUnitID,
+        configurationHash: plan.configurationHash,
+        runtimeConfigurationHash: ContentHash.of("runtime"),
+        executionImplementationVersion: ExecutionImplementationVersion.current,
         startedAt: Date(timeIntervalSince1970: 1_700_000_000),
         finishedAt: Date(timeIntervalSince1970: 1_700_000_100),
         projectRoot: plan.projectRoot,

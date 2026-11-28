@@ -80,9 +80,10 @@ struct ToolchainCacheIdentityCompletenessTests {
     /// all, and every identity is disabled.
     @Test("An incomplete toolchain identity yields no run input state, without touching git at all")
     func runInputStateSkipsGitForAnIncompleteToolchainIdentity() async throws {
-        let root = FileManager.default.temporaryDirectory
+        let (root, closure) = try emptyProject()
+        defer { try? FileManager.default.removeItem(at: root) }
         let state = await RunCommand.runInputState(
-            root: root, layout: .projectOnly(root), scratchRoots: [],
+            root: root, closure: closure,
             toolchainCacheIdentityComplete: false,
             processRunner: { _, _, _, _ in
                 Issue.record("worktreeContentState must not run when the toolchain identity is already known incomplete")
@@ -102,11 +103,12 @@ struct ToolchainCacheIdentityCompletenessTests {
     /// the git work above.
     @Test("A complete toolchain identity lets the run input state reach the processRunner at all")
     func completeToolchainIdentityReachesTheProcessRunner() async throws {
-        let root = FileManager.default.temporaryDirectory
+        let (root, closure) = try emptyProject()
+        defer { try? FileManager.default.removeItem(at: root) }
         let tracker = CallTracker()
 
         _ = await RunCommand.runInputState(
-            root: root, layout: .projectOnly(root), scratchRoots: [],
+            root: root, closure: closure,
             toolchainCacheIdentityComplete: true,
             processRunner: { _, _, _, _ in
                 await tracker.markCalled()

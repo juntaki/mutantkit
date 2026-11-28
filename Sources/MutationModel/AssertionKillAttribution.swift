@@ -191,11 +191,67 @@ public struct ConfirmationStep: Codable, Sendable, Hashable {
     public let outcomeAfter: MutationOutcome
     /// The confirming run's `TestRunStatus` raw value.
     public let confirmingStatus: String
+    /// For a `timeout` step the verifier credited: the origin and limit of both runs it compared. Written
+    /// only by the verifier, so a report can be re-judged without the raw artifacts.
+    public let timeoutBasis: TimeoutConfirmationBasis?
 
-    public init(kind: String, outcomeBefore: MutationOutcome, outcomeAfter: MutationOutcome, confirmingStatus: String) {
+    public init(
+        kind: String, outcomeBefore: MutationOutcome, outcomeAfter: MutationOutcome, confirmingStatus: String,
+        timeoutBasis: TimeoutConfirmationBasis? = nil
+    ) {
         self.kind = kind
         self.outcomeBefore = outcomeBefore
         self.outcomeAfter = outcomeAfter
         self.confirmingStatus = confirmingStatus
+        self.timeoutBasis = timeoutBasis
+    }
+}
+
+/// What a verified timeout rests on: the origin and recorded limit of the primary run and of the confirming
+/// run. The one comparison (`mismatch`) is shared by the verifier and by report-only reverification.
+public struct TimeoutConfirmationBasis: Codable, Sendable, Hashable {
+    public let primaryOrigin: TimeoutOrigin?
+    public let primaryLimitSeconds: Double?
+    public let confirmingOrigin: TimeoutOrigin?
+    public let confirmingLimitSeconds: Double?
+
+    public init(
+        primaryOrigin: TimeoutOrigin?, primaryLimitSeconds: Double?,
+        confirmingOrigin: TimeoutOrigin?, confirmingLimitSeconds: Double?
+    ) {
+        self.primaryOrigin = primaryOrigin
+        self.primaryLimitSeconds = primaryLimitSeconds
+        self.confirmingOrigin = confirmingOrigin
+        self.confirmingLimitSeconds = confirmingLimitSeconds
+    }
+
+    public init(primary: TestRunResult?, confirming: TestRunResult) {
+        self.init(
+            primaryOrigin: primary?.timeoutOrigin, primaryLimitSeconds: primary?.timeoutLimitSeconds,
+            confirmingOrigin: confirming.timeoutOrigin, confirmingLimitSeconds: confirming.timeoutLimitSeconds
+        )
+    }
+
+    /// Why two timeouts cannot be compared on one basis, or `nil` when they can. Both must be observed
+    /// timeouts. The confirming run must record the limit its process ran under. A `.process` primary must
+    /// have timed out under that very limit: a confirmation under a different limit says nothing about
+    /// whether the primary limit was enough. A `.sharedBatch` primary ran under a batch limit that belongs
+    /// to no one mutant, so only the confirming run's own recorded limit is required.
+    /// The origin checks are redundant for the verifier, which tests them first; they exist for reverification
+    /// of a report. Keep them.
+    public var mismatch: String? {
+        guard primaryOrigin?.isObservedTimeout == true else { return "the primary timeout was not an observed test-process timeout" }
+        guard confirmingOrigin?.isObservedTimeout == true else { return "the confirming timeout was not an observed test-process timeout" }
+        guard let confirmingLimit = confirmingLimitSeconds, confirmingLimit > 0 else {
+            return "the confirming run recorded no limit it timed out under"
+        }
+        guard primaryOrigin == .process else { return nil }
+        guard let primaryLimit = primaryLimitSeconds, primaryLimit > 0 else {
+            return "the primary run recorded no limit it timed out under"
+        }
+        guard abs(primaryLimit - confirmingLimit) <= 0.001 else {
+            return "the primary run timed out under \(primaryLimit)s and the confirmation under \(confirmingLimit)s"
+        }
+        return nil
     }
 }

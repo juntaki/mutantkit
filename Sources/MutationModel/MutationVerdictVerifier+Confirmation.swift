@@ -223,6 +223,16 @@ extension MutationVerdictVerifier {
 
     private static func confirmTimeout(_ original: Classification, confirmation: ConfirmationObservation) -> Classification {
         let confirmingRun = confirmation.run
+        // A budget that ran out between completed tests is not a timeout anyone observed: nothing
+        // hung, the selection may simply have been slow. It stays an unconfirmed timeout however
+        // the confirmation turned out.
+        guard original.decidingRun?.timeoutOrigin?.isObservedTimeout == true else {
+            return Classification(
+                outcome: .timedOut,
+                diagnosis: "\(original.diagnosis) The primary timeout was not an observed test-process timeout, so no confirmation can credit it as a kill.",
+                decidingRun: original.decidingRun
+            )
+        }
         if let problem = confirmationActivationBuildProblem(confirmation) {
             return Classification(
                 outcome: .infrastructureFailure,
@@ -232,6 +242,20 @@ extension MutationVerdictVerifier {
         }
         switch confirmingRun.status {
         case .timedOut:
+            guard confirmingRun.timeoutOrigin?.isObservedTimeout == true else {
+                return Classification(
+                    outcome: .timedOut,
+                    diagnosis: "\(original.diagnosis) The independent rebuild also ran out of time, but not as an observed test-process timeout, so the timeout is not confirmed.",
+                    decidingRun: confirmingRun
+                )
+            }
+            if let mismatch = TimeoutConfirmationBasis(primary: original.decidingRun, confirming: confirmingRun).mismatch {
+                return Classification(
+                    outcome: .timedOut,
+                    diagnosis: "\(original.diagnosis) The independent rebuild timed out again, but \(mismatch), so the two timeouts are not comparable and the timeout is not confirmed.",
+                    decidingRun: confirmingRun
+                )
+            }
             if let unproven = unprovenActivation(confirmation.applicationEvidence) {
                 return Classification(
                     outcome: .infrastructureFailure,
@@ -241,7 +265,7 @@ extension MutationVerdictVerifier {
             }
             return Classification(
                 outcome: .verifiedTimeout,
-                diagnosis: "\(original.diagnosis) Confirmed by an independent rebuild of the identical mutant: timed out again under the same limit.",
+                diagnosis: "\(original.diagnosis) Confirmed by an independent rebuild of the identical mutant: timed out again under the same limit (\(confirmingRun.timeoutLimitSeconds.map { "\($0)s" } ?? "unrecorded")).",
                 decidingRun: confirmingRun
             )
         case .infrastructureFailure:
@@ -253,14 +277,14 @@ extension MutationVerdictVerifier {
         case .passed, .failed, .crashed:
             // Not `confirmation.wasBatchAttributed`: that is a caller-
             // supplied duplicate of the primary run's own
-            // `isBatchAttributedTimeout`, decoded as untrusted the same way
+            // `timeoutOrigin == .sharedBatch`, decoded as untrusted the same way
             // `originalFailingTests`/`originalDiagnosis` were — a corrupted
             // or hand-edited entry could flip it to `true` for a primary
             // run that was never batch-attributed, promoting what should
             // stay `.flaky` into a trusted kill/survived/crash outcome via
             // `trustedTimeoutOutcome`. The primary run's own status and
             // flag are the only trustworthy source for this.
-            guard original.decidingRun?.status == .timedOut, original.decidingRun?.isBatchAttributedTimeout == true else {
+            guard original.decidingRun?.status == .timedOut, original.decidingRun?.timeoutOrigin == .sharedBatch else {
                 return Classification(
                     outcome: .flaky,
                     diagnosis: """
@@ -275,44 +299,20 @@ extension MutationVerdictVerifier {
         }
     }
 
+    /// A batch-attributed timeout was never a finding about this mutant, so the independent rebuild's own
+    /// result is classified exactly like any primary run (`classify`); only the diagnosis records that it
+    /// replaced a timeout.
     private static func trustedTimeoutOutcome(original: Classification, confirmation: ConfirmationObservation) -> Classification {
         let confirmingRun = confirmation.run
-        switch confirmingRun.status {
-        case .passed:
-            let passing = classifyPassing(run: confirmingRun, applicationEvidence: confirmation.applicationEvidence, coverage: nil)
-            return Classification(
-                outcome: passing.outcome,
-                diagnosis: "\(original.diagnosis) Not confirmed as a timeout: an independent rebuild of the identical mutant ran to completion instead. \(passing.diagnosis)",
-                decidingRun: confirmingRun
-            )
-        case .failed:
-            if let unproven = unprovenActivation(confirmation.applicationEvidence) {
-                return Classification(
-                    outcome: .infrastructureFailure,
-                    diagnosis: "\(original.diagnosis) An independent rebuild's tests failed (\(confirmingRun.diagnosis)), but \(unproven) — a failure cannot be credited as a kill without proof the mutation caused it.",
-                    decidingRun: confirmingRun
-                )
-            }
-            return Classification(
-                outcome: .killedByAssertion,
-                diagnosis: "\(original.diagnosis) Not confirmed as a timeout: an independent rebuild of the identical mutant ran to completion instead. \(killedByAssertionDiagnosis(confirmingRun))",
-                decidingRun: confirmingRun
-            )
-        case .crashed:
-            if let unproven = unprovenActivation(confirmation.applicationEvidence) {
-                return Classification(
-                    outcome: .infrastructureFailure,
-                    diagnosis: "\(original.diagnosis) An independent rebuild's test runner crashed (\(confirmingRun.diagnosis)), but \(unproven) — a crash cannot be credited as a kill without proof the mutation caused it.",
-                    decidingRun: confirmingRun
-                )
-            }
-            return Classification(
-                outcome: .killedByCrash,
-                diagnosis: "\(original.diagnosis) Not confirmed as a timeout: an independent rebuild of the identical mutant crashed the test runner instead of hanging: \(confirmingRun.diagnosis)",
-                decidingRun: confirmingRun
-            )
-        case .timedOut, .infrastructureFailure:
-            preconditionFailure("trustedTimeoutOutcome is only reached for .passed/.failed/.crashed")
-        }
+        precondition(
+            confirmingRun.status == .passed || confirmingRun.status == .failed || confirmingRun.status == .crashed,
+            "trustedTimeoutOutcome is only reached for .passed/.failed/.crashed"
+        )
+        let reclassified = classify(run: confirmingRun, applicationEvidence: confirmation.applicationEvidence, coverage: nil)
+        return Classification(
+            outcome: reclassified.outcome,
+            diagnosis: "\(original.diagnosis) Not confirmed as a timeout: an independent rebuild of the identical mutant did not time out. \(reclassified.diagnosis)",
+            decidingRun: confirmingRun
+        )
     }
 }

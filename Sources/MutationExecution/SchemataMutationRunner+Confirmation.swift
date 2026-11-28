@@ -180,7 +180,7 @@ extension SchemataMutationRunner {
         // Every individual primary, recovery and confirmation token run
         // passes through here.
         RunContainmentMonitor.current?.observe(run)
-        return run
+        return run.recordingTimeoutLimit(timeoutSeconds)
     }
 
     /// What identifies one schemata process launch: the token it selects,

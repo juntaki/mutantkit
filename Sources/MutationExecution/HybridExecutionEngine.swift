@@ -327,12 +327,8 @@ public enum HybridExecutionEngine {
     ) async throws -> RunReport? {
         guard !fallbackIDs.isEmpty else { return nil }
         let plan = context.plan
-        let fallbackPlan = MutationPlan(
-            planID: plan.planID, createdAt: plan.createdAt, projectRoot: plan.projectRoot, toolchain: plan.toolchain,
-            configurationHash: plan.configurationHash, sourceFileHashes: plan.sourceFileHashes,
-            mutations: plan.mutations.filter { fallbackIDs.contains($0.id) }, skipped: plan.skipped,
-            operators: plan.operators, planningHash: plan.planningHash,
-            identityVersion: plan.identityVersion
+        let fallbackPlan = plan.narrowed(
+            mutations: plan.mutations.filter { fallbackIDs.contains($0.id) }, skipped: plan.skipped
         )
         return try await MutationRunner(
             plan: fallbackPlan, configuration: context.configuration, projectRoot: context.projectRoot,
@@ -417,7 +413,10 @@ public enum HybridExecutionEngine {
         )
 
         return RunReport(
-            planID: context.plan.planID, startedAt: startedAt, finishedAt: Date(), projectRoot: context.projectRoot.path,
+            planID: context.plan.planID, workUnitID: context.plan.workUnitID,
+            configurationHash: context.plan.configurationHash,
+            executionImplementationVersion: ExecutionImplementationVersion.current, startedAt: startedAt, finishedAt: Date(),
+            projectRoot: context.projectRoot.path,
             toolchain: context.toolchain, baseline: baseline, ledger: ledger, integrity: integrity,
             executionStrategy: executionStrategy,
             // The one shared baseline's own issues first of all — it is the

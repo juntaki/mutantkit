@@ -24,7 +24,7 @@ enum LocalPackageLayout {
             scratchRoot: scratchRoot, manifestDumps: manifestDumps
         )
         return AppleAdapterFactory.withSandboxLayout(
-            layout, resolution: resolution, configuration: configuration, projectRoot: projectRoot
+            layout, resolution: resolution, configuration: configuration
         )
     }
 
@@ -65,7 +65,8 @@ enum LocalPackageLayout {
     /// The layout's local packages are announced once, when that proof
     /// accepts them: a refused layout is never described as copied.
     static func workspaceManager(
-        layout: SandboxLayout, kind: ProjectKind, projectPath: String?, scratchRoot: URL, cleanSubtreeCloning: Bool = false
+        layout: SandboxLayout, kind: ProjectKind, projectPath: String?, scratchRoot: URL, cleanSubtreeCloning: Bool = false,
+        inputClosure: SandboxInputClosure? = nil
     ) throws -> WorkspaceManager {
         var announcer: (@Sendable () -> Void)?
         if !layout.externalRoots.isEmpty {
@@ -76,7 +77,11 @@ enum LocalPackageLayout {
             scratchRoot: scratchRoot,
             cleanSubtreeCloning: cleanSubtreeCloning,
             containmentProof: AppleAdapterFactory.containmentProof(for: kind, projectPath: projectPath),
-            onContainmentProven: announcer
+            onContainmentProven: announcer,
+            inputClosure: inputClosure,
+            // `project.path` names a package directory only for SwiftPM; for an
+            // Xcode project it names the bundle.
+            packageRelativePath: kind == .swiftPackageMacOS ? ProjectPathResolution.packageRelativePath(projectPath: projectPath) : ""
         )
     }
 

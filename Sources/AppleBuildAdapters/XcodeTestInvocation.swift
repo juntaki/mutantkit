@@ -35,22 +35,14 @@ import MutationModel
 // `terminationGracePeriodSeconds`, and switching seams here would be a real
 // behavior change (losing grace-period control), not a pure move.
 //
-// No behavior change: every branch, diagnosis string, and argument below is
-// identical to the code this replaced. No unit test reaches this type
-// directly (plan §4's stated coverage gap) — verified by a manual
-// side-by-side diff against the pre-extraction bodies of
-// `runTestsOnDestination`/`runSchemataTokenOnDestination`/
-// `runBatchOnDestination`, backed by `swift build --build-tests` and (for
-// Step 3) the two `XcodeBuildAdapterUninstallFailureTests` launch-suppression
-// tests, which prove the still-unmoved uninstall choke point never reaches
-// this type at all on the `.failed` branch. `runBatch` (Step 4) has no fast
-// test of its own — see plan §6.4's coverage-gap note — so it was kept the
-// most literal possible cut-and-paste, per the plan's own recommendation for
-// this step, rather than an opportunity for further cleanup.
+// Every `test-without-building` invocation, single or batch, makes its result
+// bundle fresh through `prepareFreshResultBundle` before launch and is not launched
+// if that fails; `FreshResultBundleTests` and `InvocationOwnsFreshBundleTests` pin
+// this directly.
 //
 
 /// The "launch `xcodebuild test-without-building`, handle a launch failure
-/// or timeout" shape shared by the isolated and schemata-token test paths.
+/// or timeout" shape shared by the isolated, schemata-token and batch test paths.
 /// See the file's own header comment for why classification stays a
 /// caller-supplied closure rather than a method on this type.
 struct XCTestInvocationService: Sendable {
@@ -165,6 +157,7 @@ struct XCTestInvocationService: Sendable {
                 resultArtifactPath: FileManager.default.fileExists(atPath: resultBundle.path)
                     ? resultBundle : nil,
                 diagnosis: timeoutDiagnosis,
+                timeoutOrigin: .process,
                 cleanupVerified: result.cleanupVerified, cleanupDiagnosis: result.cleanupDiagnosis
             )
         }
@@ -192,6 +185,7 @@ struct XCTestInvocationService: Sendable {
             resultArtifactPath: FileManager.default.fileExists(atPath: resultBundle.path)
                 ? resultBundle : nil,
             diagnosis: outcome.diagnosis,
+            timeoutOrigin: outcome.status == .timedOut ? .process : nil,
             cleanupVerified: result.cleanupVerified, cleanupDiagnosis: result.cleanupDiagnosis
         )
     }
@@ -201,7 +195,7 @@ struct XCTestInvocationService: Sendable {
     /// Exit status is deliberately not how a result is attributed to a run (see `runSingle`), so
     /// freshness of the artifact has to be established before launch.
     static func prepareFreshResultBundle(_ resultBundle: URL, fileManager: FileManager = .default) -> String? {
-        if fileManager.fileExists(atPath: resultBundle.path) {
+        if (try? fileManager.attributesOfItem(atPath: resultBundle.path)) != nil {
             do { try fileManager.removeItem(at: resultBundle) } catch {
                 return "a previous result bundle at \(resultBundle.path) could not be removed (\(error))"
             }
@@ -213,7 +207,7 @@ struct XCTestInvocationService: Sendable {
         } catch {
             return "the result directory for \(resultBundle.path) could not be created (\(error))"
         }
-        if fileManager.fileExists(atPath: resultBundle.path) {
+        if (try? fileManager.attributesOfItem(atPath: resultBundle.path)) != nil {
             return "a previous result bundle at \(resultBundle.path) is still present after removal"
         }
         return nil
@@ -227,11 +221,9 @@ struct XCTestInvocationService: Sendable {
     /// shared with anything else) against every `configurationTestIdentifiers`
     /// key, classifying via `resultReader.classifyBatch` directly.
     ///
-    /// Deliberately does **not** remove `resultBundle` before creating its
-    /// parent directory — unlike `runSingle`. Preserved exactly: the
-    /// original `runBatchOnDestination` never did either, since each batch's
-    /// result bundle path is already a fresh, per-call UUID, so no stale
-    /// bundle at that exact path could exist to collide with.
+    /// `resultBundle` is made fresh exactly as for `runSingle` (`prepareFreshResultBundle`):
+    /// a batch that cannot own its bundle is not launched, and no configuration is
+    /// classified from whatever else sits at that path.
     func runBatch(
         arguments: [String],
         resultBundle: URL,
@@ -239,6 +231,19 @@ struct XCTestInvocationService: Sendable {
         configurationTestIdentifiers: [String: [String]],
         in workspace: URL
     ) async -> [String: TestRunResult] {
+        if let failure = Self.prepareFreshResultBundle(resultBundle) {
+            let notLaunched = TestRunResult(
+                status: .infrastructureFailure, summary: nil,
+                command: CommandRecording.record(
+                    executable: ToolPaths.xcodebuild, arguments: arguments, workingDirectory: workspace, result: nil
+                ),
+                resultArtifactPath: nil,
+                diagnosis: "Not launched: \(failure)",
+                cleanupVerified: true
+            )
+            return Dictionary(uniqueKeysWithValues: configurationTestIdentifiers.keys.map { ($0, notLaunched) })
+        }
+
         let result: ProcessResult
         do {
             result = try await launch(arguments, workspace, timeoutSeconds, terminationGracePeriodSeconds)
@@ -265,7 +270,7 @@ struct XCTestInvocationService: Sendable {
         // record. Every configuration in the batch is reported timed out
         // rather than trusting a partial bundle to say which ones did.
         //
-        // `isBatchAttributedTimeout` is only true when more than one
+        // `.sharedBatch` is only the origin when more than one
         // configuration actually shared this timeout budget: a "batch" of
         // exactly one (the final remainder chunk, or any batch that ends up
         // with a single member) has no attribution ambiguity at all — the
@@ -281,7 +286,7 @@ struct XCTestInvocationService: Sendable {
                 The batch exceeded its \(String(format: "%.0f", timeoutSeconds))s limit and was \
                 terminated before every configuration in it could be confirmed to finish.
                 """,
-                isBatchAttributedTimeout: configurationTestIdentifiers.count > 1,
+                timeoutOrigin: configurationTestIdentifiers.count > 1 ? .sharedBatch : .process,
                 cleanupVerified: result.cleanupVerified, cleanupDiagnosis: result.cleanupDiagnosis
             )
             return Dictionary(uniqueKeysWithValues: configurationTestIdentifiers.keys.map { ($0, failure) })
@@ -328,6 +333,7 @@ struct XCTestInvocationService: Sendable {
             TestRunResult(
                 status: outcome.status, summary: outcome.summary, command: command,
                 resultArtifactPath: bundleExists ? resultBundle : nil, diagnosis: outcome.diagnosis,
+                timeoutOrigin: outcome.status == .timedOut ? .process : nil,
                 cleanupVerified: result.cleanupVerified, cleanupDiagnosis: result.cleanupDiagnosis
             )
         }

@@ -42,34 +42,22 @@ struct MergeCommandHistoryTests {
         let survivedPoint = try makeAnchoredPoint(file: "Sources/B.swift")
         let plan = makePlan(mutations: [killedPoint, survivedPoint])
 
-        // Each shard is a genuine single-mutation subset plan sharing the
-        // parent's planID, the same shape `mutantkit shard` produces — not a
-        // stand-in.
-        let killedShardPlan = try PlanSharding.subset(of: plan, mutationIDs: [killedPoint.id])
-        let survivedShardPlan = try PlanSharding.subset(of: plan, mutationIDs: [survivedPoint.id])
-
-        let killedShardReport = makeReport(
-            plan: killedShardPlan, results: [makeResult(point: killedPoint, outcome: .killedByAssertion)]
-        )
-        let survivedShardReport = makeReport(
-            plan: survivedShardPlan, results: [makeResult(point: survivedPoint, outcome: .survived)]
-        )
-        // Each shard's own report reads as a whole (and misleading) score on
-        // its own: 100% and 0% respectively. Neither should ever land in
-        // history as-is.
-        #expect(killedShardReport.score?.tested == 1.0)
-        #expect(survivedShardReport.score?.tested == 0.0)
+        // The shards are exactly what `mutantkit shard --count 2` produces
+        // (merge refuses any other set of work units).
+        let shardReports = try PlanSharding.shard(plan: plan, count: 2).map { shard in
+            makeReport(plan: shard, results: shard.mutations.map {
+                makeResult(point: $0, outcome: $0.id == killedPoint.id ? .killedByAssertion : .survived)
+            })
+        }
 
         let planURL = directory.appendingPathComponent("plan.json")
-        let killedReportURL = directory.appendingPathComponent("killed-shard.json")
-        let survivedReportURL = directory.appendingPathComponent("survived-shard.json")
+        let reportURLs = shardReports.indices.map { directory.appendingPathComponent("shard-\($0).json") }
         let outputURL = directory.appendingPathComponent("merged.json")
         try plan.encoded().write(to: planURL, options: .atomic)
-        try killedShardReport.encoded().write(to: killedReportURL, options: .atomic)
-        try survivedShardReport.encoded().write(to: survivedReportURL, options: .atomic)
+        for (report, url) in zip(shardReports, reportURLs) { try report.encoded().write(to: url, options: .atomic) }
 
         let command = try MergeCommand.parse([
-            killedReportURL.path, survivedReportURL.path,
+            reportURLs[0].path, reportURLs[1].path,
             "--plan", planURL.path,
             "--output", outputURL.path,
             "--project-root", directory.path

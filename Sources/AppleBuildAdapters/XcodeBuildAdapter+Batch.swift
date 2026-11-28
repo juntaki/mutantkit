@@ -327,10 +327,8 @@ extension XcodeBuildAdapter: BatchTestable {
     /// see `XCTestInvocationService`'s own doc comment for why there is no
     /// shared pure static for it, unlike `testWithoutBuildingArguments`) and
     /// delegates launch/timeout/classification to `invocationService` (v2
-    /// Step 4 §7 Step 4). Deliberately does not remove any existing item at
-    /// `resultBundle` first — unchanged from before this step: the path is
-    /// already a fresh per-call UUID, so there is nothing stale at it to
-    /// remove.
+    /// Step 4 §7 Step 4). The invocation service makes `resultBundle` fresh
+    /// before launch (shared with the single-run path).
     private func runBatchOnDestination(
         _ destination: String,
         xctestrunPath: URL,
@@ -342,9 +340,6 @@ extension XcodeBuildAdapter: BatchTestable {
         let resultBundle = workspace
             .appendingPathComponent(".mutantkit/Results", isDirectory: true)
             .appendingPathComponent("batch-\(UUID().uuidString).xcresult")
-        try? FileManager.default.createDirectory(
-            at: resultBundle.deletingLastPathComponent(), withIntermediateDirectories: true
-        )
 
         var arguments = [
             "test-without-building",

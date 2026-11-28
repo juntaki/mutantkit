@@ -112,9 +112,32 @@ public enum SwiftPMTargetResolver {
     /// `SchemataChunkPlanner` already understands and routes this case to
     /// isolated fallback (`multipleTargetsNotYetSupported`), it does not
     /// need to be resolved here.
-    public static func resolveTargetInfo(projectRoot: URL, timeoutSeconds: Double = 120) async throws -> [String: [SchemataTargetInfo]] {
+    ///
+    /// `projectRoot` is the directory holding the manifest `swift package describe` reads;
+    /// `packageRelativePath` is where that directory sits below the real project root, so the keys
+    /// stay project-root-relative for a package configured below it (`project.path`).
+    public static func resolveTargetInfo(
+        projectRoot: URL, packageRelativePath: String = "", timeoutSeconds: Double = 120
+    ) async throws -> [String: [SchemataTargetInfo]] {
         let decoded = try await describe(projectRoot: projectRoot, timeoutSeconds: timeoutSeconds)
-        return Self.targetInfo(from: decoded, projectRoot: projectRoot)
+        return Self.targetInfo(from: decoded, projectRoot: projectRoot, packageRelativePath: packageRelativePath)
+    }
+
+    /// `resolveTargetInfo` for the package `invocation` resolved: the one build, planning and
+    /// classification all describe.
+    public static func resolveTargetInfo(
+        in invocation: ResolvedInvocationContext, timeoutSeconds: Double = 120
+    ) async throws -> [String: [SchemataTargetInfo]] {
+        // Only a host package is built from `project.path`; an Apple-platform package is built by
+        // `xcodebuild` from the project root, so it is described there.
+        guard invocation.kind == .swiftPackageMacOS else {
+            return try await resolveTargetInfo(projectRoot: invocation.projectRoot, timeoutSeconds: timeoutSeconds)
+        }
+        return try await resolveTargetInfo(
+            projectRoot: invocation.packageDirectory,
+            packageRelativePath: ProjectPathResolution.packageRelativePath(projectPath: invocation.projectPath),
+            timeoutSeconds: timeoutSeconds
+        )
     }
 
     /// SwiftPM's own `type` for a target, mapped explicitly. Only `"macro"`
@@ -124,7 +147,9 @@ public enum SwiftPMTargetResolver {
         type == "macro" ? .compileTime : .runtime
     }
 
-    static func targetInfo(from decoded: DescribeOutput, projectRoot: URL) -> [String: [SchemataTargetInfo]] {
+    static func targetInfo(
+        from decoded: DescribeOutput, projectRoot: URL, packageRelativePath: String = ""
+    ) -> [String: [SchemataTargetInfo]] {
         let projectIdentity = Self.projectIdentity(for: projectRoot)
         var targetInfo: [String: [SchemataTargetInfo]] = [:]
         for target in decoded.targets {
@@ -136,7 +161,7 @@ public enum SwiftPMTargetResolver {
                 executionRole: Self.executionRole(forSwiftPMType: target.type)
             )
             for source in target.sources {
-                let relativePath = "\(target.path)/\(source)"
+                let relativePath = (packageRelativePath.isEmpty ? "" : "\(packageRelativePath)/") + "\(target.path)/\(source)"
                 targetInfo[relativePath, default: []].append(info)
             }
         }

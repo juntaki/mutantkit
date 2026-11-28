@@ -21,10 +21,13 @@ extension MutationVerdictVerifier {
         var chain: [ConfirmationStep] = []
         for confirmation in confirmations {
             let before = folded.outcome
+            let primaryRun = folded.decidingRun
             folded = confirm(folded, confirmation: confirmation, primaryApplicationEvidence: primaryApplicationEvidence)
             chain.append(ConfirmationStep(
                 kind: confirmation.kind.stepName, outcomeBefore: before, outcomeAfter: folded.outcome,
-                confirmingStatus: confirmation.run.status.rawValue
+                confirmingStatus: confirmation.run.status.rawValue,
+                timeoutBasis: confirmation.kind == .timeout && folded.outcome == .verifiedTimeout
+                    ? TimeoutConfirmationBasis(primary: primaryRun, confirming: confirmation.run) : nil
             ))
         }
         return (folded, chain)

@@ -182,7 +182,7 @@ public struct MutationPlanner: Sendable {
             skipped: skipped,
             operators: resolution.descriptors,
             budgetInclusionReasons: inclusionReasons,
-            planningHash: try configuration.planningHash,
+            budgetSelection: budgetResult.selection, planningHash: try configuration.planningHash,
             identityVersion: .current
         )
 
@@ -344,6 +344,8 @@ public struct MutationPlanner: Sendable {
         var points: [MutationPoint]
         var skipped: [SkippedMutation]
         var inclusionReasons: [InclusionReason]
+        /// `.v2` only when the v2 allocator actually ran (it needs `maxMutants`).
+        var selection: BudgetSelectionAlgorithm = .v1
     }
 
     /// Returns the selected points, the skipped list, and the budget inclusion
@@ -475,7 +477,7 @@ public struct MutationPlanner: Sendable {
         return BudgetGateResult(
             points: result.map(\.point).sorted { $0.id < $1.id },
             skipped: newSkipped,
-            inclusionReasons: result.map(\.reason)
+            inclusionReasons: result.map(\.reason), selection: .v2
         )
     }
 

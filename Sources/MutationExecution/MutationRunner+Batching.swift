@@ -227,7 +227,7 @@ extension MutationRunner {
                 let batchStarted = Date()
                 let runs = Self.observingCleanup(
                     await batchable.runBatch(items, in: batchSandbox.workspaceRoot, timeoutSeconds: batchTimeout)
-                )
+                ).recordingTimeoutLimits(processLimit: batchTimeout, sharedLimit: batchTimeout)
                 let duration = Date().timeIntervalSince(batchStarted)
                 batchDurations.append(duration)
 
@@ -347,7 +347,9 @@ extension MutationRunner {
         let runs = await Self.observingCleanup(batchable.runBatch(
             items, in: batchSandbox.workspaceRoot, timeoutSeconds: batchTimeout,
             nativeTimeoutAllowanceSeconds: nativeTimeoutAllowanceSeconds
-        ))
+        )).recordingTimeoutLimits(
+            processLimit: nativeTimeoutAllowanceSeconds ?? (chunk.count == 1 ? batchTimeout : nil), sharedLimit: batchTimeout
+        )
         let batchTestDuration = Date().timeIntervalSince(batchStarted)
 
         for prepared in chunk {
@@ -370,7 +372,7 @@ extension MutationRunner {
             // now. `.timedOut` is deliberately left alone here — that
             // status already has its own correct, existing handling via
             // `confirmTimedOutMutants`'s policy-driven confirmation
-            // (`isBatchAttributedTimeout` distinguishes a genuine
+            // (`timeoutOrigin` distinguishes a genuine
             // individually-attributed timeout from a batch-wide one), which
             // this gate must not duplicate or race against.
             var verifiedDurationSeconds: Double?

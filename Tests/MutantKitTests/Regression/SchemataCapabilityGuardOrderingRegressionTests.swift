@@ -1,4 +1,5 @@
 import Foundation
+@testable import MutationExecution
 import Testing
 
 /// Turns two more structural invariants into
@@ -82,11 +83,14 @@ struct SchemataCapabilityGuardStaysDynamicRegressionTests {
         )
         #expect(declarationLine.contains("TestSelecting, TestAdapterWrapping, Sendable"))
         #expect(!declarationLine.contains("SchemataTestable"))
+        // The real guarantee, in the type system: helper extensions are
+        // fine, a SchemataTestable conformance (declared anywhere) is not.
+        let wrapperType: Any.Type = PrioritizingTestAdapter.self
         #expect(
-            !text.contains("extension PrioritizingTestAdapter"),
+            !(wrapperType is any SchemataTestable.Type),
             """
-            a new extension on PrioritizingTestAdapter exists — if it adds SchemataTestable conformance, the guard \
-            above's own reasoning (this type is the concrete non-conforming counterexample) is now false
+            PrioritizingTestAdapter now conforms to SchemataTestable — the guard above's own reasoning (this type \
+            is the concrete non-conforming counterexample) is now false
             """
         )
     }
@@ -94,7 +98,7 @@ struct SchemataCapabilityGuardStaysDynamicRegressionTests {
 
 /// §10: in `RunCommand.execute`'s `.schemata` case, the order is: (1) the
 /// capability guard; (2) `let startedAt = Date()`; (3)
-/// `SchemataRunOrchestration.classify(context)`. This exact order is
+/// `SchemataRunOrchestration.classify(context, invocation: invocation)`. This exact order is
 /// preserved from before Step 2, per that step's own doc comments — moving
 /// `startedAt`'s capture to after `classify(_:)` would silently start
 /// excluding classification's own (potentially slow: target resolution,
@@ -119,7 +123,7 @@ struct SchemataStartedAtOrderingRegressionTests {
 
         let guardMarker = "guard context.adapter.schemataBuild != nil, context.testAdapter is SchemataTestable else {"
         let startedAtMarker = "let startedAt = Date()"
-        let classifyMarker = "SchemataRunOrchestration.classify(context)"
+        let classifyMarker = "SchemataRunOrchestration.classify(context, invocation: invocation)"
 
         let guardRange = try #require(text.range(of: guardMarker), "capability guard not found")
         let startedAtRange = try #require(
@@ -158,7 +162,7 @@ struct SchemataStartedAtOrderingRegressionTests {
             lines.firstIndex { $0.contains("guard context.adapter.schemataBuild != nil, context.testAdapter is SchemataTestable else {") }
         )
         let classifyIndex = try #require(
-            lines.firstIndex { $0.contains("SchemataRunOrchestration.classify(context)") }
+            lines.firstIndex { $0.contains("SchemataRunOrchestration.classify(context, invocation: invocation)") }
         )
         #expect(guardIndex < classifyIndex)
 

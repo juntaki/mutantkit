@@ -547,6 +547,31 @@ public struct ExecutionStrategyReport: Codable, Sendable, Hashable {
 public struct RunReport: Codable, Sendable {
     public let schemaVersion: Int
     public let planID: String
+    /// `MutationPlan.workUnitID` of the exact work set this report covers: a
+    /// shard's, a subset's, or — for a merged report — the whole plan's.
+    /// `planID` alone names only the parent, which every shard shares. `nil`
+    /// for a report written before this field existed (legacy: the work set
+    /// is unknown, never assumed).
+    public let workUnitID: String?
+    /// `MutationPlan.configurationHash` of the plan this report ran against, so a
+    /// merge can refuse a shard of another plan's configuration. It is the plan's
+    /// recorded hash, not a hash of the run-time settings (an execution-only edit
+    /// between `plan` and `run` is not visible here). `nil` for a report written
+    /// before this field existed (unknown, never assumed).
+    public let configurationHash: String?
+    /// `Configuration.runtimeIdentityHash` of the (profile-unresolved) configuration this
+    /// run executed with: the verdict-affecting execution settings (timeouts,
+    /// verification and confirmation policy, coverage/batching/incremental
+    /// switches, test selection), which an edit between `plan` and `run` — or
+    /// between two shards' runs — changes without touching the plan's
+    /// `configurationHash`. A shard merge refuses reports whose value differs.
+    /// `nil` for a report written before this field existed, or by a path that
+    /// did not record it: unknown, never assumed equal.
+    public let runtimeConfigurationHash: String?
+    /// `ExecutionImplementationVersion.current` of the build that produced the
+    /// verdicts. Shards measured by different execution implementations are not
+    /// comparable. `nil` for a legacy report.
+    public let executionImplementationVersion: Int?
     public let startedAt: Date
     public let finishedAt: Date
     public let projectRoot: String
@@ -598,6 +623,10 @@ public struct RunReport: Codable, Sendable {
     /// ledger, not independent authoritative state.
     public init(
         planID: String,
+        workUnitID: String? = nil,
+        configurationHash: String? = nil,
+        runtimeConfigurationHash: String? = nil,
+        executionImplementationVersion: Int? = nil,
         startedAt: Date,
         finishedAt: Date,
         projectRoot: String,
@@ -613,6 +642,10 @@ public struct RunReport: Codable, Sendable {
         self.interruption = interruption
         schemaVersion = SchemaVersion.result
         self.planID = planID
+        self.workUnitID = workUnitID
+        self.configurationHash = configurationHash
+        self.runtimeConfigurationHash = runtimeConfigurationHash
+        self.executionImplementationVersion = executionImplementationVersion
         self.startedAt = startedAt
         self.finishedAt = finishedAt
         self.projectRoot = projectRoot
@@ -650,7 +683,8 @@ public struct RunReport: Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, planID, startedAt, finishedAt, projectRoot, toolchain, baseline, results, integrity, score,
+        case schemaVersion, planID, workUnitID, configurationHash, runtimeConfigurationHash, executionImplementationVersion,
+             startedAt, finishedAt, projectRoot, toolchain, baseline, results, integrity, score,
              batchExecution, executionStrategy, operationalIssues, evidenceArchive, interruption
     }
 
@@ -658,6 +692,10 @@ public struct RunReport: Codable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
         planID = try container.decode(String.self, forKey: .planID)
+        workUnitID = try container.decodeIfPresent(String.self, forKey: .workUnitID)
+        configurationHash = try container.decodeIfPresent(String.self, forKey: .configurationHash)
+        runtimeConfigurationHash = try container.decodeIfPresent(String.self, forKey: .runtimeConfigurationHash)
+        executionImplementationVersion = try container.decodeIfPresent(Int.self, forKey: .executionImplementationVersion)
         startedAt = try container.decode(Date.self, forKey: .startedAt)
         finishedAt = try container.decode(Date.self, forKey: .finishedAt)
         projectRoot = try container.decode(String.self, forKey: .projectRoot)

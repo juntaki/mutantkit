@@ -114,11 +114,13 @@ public enum XcodeTargetResolver {
     /// exercised. Fail-closed: a missing scheme name or definition throws `schemeNotProvable`
     /// instead of falling back to every target.
     public static func resolveSchemeScopedTargetInfo(
-        projectRoot: URL, scheme: String?, timeoutSeconds: Double = 120
+        in invocation: ResolvedInvocationContext, timeoutSeconds: Double = 120
     ) async throws -> SchemeScopedResolution {
-        let xcodeprojURL = try locateXcodeproj(in: projectRoot)
+        guard let xcodeprojURL = invocation.detection.projectFile else {
+            throw ResolutionError.projectNotFound(directory: invocation.projectRoot.path)
+        }
         return try await resolveMembership(
-            xcodeprojURL: xcodeprojURL, relativeTo: projectRoot, scheme: .required(scheme),
+            xcodeprojURL: xcodeprojURL, relativeTo: invocation.projectRoot, scheme: .required(invocation.scheme),
             extraSchemeDirectories: [], timeoutSeconds: timeoutSeconds
         )
     }
@@ -131,15 +133,23 @@ public enum XcodeTargetResolver {
     public static func resolveWorkspaceTargetInfo(
         projectRoot: URL, timeoutSeconds: Double = 120
     ) async throws -> [String: [SchemataTargetInfo]] {
-        try await resolveWorkspace(projectRoot: projectRoot, scheme: nil, timeoutSeconds: timeoutSeconds).targetInfo
+        try await resolveWorkspace(
+            workspaceURL: try locateXcworkspace(in: projectRoot), projectRoot: projectRoot, scheme: nil, timeoutSeconds: timeoutSeconds
+        ).targetInfo
     }
 
     /// Workspace counterpart of `resolveSchemeScopedTargetInfo`; the scheme may live in the
     /// workspace's own `xcshareddata` or in any member project.
     public static func resolveSchemeScopedWorkspaceTargetInfo(
-        projectRoot: URL, scheme: String?, timeoutSeconds: Double = 120
+        in invocation: ResolvedInvocationContext, timeoutSeconds: Double = 120
     ) async throws -> SchemeScopedResolution {
-        try await resolveWorkspace(projectRoot: projectRoot, scheme: .required(scheme), timeoutSeconds: timeoutSeconds)
+        guard let workspaceURL = invocation.detection.projectFile else {
+            throw ResolutionError.workspaceNotFound(directory: invocation.projectRoot.path)
+        }
+        return try await resolveWorkspace(
+            workspaceURL: workspaceURL, projectRoot: invocation.projectRoot, scheme: .required(invocation.scheme),
+            timeoutSeconds: timeoutSeconds
+        )
     }
 
     enum SchemeScope {
@@ -147,9 +157,8 @@ public enum XcodeTargetResolver {
     }
 
     private static func resolveWorkspace(
-        projectRoot: URL, scheme: SchemeScope?, timeoutSeconds: Double
+        workspaceURL: URL, projectRoot: URL, scheme: SchemeScope?, timeoutSeconds: Double
     ) async throws -> SchemeScopedResolution {
-        let workspaceURL = try locateXcworkspace(in: projectRoot)
         let dataURL = workspaceURL.appendingPathComponent("contents.xcworkspacedata")
         let data: Data
         do {

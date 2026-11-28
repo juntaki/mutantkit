@@ -1,4 +1,3 @@
-import Foundation
 import MutationModel
 
 /// Reconciliation of a single (non-batch) result against its own counts: a result

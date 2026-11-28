@@ -144,6 +144,27 @@ struct ProcessSupervisorCleanupVerificationTests {
         #expect(diagnosis.contains(String(UnverifiedCleanupFixture.PhantomGroupMemberReader.phantomPID)), "diagnosis: \(diagnosis)")
     }
 
+    /// A survivor the table showed is not erased by later samples that fail:
+    /// the diagnosis names it and says the last samples were unreadable.
+    @Test("A survivor seen after the group SIGKILL is still named when the final samples cannot be read")
+    func survivorStaysNamedWhenFinalSamplesAreUnreadable() async throws {
+        let reader = UnverifiedCleanupFixture.PhantomGroupMemberReader(phantomReads: 3)
+        let result = try await ProcessSupervisor.run(
+            executable: "/bin/sh", arguments: ["-c", "exit 0"],
+            workingDirectory: FileManager.default.temporaryDirectory, environment: ProcessInfo.processInfo.environment,
+            timeoutSeconds: 1.5, terminationGracePeriodSeconds: 0.5,
+            lifecycleEventHook: { event in
+                if case let .groupSignal(pid, SIGKILL) = event { reader.arm(groupID: pid) }
+            },
+            processTableReader: { reader.read() }
+        )
+
+        #expect(result.cleanupVerified == false)
+        let diagnosis = try #require(result.cleanupDiagnosis)
+        #expect(diagnosis.contains(String(UnverifiedCleanupFixture.PhantomGroupMemberReader.phantomPID)), "diagnosis: \(diagnosis)")
+        #expect(diagnosis.contains("sample(s) of the process table could not be read"), "diagnosis: \(diagnosis)")
+    }
+
     /// The PID-reuse provenance invariant (`ProcessTree.signal`): an
     /// identity whose table entry cannot be read is never signalled, and
     /// the skip is reported rather than hidden.

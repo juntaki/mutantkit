@@ -1,16 +1,36 @@
-extension RunReport {
+public extension RunReport {
     /// This report with the run's evidence archive recorded and any archive
     /// problems appended to its operational issues. Every verdict, the
     /// integrity record and the score are carried over untouched.
-    public func attachingEvidenceArchive(
+    func attachingEvidenceArchive(
         _ reference: EvidenceArchiveReference?, additionalIssues: [OperationalIssue] = []
     ) -> RunReport {
-        RunReport(copying: self, evidenceArchive: reference, operationalIssues: operationalIssues + additionalIssues)
+        RunReport(
+            copying: self, evidenceArchive: reference, operationalIssues: operationalIssues + additionalIssues,
+            runtimeConfigurationHash: runtimeConfigurationHash
+        )
     }
 
-    private init(copying other: RunReport, evidenceArchive: EvidenceArchiveReference?, operationalIssues: [OperationalIssue]) {
+    /// This report with the run-time configuration identity recorded. The one
+    /// place it is stamped: the run command derives it once from the as-configured
+    /// (profile-unresolved) configuration and applies it to whatever the engine returned.
+    func recordingRuntimeConfigurationHash(_ hash: String) -> RunReport {
+        RunReport(
+            copying: self, evidenceArchive: evidenceArchive, operationalIssues: operationalIssues,
+            runtimeConfigurationHash: hash
+        )
+    }
+
+    private init(
+        copying other: RunReport, evidenceArchive: EvidenceArchiveReference?, operationalIssues: [OperationalIssue],
+        runtimeConfigurationHash: String?
+    ) {
         schemaVersion = other.schemaVersion
         planID = other.planID
+        workUnitID = other.workUnitID
+        configurationHash = other.configurationHash
+        self.runtimeConfigurationHash = runtimeConfigurationHash
+        executionImplementationVersion = other.executionImplementationVersion
         startedAt = other.startedAt
         finishedAt = other.finishedAt
         projectRoot = other.projectRoot

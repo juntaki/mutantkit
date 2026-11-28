@@ -450,7 +450,12 @@ extension ProcessSupervisor {
         readTable: ProcessTree.TableReader, rootExitProbe: (pid_t) -> Bool
     ) -> CleanupVerification {
         let deadline = Date().addingTimeInterval(postKillVerificationSeconds)
-        var lastProblem = "the process table could not be read"
+        // A sample that read the table is positive evidence of what was
+        // still running; a later unreadable sample must not erase it, or a
+        // transient `sysctl` failure on the last read hides the survivor
+        // the diagnosis exists to name.
+        var lastReadProblem: String?
+        var unreadableSamplesSinceRead = 0
         while true {
             if let table = readTable() {
                 let groupSurvivors = ProcessTree.runningGroupMembers(pid, excluding: pid, in: table)
@@ -468,12 +473,21 @@ extension ProcessSupervisor {
                 }
                 if !groupSurvivors.isEmpty { kill(-pid, SIGKILL) }
                 let survivorPIDs = survivors.sorted().map(String.init).joined(separator: ", ")
-                lastProblem = survivors.isEmpty ? "root pid \(pid) had not exited" : "still running: \(survivorPIDs)"
+                lastReadProblem = survivors.isEmpty ? "root pid \(pid) had not exited" : "still running: \(survivorPIDs)"
+                unreadableSamplesSinceRead = 0
             } else {
-                lastProblem = "the process table could not be read"
+                unreadableSamplesSinceRead += 1
             }
             if Date() >= deadline { break }
             usleep(10000)
+        }
+        let lastProblem: String
+        if let lastReadProblem {
+            lastProblem = unreadableSamplesSinceRead == 0
+                ? lastReadProblem
+                : "\(lastReadProblem); the last \(unreadableSamplesSinceRead) sample(s) of the process table could not be read"
+        } else {
+            lastProblem = "the process table could not be read"
         }
         return CleanupVerification(
             verified: false,

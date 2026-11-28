@@ -75,12 +75,12 @@ struct MultiTargetAggregationPolicyTests {
         let verdict = try verdict(.survived, .timedOut)
         #expect(verdict.aggregateOutcome == .timedOut)
         #expect(verdict.requiresIsolatedFallback)
-        #expect(!MultiTargetVerdict.isScorable(.timedOut))
+        #expect(!MutationOutcome.timedOut.isScorable)
     }
 
     @Test("Every non-scorable outcome beside survived or noCoverage blocks both and asks for a re-run", arguments: nonScorable)
     func everyNonScorableOutcomeBlocksPromotion(_ bad: MutationOutcome) throws {
-        #expect(!MultiTargetVerdict.isScorable(bad))
+        #expect(!bad.isScorable)
         for good in [MutationOutcome.survived, .noCoverage] {
             let verdict = try verdict(good, bad)
             #expect(verdict.aggregateOutcome == bad, "\(good) + \(bad)")
@@ -114,7 +114,7 @@ struct MultiTargetAggregationPolicyTests {
     @Test("Every placement non-scorable stays non-scorable and asks for a re-run")
     func allNonScorable() throws {
         let verdict = try verdict(.flaky, .infrastructureFailure)
-        #expect(!MultiTargetVerdict.isScorable(verdict.aggregateOutcome))
+        #expect(!(verdict.aggregateOutcome).isScorable)
         #expect(verdict.requiresIsolatedFallback)
     }
 

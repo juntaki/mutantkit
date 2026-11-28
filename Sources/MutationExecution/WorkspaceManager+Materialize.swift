@@ -1,5 +1,4 @@
 import Foundation
-import MutationModel
 
 // Materializing a sandbox from a `SandboxInputClosure`; see `WorkspaceManager`.
 
@@ -14,13 +13,37 @@ extension WorkspaceManager {
     /// `Package.resolved`) follows the closure: restored, or pruned if deleted.
     static let retainedOnReuse: Set<String> = [".swiftpm", "Package.resolved"]
 
+    /// `name` inside the package directory, relative to the project root.
+    func packagePath(_ name: String) -> String {
+        packageRelativePath.isEmpty ? name : packageRelativePath + "/" + name
+    }
+
+    func cachedCleanSubtreeIndex() -> CleanSubtreeIndex {
+        if let existing = cleanSubtreeIndex { return existing }
+        let index = CleanSubtreeIndex.build(
+            projectRoot: layout.projectRoot,
+            excludes: excludes,
+            scratchRootPath: scratchRoot.path,
+            fileManager: fileManager
+        )
+        cleanSubtreeIndex = index
+        return index
+    }
+
+    /// Whether `relativePath` is the package directory or an ancestor of it.
+    func holdsPackageDirectory(_ relativePath: String) -> Bool {
+        !packageRelativePath.isEmpty
+            && (packageRelativePath == relativePath || packageRelativePath.hasPrefix(relativePath + "/"))
+    }
+
     /// Which of `retainedOnReuse` the last materialization took from its closure,
     /// so a committed file deleted since is pruned while an adapter-written one is kept.
     static func readRetainedManifest(_ url: URL) -> Set<String> {
         Set(((try? String(contentsOf: url, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init))
     }
 
-    static func writeRetainedManifest(_ url: URL, names: Set<String>) {
+    func writeRetainedManifest(_ url: URL, closure: SandboxInputClosure) {
+        let names = Self.retainedOnReuse.filter { closure.project.entry(at: packagePath($0)) != nil }
         try? Data(names.sorted().joined(separator: "\n").utf8).write(to: url)
     }
 
@@ -113,7 +136,7 @@ extension WorkspaceManager {
                 }
                 try pruneStale(url, root: root, relativePath: relative, strict: strict)
             } else if !strict, Self.isExcluded(name: name, relativePath: relative, excludes: excludes)
-                || (relativePath.isEmpty && Self.retainedOnReuse.contains(name) && !previouslyFromClosure.contains(name)) {
+                || (relativePath == packageRelativePath && Self.retainedOnReuse.contains(name) && !previouslyFromClosure.contains(name)) {
                 continue
             } else {
                 try removeIfPresent(url)

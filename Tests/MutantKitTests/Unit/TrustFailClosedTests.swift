@@ -132,14 +132,14 @@ struct TrustFailClosedTests {
     func planDiscovery() throws {
         let fixture = try makeFixture(writePlan: true)
         defer { fixture.cleanup() }
-        let found = try #require(PlanLocator.discover(for: fixture.report, reportPath: fixture.reportPath.path, root: fixture.dir))
+        let found = try #require(PlanLocator.discover(for: fixture.report, reportPath: fixture.reportPath.path, root: fixture.dir).found)
         #expect(found.plan.planID == fixture.plan.planID)
         #expect(try exitCode(["--report", fixture.reportPath.path, "--project-root", fixture.dir.path]) == MutantKitExit.success)
 
         var other = try #require(JSONSerialization.jsonObject(with: fixture.plan.encoded()) as? [String: Any])
         other["planID"] = "plan-other"
         try JSONSerialization.data(withJSONObject: other).write(to: fixture.planPath)
-        #expect(PlanLocator.discover(for: fixture.report, reportPath: fixture.reportPath.path, root: fixture.dir) == nil)
+        #expect(PlanLocator.discover(for: fixture.report, reportPath: fixture.reportPath.path, root: fixture.dir).found == nil)
         let code = try exitCode(["--report", fixture.reportPath.path, "--project-root", fixture.dir.path])
         #expect(code == MutantKitExit.notFullyVerified)
     }

@@ -79,10 +79,18 @@ struct XcodeBatchTestingAcceptanceTests {
             .init(declaration: "canApplyCoupon(subtotal:)", original: ">=", replacement: ">"),
             .init(declaration: "canApplyCoupon(subtotal:)", original: ">=", replacement: "<")
         ])
+        // `expressCheckoutEnabled` is a lazy static initializer: xccov has no counter for it, and an
+        // unmeasured line makes no coverage claim, so it is run and survives rather than being `noCoverage`.
         #expect(run.mutations(withOutcome: .noCoverage) == [
             .init(declaration: "requiresSignature(itemCount:)", original: ">", replacement: ">="),
-            .init(declaration: "requiresSignature(itemCount:)", original: ">", replacement: "<="),
+            .init(declaration: "requiresSignature(itemCount:)", original: ">", replacement: "<=")
+        ])
+        #expect(run.mutations(withOutcome: .survived) == [
             .init(declaration: "expressCheckoutEnabled", original: "true", replacement: "false")
         ])
+        let unmeasured = try #require(
+            run.report.results.first { $0.point.enclosingDeclaration.path.last == "expressCheckoutEnabled" }
+        )
+        #expect((unmeasured.testSummary?.total ?? 0) > 0, "the unmeasured mutant must really run tests")
     }
 }

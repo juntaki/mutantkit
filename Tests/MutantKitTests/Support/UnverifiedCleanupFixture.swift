@@ -43,6 +43,15 @@ enum UnverifiedCleanupFixture {
         static let phantomPID: pid_t = 99998
         private let lock = NSLock()
         private var groupID: pid_t?
+        private var armedReads = 0
+        /// When set, every read after the first `phantomReads` armed ones
+        /// fails, as a transient `sysctl` failure on the final samples does.
+        /// Counts every read after arming, so it only suits a script whose
+        /// close-out reads the table solely in the post-kill re-check (an
+        /// immediate root exit); a SIGKILL escalation reads it earlier too.
+        private let phantomReads: Int?
+
+        init(phantomReads: Int? = nil) { self.phantomReads = phantomReads }
 
         func arm(groupID: pid_t) {
             lock.lock()
@@ -53,7 +62,10 @@ enum UnverifiedCleanupFixture {
         func read() -> [ProcessTree.Entry]? {
             lock.lock()
             let groupID = groupID
+            if groupID != nil { armedReads += 1 }
+            let unreadable = phantomReads.map { armedReads > $0 } ?? false
             lock.unlock()
+            if unreadable { return nil }
             guard let table = ProcessTree.readProcessTable() else { return nil }
             guard let groupID else { return table }
             return table + [ProcessTree.Entry(

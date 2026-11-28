@@ -81,7 +81,12 @@ struct DependencyResolutionPreflightAcceptanceTests {
         let adapter = SwiftPackageMacOSAdapter(configuration: configuration)
 
         try await RunCommand.resolveDependenciesForConfirmationRetestIfNeeded(
-            configuration, testAdapter: adapter, root: projectDirectory
+            configuration, testAdapter: adapter,
+            context: ResolvedInvocationContext(
+                projectRoot: projectDirectory, projectPath: nil,
+                detection: ProjectDetection(kind: .swiftPackageMacOS, reason: "test", projectFile: nil),
+                scheme: nil, resolvedDestination: nil
+            )
         )
 
         #expect(
@@ -105,7 +110,12 @@ struct DependencyResolutionPreflightAcceptanceTests {
         let adapter = SwiftPackageMacOSAdapter(configuration: configuration)
 
         try await RunCommand.resolveDependenciesForConfirmationRetestIfNeeded(
-            configuration, testAdapter: adapter, root: projectDirectory
+            configuration, testAdapter: adapter,
+            context: ResolvedInvocationContext(
+                projectRoot: projectDirectory, projectPath: nil,
+                detection: ProjectDetection(kind: .swiftPackageMacOS, reason: "test", projectFile: nil),
+                scheme: nil, resolvedDestination: nil
+            )
         )
 
         #expect(

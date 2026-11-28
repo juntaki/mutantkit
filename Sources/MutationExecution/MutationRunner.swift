@@ -349,6 +349,9 @@ public struct MutationRunner: Sendable {
 
         return RunReport(
             planID: plan.planID,
+            workUnitID: plan.workUnitID,
+            configurationHash: plan.configurationHash,
+            executionImplementationVersion: ExecutionImplementationVersion.current,
             startedAt: startedAt,
             finishedAt: Date(),
             projectRoot: projectRoot.path,

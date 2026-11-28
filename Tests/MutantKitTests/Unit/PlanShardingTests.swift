@@ -262,7 +262,10 @@ struct PlanShardingTests {
         plan: MutationPlan,
         results: [MutationResult],
         baselinePassed: Bool = true,
-        toolchain: ToolchainFingerprint = toolchain
+        toolchain: ToolchainFingerprint = toolchain,
+        configurationHash: String? = nil,
+        runtimeConfigurationHash: String = ContentHash.of("runtime"),
+        implementationVersion: Int = ExecutionImplementationVersion.current
     ) -> RunReport {
         let baseline = BaselineRecord(
             passed: baselinePassed,
@@ -280,6 +283,10 @@ struct PlanShardingTests {
 
         return RunReport(
             planID: plan.planID,
+            workUnitID: plan.workUnitID,
+            configurationHash: configurationHash ?? plan.configurationHash,
+            runtimeConfigurationHash: runtimeConfigurationHash,
+            executionImplementationVersion: implementationVersion,
             startedAt: Date(timeIntervalSince1970: 0),
             finishedAt: Date(timeIntervalSince1970: 100),
             projectRoot: plan.projectRoot,
@@ -337,7 +344,7 @@ struct PlanShardingMergeTests {
         let reportA = PlanShardingTests.report(plan: planA, results: [])
         let reportB = PlanShardingTests.report(plan: planB, results: [])
 
-        #expect(throws: ShardingError.self) {
+        #expect(throws: ShardingError.planMismatch(expected: "plan_a", found: "plan_b")) {
             try PlanSharding.merge(reports: [reportA, reportB], plan: planA)
         }
     }
@@ -358,7 +365,7 @@ struct PlanShardingMergeTests {
         let a = PlanShardingTests.report(plan: plan, results: [], toolchain: PlanShardingTests.toolchain)
         let b = PlanShardingTests.report(plan: plan, results: [], toolchain: otherToolchain)
 
-        #expect(throws: ShardingError.self) {
+        #expect(throws: ShardingError.toolchainMismatch) {
             try PlanSharding.merge(reports: [a, b], plan: plan)
         }
     }
@@ -381,12 +388,13 @@ struct PlanShardingMergeTests {
         // reported — exactly what would happen if a checkpoint let a shard
         // resume its sibling's results.
         let duplicatedPoint = firstShard.mutations.first!
+        let secondShard = try PlanSharding.shard(plan: plan, count: 2)[1]
         let secondReport = PlanShardingTests.report(
-            plan: plan,
+            plan: secondShard,
             results: [PlanShardingTests.result(point: duplicatedPoint, outcome: .survived)]
         )
 
-        #expect(throws: ShardingError.self) {
+        #expect(throws: ShardingError.duplicateResult(duplicatedPoint.id)) {
             try PlanSharding.merge(reports: [firstShardReport, secondReport], plan: plan)
         }
     }
@@ -400,13 +408,14 @@ struct PlanShardingMergeTests {
         let points = PlanShardingTests.points(count: 4)
         let plan = PlanShardingTests.plan(mutations: points)
 
+        let shards = try PlanSharding.shard(plan: plan, count: 2)
         let passing = PlanShardingTests.report(
-            plan: plan,
-            results: points.map { PlanShardingTests.result(point: $0, outcome: .killedByAssertion) },
+            plan: shards[0],
+            results: shards[0].mutations.map { PlanShardingTests.result(point: $0, outcome: .killedByAssertion) },
             baselinePassed: true
         )
         let failing = PlanShardingTests.report(
-            plan: plan,
+            plan: shards[1],
             results: [],
             baselinePassed: false
         )
@@ -415,6 +424,168 @@ struct PlanShardingMergeTests {
 
         #expect(!merged.baseline.passed)
         #expect(merged.score == nil, "a red baseline anywhere withholds the merged score")
+    }
+
+    // MARK: - shard identity
+
+    private static func shardReports(
+        _ plan: MutationPlan, count: Int
+    ) throws -> [RunReport] {
+        try PlanSharding.shard(plan: plan, count: count).map { shard in
+            PlanShardingTests.report(
+                plan: shard,
+                results: shard.mutations.map { PlanShardingTests.result(point: $0, outcome: .killedByAssertion) }
+            )
+        }
+    }
+
+    private static func mergePlan() -> MutationPlan {
+        PlanShardingTests.plan(mutations: PlanShardingTests.points(count: 12))
+    }
+
+    @Test("A shard reported twice, replacing another, is refused as a duplicate work unit")
+    func mergeRefusesDuplicateShard() throws {
+        let plan = Self.mergePlan()
+        let reports = try Self.shardReports(plan, count: 3)
+        let shards = try PlanSharding.shard(plan: plan, count: 3)
+        #expect(throws: ShardingError.duplicateWorkUnit(shards[0].workUnitID)) {
+            try PlanSharding.merge(reports: [reports[0], reports[0], reports[1]], plan: plan)
+        }
+    }
+
+    @Test("A missing shard is refused even though the rest look complete")
+    func mergeRefusesMissingShard() throws {
+        let plan = Self.mergePlan()
+        // Shard reports produced for 3 shards, but one never arrived and the
+        // two others are merged as if the run were 2-way.
+        let reports = try Self.shardReports(plan, count: 3)
+        // Re-sharded as a 2-way split the survivors are not the plan's shards.
+        #expect(throws: ShardingError.foreignWorkUnit(reports[0].workUnitID!)) {
+            try PlanSharding.merge(reports: Array(reports.prefix(2)), plan: plan)
+        }
+    }
+
+    @Test("A report for a work unit outside the plan's shards is refused as foreign")
+    func mergeRefusesForeignShard() throws {
+        let plan = Self.mergePlan()
+        let reports = try Self.shardReports(plan, count: 2)
+        let foreign = PlanShardingTests.plan(mutations: PlanShardingTests.points(count: 5))
+        let foreignShard = try PlanSharding.shard(plan: foreign, count: 2)[0]
+        let foreignReport = PlanShardingTests.report(plan: foreignShard, results: [])
+        // Same planID, different mutation set.
+        #expect(throws: ShardingError.foreignWorkUnit(foreignShard.workUnitID)) {
+            try PlanSharding.merge(reports: [reports[0], foreignReport], plan: plan)
+        }
+    }
+
+    @Test("A shard run under a different configuration is refused")
+    func mergeRefusesConfigurationMismatch() throws {
+        let plan = Self.mergePlan()
+        let shards = try PlanSharding.shard(plan: plan, count: 2)
+        let a = PlanShardingTests.report(plan: shards[0], results: [])
+        let b = PlanShardingTests.report(plan: shards[1], results: [], configurationHash: "other")
+        #expect(throws: ShardingError.configurationMismatch(expected: plan.configurationHash, found: "other")) {
+            try PlanSharding.merge(reports: [a, b], plan: plan)
+        }
+    }
+
+    @Test("Shards run under different execution settings are refused")
+    func mergeRefusesRuntimeConfigurationMismatch() throws {
+        let plan = Self.mergePlan()
+        let shards = try PlanSharding.shard(plan: plan, count: 2)
+        let a = PlanShardingTests.report(plan: shards[0], results: [], runtimeConfigurationHash: "fast")
+        let b = PlanShardingTests.report(plan: shards[1], results: [], runtimeConfigurationHash: "slow")
+        #expect(throws: ShardingError.runtimeConfigurationMismatch("fast", "slow")) {
+            try PlanSharding.merge(reports: [a, b], plan: plan)
+        }
+    }
+
+    @Test("A report without a run-time identity is unknown, not equal: refused; matching shards merge and carry it")
+    func runtimeIdentityLegacyAndMerged() throws {
+        let plan = Self.mergePlan()
+        let shards = try PlanSharding.shard(plan: plan, count: 2)
+        let a = PlanShardingTests.report(plan: shards[0], results: [])
+        let b = PlanShardingTests.report(plan: shards[1], results: [])
+        let legacy = RunReport(
+            planID: plan.planID, workUnitID: shards[1].workUnitID, configurationHash: plan.configurationHash,
+            executionImplementationVersion: ExecutionImplementationVersion.current, startedAt: a.startedAt,
+            finishedAt: a.finishedAt, projectRoot: a.projectRoot, toolchain: a.toolchain, baseline: a.baseline,
+            ledger: makeLedger([]), integrity: a.integrity
+        )
+        #expect(throws: ShardingError.missingProvenance(reportIndex: 1, field: "run-time configuration hash")) {
+            try PlanSharding.merge(reports: [a, legacy], plan: plan)
+        }
+        let merged = try PlanSharding.merge(reports: [a, b], plan: plan)
+        #expect(merged.runtimeConfigurationHash == a.runtimeConfigurationHash)
+        let decoded = try RunReport.decode(from: merged.encoded())
+        #expect(decoded.runtimeConfigurationHash == a.runtimeConfigurationHash)
+        #expect(a.attachingEvidenceArchive(nil).runtimeConfigurationHash == a.runtimeConfigurationHash)
+        #expect(legacy.recordingRuntimeConfigurationHash("x").runtimeConfigurationHash == "x")
+    }
+
+    @Test("Shards from different execution implementation versions are refused")
+    func mergeRefusesImplementationVersionMismatch() throws {
+        let plan = Self.mergePlan()
+        let shards = try PlanSharding.shard(plan: plan, count: 2)
+        let a = PlanShardingTests.report(plan: shards[0], results: [], implementationVersion: 10)
+        let b = PlanShardingTests.report(plan: shards[1], results: [], implementationVersion: 11)
+        #expect(throws: ShardingError.implementationVersionMismatch(10, 11)) {
+            try PlanSharding.merge(reports: [a, b], plan: plan)
+        }
+    }
+
+    @Test("A report with no recorded provenance cannot be verified and is refused")
+    func mergeRefusesLegacyReport() throws {
+        let plan = Self.mergePlan()
+        let shards = try PlanSharding.shard(plan: plan, count: 2)
+        let a = PlanShardingTests.report(plan: shards[0], results: [])
+        let legacy = RunReport(
+            planID: plan.planID, startedAt: a.startedAt, finishedAt: a.finishedAt, projectRoot: a.projectRoot,
+            toolchain: a.toolchain, baseline: a.baseline, ledger: makeLedger([]), integrity: a.integrity
+        )
+        #expect(throws: ShardingError.missingProvenance(reportIndex: 1, field: "work unit")) {
+            try PlanSharding.merge(reports: [a, legacy], plan: plan)
+        }
+    }
+
+    @Test("Legacy reports lacking the configuration hash or implementation version are refused; the fields round-trip")
+    func legacyProvenanceAndRoundTrip() throws {
+        let plan = Self.mergePlan()
+        let shards = try PlanSharding.shard(plan: plan, count: 2)
+        let a = PlanShardingTests.report(plan: shards[0], results: [])
+        func bare(_ shard: MutationPlan, configuration: String?, version: Int?) -> RunReport {
+            RunReport(
+                planID: plan.planID, workUnitID: shard.workUnitID, configurationHash: configuration,
+                executionImplementationVersion: version, startedAt: a.startedAt, finishedAt: a.finishedAt,
+                projectRoot: a.projectRoot, toolchain: a.toolchain, baseline: a.baseline,
+                ledger: makeLedger([]), integrity: a.integrity
+            )
+        }
+        #expect(throws: ShardingError.missingProvenance(reportIndex: 1, field: "configuration hash")) {
+            try PlanSharding.merge(
+                reports: [a, bare(shards[1], configuration: nil, version: 11)], plan: plan
+            )
+        }
+        #expect(throws: ShardingError.missingProvenance(reportIndex: 1, field: "execution implementation version")) {
+            try PlanSharding.merge(
+                reports: [a, bare(shards[1], configuration: plan.configurationHash, version: nil)], plan: plan
+            )
+        }
+        let decoded = try RunReport.decode(from: a.encoded())
+        #expect(decoded.configurationHash == a.configurationHash)
+        #expect(decoded.executionImplementationVersion == ExecutionImplementationVersion.current)
+        let archived = a.attachingEvidenceArchive(nil)
+        #expect(archived.configurationHash == a.configurationHash)
+        #expect(archived.executionImplementationVersion == a.executionImplementationVersion)
+    }
+
+    @Test("More shards than mutations: empty shards share a work unit and still merge")
+    func mergeAcceptsEmptyShards() throws {
+        let plan = PlanShardingTests.plan(mutations: PlanShardingTests.points(count: 2))
+        let reports = try Self.shardReports(plan, count: 6)
+        let merged = try PlanSharding.merge(reports: reports, plan: plan)
+        #expect(merged.results.count == 2)
+        #expect(merged.workUnitID == plan.workUnitID)
     }
 
     @Test("Merging an empty set is refused")

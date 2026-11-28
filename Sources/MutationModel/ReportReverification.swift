@@ -559,6 +559,23 @@ extension ReportReverifier {
                     reason: "verifiedTimeout without a recorded confirmation that timed out again"
                 )]
             }
+            guard let basis = result.evidence?.confirmationChain
+                .last(where: { $0.kind == "timeout" && $0.outcomeAfter == .verifiedTimeout })?.timeoutBasis
+            else {
+                // A verifier that records the basis always writes it, so its absence at the current version is
+                // a stripped record; only a result judged before the basis existed is merely not verifiable.
+                let stripped = result.verificationVersion == MutationVerdictVerifier.currentVersion
+                return [Finding(
+                    name: name, status: stripped ? .fail : .notVerifiable, mutationID: id,
+                    reason: "verifiedTimeout whose report records no origin and limit for the primary and confirming runs"
+                )]
+            }
+            if let mismatch = basis.mismatch {
+                return [Finding(
+                    name: name, status: .fail, mutationID: id,
+                    reason: "verifiedTimeout although \(mismatch)"
+                )]
+            }
             return [Finding(name: name, status: .pass, mutationID: id, reason: "")]
         default:
             return []

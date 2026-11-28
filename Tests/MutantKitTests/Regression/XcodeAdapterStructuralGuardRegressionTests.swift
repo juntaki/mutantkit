@@ -15,7 +15,7 @@ struct BuildDriverNeverLeasesRegressionTests {
     typealias Support = V2InvariantsAuditRegressionSupport
 
     /// §13 (Structural Invariant 1): `BuildDriver`'s entire stored-property
-    /// list is `kind`, `projectFileRelativePath`, `configuration`, `scheme`
+    /// list is `shape`, `configuration`, `scheme`
     /// — nothing capable of holding a `SimulatorPool`/
     /// `SimulatorLeaseCoordinator`/`resolvedDestination` reference. A future
     /// editor who wanted a build to lease a device would have to add a
@@ -42,7 +42,7 @@ struct BuildDriverNeverLeasesRegressionTests {
                 """
             )
         }
-        #expect(propertyBlock.contains("let kind: ProjectKind"))
+        #expect(propertyBlock.contains("let shape: XcodeInvocationShape"))
         #expect(propertyBlock.contains("let scheme: XcodeSchemeResolver"))
     }
 

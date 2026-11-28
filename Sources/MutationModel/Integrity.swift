@@ -143,14 +143,16 @@ public enum IntegrityChecker {
             }
         }
 
-        // Under `budget.selection: v2`, the budget-selection schema contract requires exactly one
-        // `InclusionReason` per selected mutant — never zero, never two, and
-        // never one pointing at a mutant that isn't actually in the plan
-        // (which would mean it was orphaned by a stage that filtered
-        // `mutations` without filtering `budgetInclusionReasons` to match).
-        if !plan.budgetInclusionReasons.isEmpty {
-            let mutationIDs = Set(plan.mutations.map(\.id))
-            let reasonIDs = plan.budgetInclusionReasons.map(\.mutationID)
+        // Under `budget.selection: v2` the budget-selection schema contract
+        // requires exactly one `InclusionReason` per selected mutant — never
+        // zero (including a plan whose reasons were all deleted), never two,
+        // and never one pointing at a mutant that is not in the plan. The
+        // policy is the plan's recorded `budgetSelection`, not "reasons are
+        // non-empty". A non-v2 plan must carry no reasons at all.
+        let mutationIDs = Set(plan.mutations.map(\.id))
+        let reasonIDs = plan.budgetInclusionReasons.map(\.mutationID)
+        switch plan.budgetSelection {
+        case .v2:
             if Set(reasonIDs) != mutationIDs || reasonIDs.count != mutationIDs.count {
                 violations.append(IntegrityViolation(
                     kind: .countMismatch,
@@ -158,6 +160,16 @@ public enum IntegrityChecker {
                     Plan has \(plan.mutations.count) selected mutation(s) but \
                     \(plan.budgetInclusionReasons.count) budgetInclusionReasons record(s) — these must \
                     match exactly one-to-one under budget.selection: v2.
+                    """
+                ))
+            }
+        case .v1:
+            if !reasonIDs.isEmpty {
+                violations.append(IntegrityViolation(
+                    kind: .countMismatch,
+                    detail: """
+                    Plan records budget selection v1 but carries \(reasonIDs.count) budgetInclusionReasons \
+                    record(s); only budget.selection: v2 produces them.
                     """
                 ))
             }

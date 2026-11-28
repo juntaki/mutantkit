@@ -140,7 +140,7 @@ struct MutationConfirmationCoordinator: Sendable {
         // so an unverified cleanup trips the run-level abort before
         // anything is decided from this result.
         RunContainmentMonitor.current?.observe(run)
-        return run
+        return run.recordingTimeoutLimit(timeoutSeconds)
     }
 
     /// Retries a failed mutant's own test in its independent

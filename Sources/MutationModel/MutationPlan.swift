@@ -209,6 +209,15 @@ public struct MutationPlan: Codable, Sendable {
     /// describing an already-fixed selection, not part of what makes two
     /// plans "the same plan."
     public let budgetInclusionReasons: [InclusionReason]
+    /// Which budget-selection scheme actually produced `mutations`. `.v2`
+    /// means every selected mutant must carry exactly one inclusion reason,
+    /// so `IntegrityChecker` can reject a plan whose reasons were deleted
+    /// rather than inferring the policy from the (attackable) reasons
+    /// themselves. `.v1` — also "no budget applied" — must carry none.
+    /// Omitted from the serialized plan for `.v1`, so existing plan bytes do
+    /// not change; a plan written before this field existed decodes as `.v2`
+    /// exactly when it holds reasons (the only plans that could have been v2).
+    public let budgetSelection: BudgetSelectionAlgorithm
 
     public init(
         planID: String,
@@ -221,9 +230,11 @@ public struct MutationPlan: Codable, Sendable {
         skipped: [SkippedMutation],
         operators: [OperatorDescriptor],
         budgetInclusionReasons: [InclusionReason] = [],
+        budgetSelection: BudgetSelectionAlgorithm = .v1,
         planningHash: String? = nil,
         identityVersion: MutationIdentityVersion
     ) {
+        self.budgetSelection = budgetSelection
         self.identityVersion = identityVersion
         schemaVersion = SchemaVersion.plan
         self.planID = planID
@@ -248,7 +259,7 @@ public struct MutationPlan: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, planID, createdAt, projectRoot, toolchain, configurationHash
         case sourceFileHashes, mutations, skipped, operators, budgetInclusionReasons
-        case planningHash, identityVersion
+        case planningHash, identityVersion, budgetSelection
     }
 
     /// Custom only for `budgetInclusionReasons`: a plan.json written before
@@ -277,6 +288,8 @@ public struct MutationPlan: Codable, Sendable {
         // was written under, rather than inventing a narrower identity for
         // it after the fact.
         planningHash = try container.decodeIfPresent(String.self, forKey: .planningHash) ?? configurationHash
+        budgetSelection = try container.decodeIfPresent(BudgetSelectionAlgorithm.self, forKey: .budgetSelection)
+            ?? (budgetInclusionReasons.isEmpty ? .v1 : .v2)
         let rawIdentityVersion = try container.decodeIfPresent(Int.self, forKey: .identityVersion)
             ?? MutationIdentityVersion.v1.rawValue
         guard let version = MutationIdentityVersion(rawValue: rawIdentityVersion) else {
@@ -315,10 +328,31 @@ public struct MutationPlan: Codable, Sendable {
         if !budgetInclusionReasons.isEmpty {
             try container.encode(budgetInclusionReasons, forKey: .budgetInclusionReasons)
         }
+        if budgetSelection != .v1 {
+            try container.encode(budgetSelection, forKey: .budgetSelection)
+        }
         // Omitted for v1 so every existing plan keeps its bytes.
         if identityVersion != .v1 {
             try container.encode(identityVersion, forKey: .identityVersion)
         }
+    }
+
+    /// This plan narrowed to another work set: same parent `planID` and every
+    /// provenance field (toolchain, hashes, identity version, selection
+    /// policy), different `mutations`/`skipped`/`budgetInclusionReasons`. The
+    /// one construction path for shards, subsets and fallback portions, so a
+    /// field added to the plan cannot be forgotten by one of them. The result's
+    /// `workUnitID` follows its mutation set; `planID` stays the parent's, and
+    /// the inclusion reasons are the parent's for exactly the kept mutants.
+    public func narrowed(mutations: [MutationPoint], skipped: [SkippedMutation]) -> MutationPlan {
+        let kept = Set(mutations.map(\.id))
+        let budgetInclusionReasons = self.budgetInclusionReasons.filter { kept.contains($0.mutationID) }
+        return MutationPlan(
+            planID: planID, createdAt: createdAt, projectRoot: projectRoot, toolchain: toolchain,
+            configurationHash: configurationHash, sourceFileHashes: sourceFileHashes, mutations: mutations,
+            skipped: skipped, operators: operators, budgetInclusionReasons: budgetInclusionReasons,
+            budgetSelection: budgetSelection, planningHash: planningHash, identityVersion: identityVersion
+        )
     }
 
     /// Total mutations discovered, whether or not they will run.

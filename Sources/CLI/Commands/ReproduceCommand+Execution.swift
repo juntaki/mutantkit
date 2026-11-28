@@ -106,7 +106,7 @@ extension ReproduceCommand {
             settings: settings, loadedPlan: loadedPlan, root: root
         )
         return (
-            AppleAdapterFactory.withSandboxLayout(layout, resolution: resolution, configuration: settings, projectRoot: root),
+            AppleAdapterFactory.withSandboxLayout(layout, resolution: resolution, configuration: settings),
             mutantTimeoutSeconds
         )
     }

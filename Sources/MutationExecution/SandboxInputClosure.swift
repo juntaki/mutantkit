@@ -52,7 +52,7 @@ public enum SandboxInputClosureError: Error, Equatable, CustomStringConvertible 
 ///
 /// Capture uses `SandboxCopyWalk`, the one enumeration of sandbox content.
 /// `AppleBuildAdapters` derives a closure from a `SourceSnapshot` and a
-/// `ResolvedInvocationContext` (`SandboxInputClosure.capture(context:snapshot:...)`).
+/// `ResolvedInvocationContext` (`SandboxInputClosure.capture(context:layout:plannedFileHashes:...)`).
 public struct SandboxInputClosure: Sendable, Equatable {
     public struct Entry: Sendable, Equatable {
         public let relativePath: String
@@ -114,17 +114,34 @@ public struct SandboxInputClosure: Sendable, Equatable {
                 entries: try entries(of: sourceRoot, excludes: excludes, skipping: skipping)
             )
         }
+        return SandboxInputClosure(
+            layout: layout, excludes: excludes, roots: roots,
+            digest: Self.digest(excludes: excludes, roots: roots, excludingProjectRelativePaths: [])
+        )
+    }
+
+    /// `digest`, leaving out the project entries at `excludingProjectRelativePaths`
+    /// (and anything below a directory named there): files that are copied into
+    /// every sandbox but that the caller has decided cannot affect what a
+    /// cache or checkpoint holds (the configuration file, the plan file).
+    public func digest(excludingProjectRelativePaths: Set<String>) -> String {
+        Self.digest(excludes: excludes, roots: roots, excludingProjectRelativePaths: excludingProjectRelativePaths)
+    }
+
+    private static func digest(excludes: [String], roots: [Root], excludingProjectRelativePaths: Set<String>) -> String {
         var lines = ["excludes=" + excludes.joined(separator: "\u{1F}")]
-        for root in roots {
+        for (index, root) in roots.enumerated() {
             lines.append("root=\(root.containerRelativePath.utf8.count):\(root.containerRelativePath)")
             for entry in root.entries {
+                if index == 0, isExcluded(entry.relativePath, by: excludingProjectRelativePaths) { continue }
                 lines.append("\(entry.relativePath.utf8.count):\(entry.relativePath)|\(entry.kind)|\(entry.identity ?? "")")
             }
         }
-        return SandboxInputClosure(
-            layout: layout, excludes: excludes, roots: roots,
-            digest: ContentHash.of(lines.joined(separator: "\n"))
-        )
+        return ContentHash.of(lines.joined(separator: "\n"))
+    }
+
+    private static func isExcluded(_ path: String, by excluded: Set<String>) -> Bool {
+        excluded.contains { path == $0 || path.hasPrefix($0 + "/") }
     }
 
     private static func entries(of root: URL, excludes: [String], skipping: Set<String>) throws -> [Entry] {

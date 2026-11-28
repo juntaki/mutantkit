@@ -1,13 +1,12 @@
 import Foundation
 import MutationExecution
-import MutationModel
-import MutationPlanner
 
 public extension SandboxInputClosure {
     /// The closure of the project `context` resolved, laid out as `layout`,
-    /// proven to carry exactly the sources `snapshot` planned from.
+    /// proven to carry exactly the sources the plan was made from.
     ///
-    /// Every file in `snapshot` must be a file of the project tree with the
+    /// Every file in `plannedFileHashes` (`SourceSnapshot.fileHashes`, as the plan
+    /// records them in `sourceFileHashes`) must be a file of the project tree with the
     /// same content hash; a planned source that the sandbox would not carry
     /// (excluded, ignored by the copy walk) or that changed since planning
     /// fails here, before any sandbox exists, rather than being built as a
@@ -15,7 +14,7 @@ public extension SandboxInputClosure {
     static func capture(
         context: ResolvedInvocationContext,
         layout: SandboxLayout,
-        snapshot: SourceSnapshot,
+        plannedFileHashes: [String: String],
         excludes: [String] = WorkspaceManager.defaultExcludes,
         scratchRoots: [URL] = []
     ) throws -> SandboxInputClosure {
@@ -25,12 +24,12 @@ public extension SandboxInputClosure {
             throw SandboxInputClosureError.projectMismatch(closure: layoutRoot, invocation: invocationRoot)
         }
         let closure = try capture(layout: layout, excludes: excludes, scratchRoots: scratchRoots)
-        for file in snapshot.files {
-            guard let entry = closure.project.entry(at: file.relativePath), entry.kind == .file else {
-                throw SandboxInputClosureError.snapshotMismatch(path: file.relativePath, detail: "not carried by the sandbox copy")
+        for (path, hash) in plannedFileHashes.sorted(by: { $0.key < $1.key }) {
+            guard let entry = closure.project.entry(at: path), entry.kind == .file else {
+                throw SandboxInputClosureError.snapshotMismatch(path: path, detail: "not carried by the sandbox copy")
             }
-            guard entry.identity == file.contentHash else {
-                throw SandboxInputClosureError.snapshotMismatch(path: file.relativePath, detail: "content differs from the planned bytes")
+            guard entry.identity == hash else {
+                throw SandboxInputClosureError.snapshotMismatch(path: path, detail: "content differs from the planned bytes")
             }
         }
         return closure

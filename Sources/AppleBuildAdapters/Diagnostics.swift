@@ -223,7 +223,7 @@ enum Diagnostics {
     }
 
     static func derivedData(adapter: XcodeBuildAdapter, workspace: URL) -> DiagnosisItem {
-        let path = adapter.derivedDataPath(in: workspace)
+        let path = adapter.invocationShape.derivedDataPath(in: workspace)
 
         // `ConfigurationValidator` rejects an absolute or `..`-escaping
         // `project.derivedDataPath` as an error, but `doctor` diagnoses the

@@ -422,10 +422,7 @@ final class FakeSchemataAdapter: BuildAdapter, SchemataBuildable, TestAdapter, S
         try data.write(to: URL(fileURLWithPath: transcriptPathString))
 
         let verified = unverifiedCleanupOnDispatch[token] != tokenCallIndex
-        return TestRunResult(
-            status: status, summary: nil, command: Self.command, resultArtifactPath: nil, diagnosis: "diag:\(status)",
-            cleanupVerified: verified, cleanupDiagnosis: verified ? nil : "injected unverified cleanup"
-        )
+        return Self.scriptedResult(status, verified: verified)
     }
 
     /// `timedOutRunsLeaveResidue`'s effect on one run: a run that finds
@@ -587,5 +584,16 @@ private extension Data {
     mutating func appendBE(_ value: UInt64) {
         var big = value.bigEndian
         Swift.withUnsafeBytes(of: &big) { append(contentsOf: $0) }
+    }
+}
+
+private extension FakeSchemataAdapter {
+    /// A run as a real adapter would report it: a timeout comes from the one mutant's own process.
+    static func scriptedResult(_ status: TestRunStatus, verified: Bool) -> TestRunResult {
+        TestRunResult(
+            status: status, summary: nil, command: command, resultArtifactPath: nil, diagnosis: "diag:\(status)",
+            timeoutOrigin: status == .timedOut ? .process : nil,
+            cleanupVerified: verified, cleanupDiagnosis: verified ? nil : "injected unverified cleanup"
+        )
     }
 }

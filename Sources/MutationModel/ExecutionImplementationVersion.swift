@@ -210,5 +210,12 @@ public enum ExecutionImplementationVersion {
     ///    could not replace an older export) was still read as the coverage of every test. A per-test map
     ///    built that way narrows selection and a verdict scored from it can be a false survivor or
     ///    noCoverage, so neither is reused.
-    public static let current = 10
+    /// 11. A timeout now records a typed origin (`TimeoutOrigin`). A selected-test sequence whose cumulative
+    ///    budget ran out between passing tests read as a timeout that two repeats promoted to a verified kill;
+    ///    it is now never one. A `.verifiedTimeout` cached under the old reading can be that budget expiry, so
+    ///    it is not reused.
+    /// 12. A timed-out run now records the limit its process ran under, and a timeout is verified only when
+    ///    the confirming run timed out under the same limit as the primary. A `.verifiedTimeout` cached
+    ///    without that comparison can rest on a confirmation under a different limit, so it is not reused.
+    public static let current = 12
 }

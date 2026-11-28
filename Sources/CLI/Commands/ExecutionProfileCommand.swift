@@ -62,8 +62,7 @@ struct ExecutionProfileCommand: AsyncParsableCommand {
         let preview = characteristics.schemataEligibleMutationCount > 0
             ? await SchemataRunOrchestration.preview(
                 SchemataRunOrchestration.Inputs(
-                    plan: loadedPlan, projectRoot: root, kind: resolution.adapter.kind,
-                    scheme: settings.project.scheme, toolchainHash: "preview",
+                    plan: loadedPlan, invocation: resolution.context, toolchainHash: "preview",
                     buildArgumentsHash: try settings.buildIdentityHash
                 )
             )

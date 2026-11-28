@@ -1,4 +1,5 @@
 import AppleBuildAdapters
+import ArgumentParser
 import Foundation
 import MutationExecution
 import MutationModel
@@ -110,10 +111,8 @@ extension RunCommand {
         }
 
         let newAdapter = AppleAdapterFactory.adapter(
-            for: resolution.detection,
+            for: resolution.context,
             configuration: configuration,
-            projectRoot: projectRoot,
-            resolvedDestination: projectAdapter.resolvedDestination,
             workerDevicesByWorkspace: devicesByWorkspace,
             sandboxLayout: resolution.sandboxLayout
         )
@@ -153,9 +152,10 @@ extension RunCommand {
     /// had already built would date the run by whichever mutant happened to
     /// be in flight when it ran.
     func prepareRunExecutionContext(
-        root: URL, settings: RunConfiguration, loadedPlan: MutationPlan,
-        resolution: AppleAdapterFactory.Resolution, runDirectory: URL, noResume: Bool
+        settings: RunConfiguration, loadedPlan: MutationPlan,
+        resolution: AppleAdapterFactory.Resolution, inputClosure: SandboxInputClosure, runDirectory: URL, noResume: Bool
     ) async -> RunExecutionContext {
+        let root = resolution.context.projectRoot
         let toolchainProbe = await ToolchainProbe.fingerprint(
             workingDirectory: root, resolvedDestination: (resolution.adapter as? XcodeBuildProjectAdapter)?.resolvedDestination
         )
@@ -181,11 +181,7 @@ extension RunCommand {
         // disables all three, and the reason is printed once here.
         let identities = Self.runIdentities(
             inputState: await Self.runInputState(
-                root: root, layout: resolution.sandboxLayout ?? .projectOnly(root),
-                scratchRoots: [
-                    runDirectory.appendingPathComponent("sandboxes"),
-                    runDirectory.appendingPathComponent("schemata-sandboxes")
-                ],
+                root: root, closure: inputClosure,
                 toolchainCacheIdentityComplete: toolchainProbe.identityEvidenceComplete,
                 planProjectRelativePath: Self.projectRelativePath(of: URL(fileURLWithPath: plan), in: root)
             ),
@@ -278,6 +274,29 @@ extension RunCommand {
         let resultCacheDigest: String?
     }
 
+    /// The closure of what the run's sandboxes carry, captured once against
+    /// the sources `plan` was made from. An edit between planning and now (or
+    /// a planned source the sandbox copy would not carry) is an operational
+    /// error on stderr, not a silently different tree.
+    static func captureInputClosure(
+        resolution: AppleAdapterFactory.Resolution, plan: MutationPlan, runDirectory: URL
+    ) throws -> SandboxInputClosure {
+        do {
+            return try SandboxInputClosure.capture(
+                context: resolution.context,
+                layout: resolution.sandboxLayout ?? .projectOnly(resolution.context.projectRoot),
+                plannedFileHashes: plan.sourceFileHashes,
+                scratchRoots: [
+                    runDirectory.appendingPathComponent("sandboxes"),
+                    runDirectory.appendingPathComponent("schemata-sandboxes")
+                ]
+            )
+        } catch {
+            FileHandle.standardError.write(Data("The sandbox inputs cannot be captured: \(error)\n".utf8))
+            throw ExitCode(MutantKitExit.operationalError)
+        }
+    }
+
     /// The run's input state, or `nil` with the reason printed once.
     ///
     /// Not computed at all when the toolchain identity is already known to
@@ -285,8 +304,7 @@ extension RunCommand {
     /// worktree and package walks are the slow part.
     static func runInputState(
         root: URL,
-        layout: SandboxLayout,
-        scratchRoots: [URL],
+        closure: SandboxInputClosure,
         toolchainCacheIdentityComplete: Bool,
         planProjectRelativePath: String? = nil,
         processRunner: RunContextProbe.ProcessRunner = RunContextProbe.defaultProcessRunner
@@ -305,7 +323,7 @@ extension RunCommand {
             // through the work unit ID, and neither cache keys on which mutants were planned.
             let excluded = Set([ConfigurationLoader.fileName] + [planProjectRelativePath].compactMap { $0 })
             return try await RunInputState.compute(
-                projectRoot: root, layout: layout, scratchRoots: scratchRoots,
+                projectRoot: root, closure: closure,
                 excludingProjectRelativePaths: excluded, processRunner: processRunner
             )
         } catch {

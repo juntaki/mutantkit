@@ -113,16 +113,16 @@ struct SandboxInputClosureTests {
             scheme: nil, resolvedDestination: nil
         )
         let ok = SourceSnapshot(files: [.init(relativePath: "Sources/a.swift", data: Data("a".utf8))])
-        _ = try SandboxInputClosure.capture(context: context, layout: layout, snapshot: ok)
+        _ = try SandboxInputClosure.capture(context: context, layout: layout, plannedFileHashes: ok.fileHashes)
 
         let stale = SourceSnapshot(files: [.init(relativePath: "Sources/a.swift", data: Data("OLD".utf8))])
         #expect(throws: SandboxInputClosureError.snapshotMismatch(
             path: "Sources/a.swift", detail: "content differs from the planned bytes"
-        )) { try SandboxInputClosure.capture(context: context, layout: layout, snapshot: stale) }
+        )) { try SandboxInputClosure.capture(context: context, layout: layout, plannedFileHashes: stale.fileHashes) }
 
         let excluded = SourceSnapshot(files: [.init(relativePath: "logs/b.swift", data: Data("b".utf8))])
         #expect(throws: SandboxInputClosureError.self) {
-            try SandboxInputClosure.capture(context: context, layout: layout, snapshot: excluded)
+            try SandboxInputClosure.capture(context: context, layout: layout, plannedFileHashes: excluded.fileHashes)
         }
     }
 
@@ -201,7 +201,7 @@ struct SandboxInputClosureTests {
         )
         let layout = SandboxLayout.projectOnly(canonicalProjectRoot: root.path)
         #expect(throws: SandboxInputClosureError.self) {
-            try SandboxInputClosure.capture(context: context, layout: layout, snapshot: SourceSnapshot(files: []))
+            try SandboxInputClosure.capture(context: context, layout: layout, plannedFileHashes: SourceSnapshot(files: []).fileHashes)
         }
     }
 

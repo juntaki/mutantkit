@@ -292,6 +292,33 @@ struct MutationRunnerWaveEarlyKillAccountingTests {
 
     @Test(
         """
+        A native timeout in a later wave ran under only what the earlier waves left of the budget, so it is \
+        rerun standalone under the full limit before its confirmation is compared with it
+        """
+    )
+    func laterWaveTimeoutUnderReducedBudgetIsRerunUnderFullLimit() async throws {
+        let testA = TestIdentifier(target: "FakeTests", qualifiedName: "SomeClass/testA")
+        let testB = TestIdentifier(target: "FakeTests", qualifiedName: "SomeClass/testB")
+
+        let outcome = try await fixture.run(
+            count: 1,
+            testBatchSize: 10,
+            coverage: { points in [points[0].file: [points[0].line: [testA, testB]]] },
+            waveOutcomes: { points in [points[0].id: [testA: .passed, testB: .timedOut]] },
+            confirmTimedOutMutants: true,
+            mutantTimeoutSeconds: 100,
+            waveDurationSeconds: 1,
+            unbatchedOverride: { points in [points[0].id: .timedOut] }
+        )
+        let timeouts = await outcome.adapter.runBatchTimeouts
+        #expect(timeouts.count == 2 && timeouts[1] < 100, "the second wave's batch got only the remaining budget: \(timeouts)")
+        #expect(outcome.report.results[0].outcome == .verifiedTimeout)
+        let calls = await outcome.adapter.runMutantSelectedTestsCalls
+        #expect(calls == [[testB], [testB]], "standalone rerun under the full limit, then the confirmation: \(calls)")
+    }
+
+    @Test(
+        """
         A batch-attributed timeout (isBatchAttributedTimeout=true — a whole shared invocation killed, no \
         individual attribution) still gets the mandatory standalone rerun before it is trusted
         """

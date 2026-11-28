@@ -85,8 +85,15 @@ public enum MutationVerdictVerifier {
     /// cached verdict must never be reused as-is. Bumped to 20: any observed run
     /// (the primary or a confirmation) whose post-SIGKILL descendant cleanup could
     /// not be verified now makes the whole mutation `.infrastructureFailure`, where
-    /// the same observations previously classified from the run's status.
-    public static let currentVersion = 20
+    /// the same observations previously classified from the run's status. Bumped to
+    /// 21: a timeout whose recorded origin is not an observed test-process timeout
+    /// (`TimeoutOrigin`) is never confirmed or promoted to `.verifiedTimeout`, so
+    /// the same observations classify differently from before. Bumped to 22: a timeout is
+    /// confirmed only when the confirming run records the limit it timed out under and, for a
+    /// process timeout, that limit equals the primary run's. Bumped to 23: a verified timeout's
+    /// confirmation step now records the origin and limit of both runs, and a report without that basis
+    /// cannot be re-judged.
+    public static let currentVersion = 23
 
     /// `verify(_:)` alone cannot tell a primary kill/crash that skipped its
     /// confirmation because the run's own configuration never enabled one
@@ -177,7 +184,7 @@ public enum MutationVerdictVerifier {
             return .retestKilledMutant
         case .killedByCrash where policy.confirmCrashKills || test.run.crashProvenance != nil:
             return .confirmCrash
-        case .timedOut where policy.confirmTimedOutMutants:
+        case .timedOut where policy.confirmTimedOutMutants && test.run.timeoutOrigin?.isObservedTimeout == true:
             return .confirmTimeout
         default:
             return .none

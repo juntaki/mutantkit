@@ -391,7 +391,7 @@ public struct SchemataMutationRunner: Sendable {
         // recorded by schemata alone, and a fallback can never let a survived placement stand, because the
         // aggregate of a set containing a kill is always that kill.
         var killedMutationIDs = Set<MutationID>()
-        for case let .verified(record) in entryOutcomes where MultiTargetVerdict.isKillLike(record.record.outcome) {
+        for case let .verified(record) in entryOutcomes where record.record.outcome.isKilled {
             killedMutationIDs.insert(record.record.mutationRef.mutationID)
         }
         var dynamicFallbackReasons: [MutationID: SchemataFallbackReason] = [:]
