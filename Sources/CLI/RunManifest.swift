@@ -26,6 +26,9 @@ public struct RunManifest: Codable, Sendable {
     /// resolve (a Swift package on macOS).
     public let resolvedDestination: ResolvedDestination?
     public let scheme: String?
+    /// How `scheme` was chosen. `nil` when there is no scheme, and on manifests
+    /// written before this field existed (decoded as absence).
+    public let schemeSource: SchemeSource?
     public let testTargets: [String]
     public let extraTestArguments: [String]
     /// The effective per-mutant timeout this run actually used —
@@ -52,6 +55,7 @@ public struct RunManifest: Codable, Sendable {
         startedAt: Date,
         resolvedDestination: ResolvedDestination?,
         scheme: String?,
+        schemeSource: SchemeSource? = nil,
         testTargets: [String],
         extraTestArguments: [String],
         mutantTimeoutSeconds: Double,
@@ -66,6 +70,7 @@ public struct RunManifest: Codable, Sendable {
         self.startedAt = startedAt
         self.resolvedDestination = resolvedDestination
         self.scheme = scheme
+        self.schemeSource = schemeSource
         self.testTargets = testTargets
         self.extraTestArguments = extraTestArguments
         self.mutantTimeoutSeconds = mutantTimeoutSeconds

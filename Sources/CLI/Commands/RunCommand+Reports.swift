@@ -160,6 +160,39 @@ extension RunCommand {
         return (PrioritizingTestAdapter(base: base, priorityStore: store), store)
     }
 
+    /// v0.5 Stable Contracts: diagnostics go to stderr, not stdout — both
+    /// lines here are the failure report itself (why the simulator was not
+    /// ready, and the consequence of failing closed), not separate success
+    /// output, so both move together. Pulled out of `run()` purely to keep
+    /// that function under this project's `function_body_length` limit, the
+    /// same motive as `PostProvisioningInputs` nearby.
+    static func failClosedForSimulatorPreparationFailure(_ preparation: SimulatorPreparationRecord) throws -> Never {
+        FileHandle.standardError.write(Data(
+            "Simulator \(preparation.name ?? "(unknown)") did not pass bootstatus: \(preparation.detail ?? "unknown failure").\n".utf8
+        ))
+        FileHandle.standardError.write(Data(
+            ("Failing closed before the baseline: a simulator that cannot be verified ready "
+                + "would surface as infrastructure failures mid-run.\n").utf8
+        ))
+        throw ExitCode(MutantKitExit.operationalError)
+    }
+
+    /// Runs `body`; if it throws, first moves the store's pending issues to stderr. An engine drains the
+    /// store itself before any report, so this only ever prints what no report will carry.
+    static func draining<T>(
+        _ store: TestPriorityStore?, emit: @Sendable (String) -> Void = RunCommand.writeToStandardError,
+        _ body: () async throws -> T
+    ) async throws -> T {
+        do { return try await body() } catch {
+            await store?.drainWarnings(emit: emit)
+            throw error
+        }
+    }
+
+    static func writeToStandardError(_ line: String) {
+        FileHandle.standardError.write(Data(line.utf8))
+    }
+
     /// `report` (if given) replaces the config's own `reports:` outright,
     /// exactly as it always has; `alsoReport` (if given) is then folded on
     /// top *additively* — see `mergedReports` below. Called unconditionally

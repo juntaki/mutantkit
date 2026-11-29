@@ -10,9 +10,19 @@ public enum EvidenceArchiveError: Error, CustomStringConvertible {
     /// archive is bound to; archiving it would produce an archive the reader
     /// can only reject.
     case foreignObservation(runID: String, expected: String, actual: String)
+    /// An observation for this mutation ID is already archived; the first one stands.
+    case duplicate(runID: String, mutationID: String)
+    /// Another live writer holds this archive.
+    case writerActive(runID: String)
 
     public var description: String {
         switch self {
+        case let .duplicate(runID, mutationID):
+            "The evidence archive \(runID) already holds an observation for \(mutationID); refusing to overwrite it"
+
+        case let .writerActive(runID):
+            "The evidence archive \(runID) is being written by another run"
+
         case let .sealed(runID):
             "The evidence archive \(runID) is already sealed; nothing more can be written to it"
 
@@ -46,6 +56,7 @@ public final class EvidenceArchiveWriter: @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [String: EvidenceArchiveManifest.Entry] = [:]
     private var isSealed = false
+    private var writerLock: EvidenceArchiveLock?
 
     public init(
         evidenceRoot: URL, runID: String = UUID().uuidString.lowercased(), plan: MutationPlan,
@@ -142,14 +153,32 @@ public final class EvidenceArchiveWriter: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         try requireUnsealed()
+        if entries[id] != nil || FileManager.default.fileExists(atPath: url.path) {
+            throw EvidenceArchiveError.duplicate(runID: runID, mutationID: id)
+        }
+        do { try makePrivateDirectories(url.deletingLastPathComponent()) } catch {
+            throw EvidenceArchiveError.unwritable(path: url.path, underlying: error.localizedDescription)
+        }
+        try acquireWriterLock()
         do {
-            try makePrivateDirectories(url.deletingLastPathComponent())
             try data.write(to: url, options: .atomic)
             try makePrivate(url, permissions: Self.filePermissions)
         } catch {
             throw EvidenceArchiveError.unwritable(path: url.path, underlying: error.localizedDescription)
         }
         entries[id] = EvidenceArchiveManifest.Entry(mutationID: id, file: file, hash: ContentHash.of(data))
+    }
+
+    /// Takes the archive's liveness lock before the first file lands, so an archive whose run
+    /// dies unsealed is provably abandoned (`EvidenceArchivePruner`). Caller holds `lock`.
+    private func acquireWriterLock() throws {
+        guard writerLock == nil else { return }
+        let acquired: EvidenceArchiveLock?
+        do { acquired = try EvidenceArchiveLock.acquire(directory: directory, runID: runID) } catch {
+            throw EvidenceArchiveError.unwritable(path: directory.path, underlying: error.localizedDescription)
+        }
+        guard let acquired else { throw EvidenceArchiveError.writerActive(runID: runID) }
+        writerLock = acquired
     }
 
     /// Refuses once this writer has sealed, or when a manifest is already on
@@ -176,12 +205,18 @@ public final class EvidenceArchiveWriter: @unchecked Sendable {
                 sealedAtMilliseconds: Int64((Date().timeIntervalSince1970 * 1000).rounded())
             ))
             try makePrivateDirectories(directory)
+        } catch {
+            throw EvidenceArchiveError.unwritable(path: url.path, underlying: error.localizedDescription)
+        }
+        try acquireWriterLock()
+        do {
             try data.write(to: url, options: .atomic)
             try makePrivate(url, permissions: Self.filePermissions)
         } catch {
             throw EvidenceArchiveError.unwritable(path: url.path, underlying: error.localizedDescription)
         }
         isSealed = true
+        writerLock?.release()
         return EvidenceArchiveReference(
             runID: runID, workUnitID: workUnitID, manifestHash: ContentHash.of(data), entryCount: recorded.count
         )

@@ -127,7 +127,7 @@ extension MutationEvidence {
             sourceBeforeHash: sourceBeforeHash, sourceAfterHash: sourceAfterHash, sourceDiff: sourceDiff,
             buildProductHash: buildProductHash, applicationEvidence: applicationEvidence,
             buildCommand: buildCommand, testCommand: testCommand, resultArtifact: resultArtifact,
-            crashConfirmation: crashConfirmation, timeoutConfirmation: timeoutConfirmation,
+            resultArtifactDigest: resultArtifactDigest, crashConfirmation: crashConfirmation, timeoutConfirmation: timeoutConfirmation,
             testAttempts: testAttempts, assertionKillConfirmation: killConfirmation,
             assertionKillAttribution: attribution, confirmationChain: chain
         )

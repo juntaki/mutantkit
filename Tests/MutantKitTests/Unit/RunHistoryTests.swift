@@ -134,6 +134,28 @@ struct RunHistoryTests {
         #expect(RunHistoryScope(plan: all) == .whole)
     }
 
+    @Test("A budget-sampled plan is labelled partial, never whole")
+    func budgetSampledPlanIsPartial() throws {
+        let point = try makeAnchoredPoint(file: "Sources/A.swift")
+        let dropped = try makeAnchoredPoint(file: "Sources/B.swift")
+        let skipped = SkippedMutation(id: dropped.id, file: "Sources/B.swift", reason: .budgetExceeded, detail: "x")
+        let plan = makePlan(mutations: [point], skipped: [skipped])
+        #expect(RunHistoryScope(plan: plan) == .partial)
+    }
+
+    @Test("A plan both diff-narrowed and budget-sampled is partial: the sample is not complete for the diff")
+    func diffAndBudgetIsPartial() throws {
+        let point = try makeAnchoredPoint(file: "Sources/A.swift")
+        let outside = try makeAnchoredPoint(file: "Sources/B.swift")
+        let dropped = try makeAnchoredPoint(file: "Sources/C.swift")
+        let skipped = [
+            SkippedMutation(id: outside.id, file: "Sources/B.swift", reason: .outsideDiff, detail: "x"),
+            SkippedMutation(id: dropped.id, file: "Sources/C.swift", reason: .budgetExceeded, detail: "x")
+        ]
+        let plan = makePlan(mutations: [point], skipped: skipped)
+        #expect(RunHistoryScope(plan: plan) == .partial)
+    }
+
     @Test("A diff-scoped plan is labelled diff")
     func diffScopeLabelled() throws {
         let point = try makeAnchoredPoint(file: "Sources/A.swift")

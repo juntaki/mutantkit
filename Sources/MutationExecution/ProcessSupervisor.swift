@@ -383,7 +383,8 @@ public enum ProcessSupervisor {
         rootExitProbe: @escaping @Sendable (pid_t) -> Bool = { ProcessSupervisor.hasExited($0) },
         waitpid: @escaping WaitPID = { Darwin.waitpid($0, $1, $2) },
         launchFault: ProcessLaunch.Fault? = nil,
-        maxCapturedBytes: Int = PipeDrain.defaultMaxBytes
+        maxCapturedBytes: Int = PipeDrain.defaultMaxBytes,
+        postKillVerificationSeconds: Double? = nil
     ) async throws -> ProcessResult {
         // Once the run has aborted on an unverified cleanup, nothing new is
         // built or tested, whichever path reaches this launch.
@@ -423,7 +424,8 @@ public enum ProcessSupervisor {
                                     rootExitProbe: rootExitProbe,
                                     waitpid: waitpid,
                                     launchFault: launchFault,
-                                    maxCapturedBytes: maxCapturedBytes
+                                    maxCapturedBytes: maxCapturedBytes,
+                                    postKillVerificationSeconds: postKillVerificationSeconds
                                 )
                             )
                             // Recorded before the cancellation check: an
@@ -508,6 +510,8 @@ public enum ProcessSupervisor {
         /// Per-stream capture ceiling; output beyond it is discarded and the
         /// result reports `outputComplete == false`.
         let maxCapturedBytes: Int
+        /// Budget of the post-SIGKILL re-check; `nil` samples the load when the kill happens (see `scaledVerificationSeconds`).
+        let postKillVerificationSeconds: Double?
     }
 
     private static func runBlocking(

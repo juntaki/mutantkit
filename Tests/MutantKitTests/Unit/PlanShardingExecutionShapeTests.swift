@@ -1,6 +1,7 @@
 import Foundation
 import MutationModel
 import MutationPlanner
+import Reporting
 import Testing
 
 /// What a shard merge does with how the shards were executed.
@@ -128,5 +129,71 @@ struct PlanShardingExecutionShapeTests {
         let archived = source.attachingEvidenceArchive(nil)
         #expect(archived.batchExecution?.batchCount == 1)
         #expect(archived.executionStrategy == source.executionStrategy)
+    }
+
+    @Test("An interrupted shard makes the merged report interrupted, naming the shard, and withholds the score")
+    func mergeCarriesInterruption() throws {
+        let plan = PlanShardingMergeTests.mergePlan()
+        let shards = try PlanSharding.shard(plan: plan, count: 3)
+        let interruption = RunInterruption(signal: "INT", completedMutants: 0, plannedMutants: shards[1].mutations.count)
+        let reports = [
+            PlanShardingTests.report(plan: shards[0], results: []),
+            PlanShardingTests.report(plan: shards[1], results: [], interruption: interruption),
+            PlanShardingTests.report(plan: shards[2], results: [])
+        ]
+        let merged = try PlanSharding.merge(reports: reports, plan: plan)
+        let mergedInterruption = try #require(merged.interruption)
+        #expect(mergedInterruption.shardReportIndexes == [1])
+        #expect(mergedInterruption.signal == "INT")
+        #expect(mergedInterruption.plannedMutants == plan.mutations.count)
+        #expect(mergedInterruption.cause == "INT in shard report index 1 (0-based, merge input order)")
+        let restored = try JSONDecoder().decode(RunReport.self, from: JSONEncoder().encode(merged))
+        #expect(restored.interruption == mergedInterruption)
+    }
+
+    @Test("A merged block recorded by only some shards says so; one recorded by all does not")
+    func mergeMarksPartialExecutionCoverage() throws {
+        let plan = PlanShardingMergeTests.mergePlan()
+        let shards = try PlanSharding.shard(plan: plan, count: 2)
+        let strategy = ExecutionStrategyReport(requested: .schemata, effectiveCount: 4, fallbackCount: 1)
+        let batch = BatchExecutionSummary(batchCount: 1, totalConfigurations: 2)
+        let partial = try PlanSharding.merge(reports: [
+            PlanShardingTests.report(plan: shards[0], results: [], executionStrategy: strategy),
+            PlanShardingTests.report(plan: shards[1], results: [], batchExecution: batch)
+        ], plan: plan)
+        #expect(partial.executionStrategy?.shardCoverage == ShardCoverage(recordedShards: 1, totalShards: 2))
+        #expect(partial.batchExecution?.shardCoverage == ShardCoverage(recordedShards: 1, totalShards: 2))
+        let full = try PlanSharding.merge(reports: [
+            PlanShardingTests.report(plan: shards[0], results: [], executionStrategy: strategy),
+            PlanShardingTests.report(plan: shards[1], results: [], executionStrategy: strategy)
+        ], plan: plan)
+        #expect(full.executionStrategy?.shardCoverage == nil)
+    }
+
+    @Test("A merged report with an interrupted shard still passes integrity recompute, and partial coverage fails qualification")
+    func mergedReportConsumers() throws {
+        let plan = PlanShardingMergeTests.mergePlan()
+        let shards = try PlanSharding.shard(plan: plan, count: 2)
+        let interruption = RunInterruption(signal: "INT", completedMutants: 0, plannedMutants: shards[1].mutations.count)
+        let strategy = ExecutionStrategyReport(requested: .schemata, effectiveCount: 4, fallbackCount: 0)
+        let merged = try PlanSharding.merge(reports: [
+            PlanShardingTests.report(plan: shards[0], results: [], executionStrategy: strategy),
+            PlanShardingTests.report(plan: shards[1], results: [], interruption: interruption)
+        ], plan: plan)
+        let recompute = ReportReverifier.reverify(report: merged, plan: plan).checks.first { $0.name == "integrity.recompute" }
+        #expect(recompute?.status == .pass)
+        let problems = SchemataQualification().violations(in: merged)
+        #expect(problems.contains { $0.contains("only 1 of 2 merged shards") })
+        let summary = PerformanceSummary(
+            report: PlanShardingTests.report(
+                plan: plan, results: [],
+                batchExecution: BatchExecutionSummary(
+                    batchCount: 1, totalConfigurations: 2, batchDurations: [1],
+                    shardCoverage: ShardCoverage(recordedShards: 1, totalShards: 2)
+                )
+            )
+        )
+        #expect(summary.mutantTestSeconds == nil)
+        #expect(summary.batchCount == nil)
     }
 }

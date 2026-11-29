@@ -242,15 +242,23 @@ public struct TimeoutConfirmationBasis: Codable, Sendable, Hashable {
     public var mismatch: String? {
         guard primaryOrigin?.isObservedTimeout == true else { return "the primary timeout was not an observed test-process timeout" }
         guard confirmingOrigin?.isObservedTimeout == true else { return "the confirming timeout was not an observed test-process timeout" }
+        return limitMismatch
+    }
+
+    /// The limit half of `mismatch`, for a confirming run of any status: a confirmation that passed under a
+    /// different limit than a `.process` primary timed out under is no more comparable than one that timed out.
+    /// The numbers are compared as recorded; a per-test native allowance and a whole-process wall clock of the
+    /// same number are not told apart.
+    public var limitMismatch: String? {
         guard let confirmingLimit = confirmingLimitSeconds, confirmingLimit > 0 else {
-            return "the confirming run recorded no limit it timed out under"
+            return "the confirming run recorded no limit it ran under"
         }
         guard primaryOrigin == .process else { return nil }
         guard let primaryLimit = primaryLimitSeconds, primaryLimit > 0 else {
             return "the primary run recorded no limit it timed out under"
         }
         guard abs(primaryLimit - confirmingLimit) <= 0.001 else {
-            return "the primary run timed out under \(primaryLimit)s and the confirmation under \(confirmingLimit)s"
+            return "the primary run timed out under \(primaryLimit)s and the confirmation ran under \(confirmingLimit)s"
         }
         return nil
     }

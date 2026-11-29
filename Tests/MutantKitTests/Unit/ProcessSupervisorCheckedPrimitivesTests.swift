@@ -284,6 +284,26 @@ struct ProcessSupervisorCheckedPrimitivesTests {
         #expect(ProcessTree.readProcessTable(sysctl: { _, _, _, _, _, _ in -1 }) == nil)
     }
 
+    /// The kernel answers the fill call with `ENOMEM` when the table grew
+    /// past the buffer after it was sized; a loaded host forks enough for
+    /// that to repeat. Reading again must succeed, never abort a run.
+    @Test("A table that outgrew the buffer is sized again and read, within a bounded number of rounds")
+    func tableGrowthIsRetried() throws {
+        let fills = Counter()
+        let flaky: ProcessTree.SysctlCall = { name, nameLength, old, length, new, newLength in
+            if old != nil, fills.next() < 2 { errno = ENOMEM; return -1 }
+            return Self.fakeSysctl(sizedEntries: 3, filledEntries: 3)(name, nameLength, old, &length.pointee, new, newLength)
+        }
+        let table = try #require(ProcessTree.readProcessTable(sysctl: flaky))
+        #expect(table.count == 3)
+
+        let always: ProcessTree.SysctlCall = { name, nameLength, old, length, new, newLength in
+            if old != nil { errno = ENOMEM; return -1 }
+            return Self.fakeSysctl(sizedEntries: 3, filledEntries: 3)(name, nameLength, old, &length.pointee, new, newLength)
+        }
+        #expect(ProcessTree.readProcessTable(sysctl: always) == nil, "a table that never settles stays unreadable")
+    }
+
     @Test("A failed sample is nil, not 'no descendants'")
     func failedSampleIsNotEmpty() {
         #expect(ProcessTree.descendantIdentities(of: getpid(), readTable: { nil }) == nil)

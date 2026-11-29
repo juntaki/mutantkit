@@ -211,15 +211,30 @@ public extension SimulatorPool {
     /// Raw `simctl delete`. It cannot tell whose device this is: every caller
     /// (`deleteOwnedClone`, `reclaim`, `recoverAbandonedClones`) must already hold
     /// ledger proof of creation. Not part of the public surface.
+    ///
+    /// One delete per UDID: a caller that finds one running awaits its outcome (and
+    /// rethrows its failure), so it never reports success — or drops a ledger record —
+    /// for a device that is still there. The delete runs to completion even if a
+    /// caller is cancelled, as teardown must.
     internal func deleteDevice(udid: String) async throws {
         guard !leased.contains(udid) else {
             throw SimulatorPoolError.deviceIsLeased(udid: udid)
         }
+        if let running = inFlightDeletes[udid] {
+            return try await running.value
+        }
         // Reserve before the first suspension: `shutdown`/`delete` below await, and
         // a lease granted in between would be deleted out from under its holder.
-        guard deleting.insert(udid).inserted else { return }
+        deleting.insert(udid)
+        let work = Task { try await self.performDelete(udid: udid) }
+        inFlightDeletes[udid] = work
+        try await work.value
+    }
+
+    private func performDelete(udid: String) async throws {
         defer {
             deleting.remove(udid)
+            inFlightDeletes[udid] = nil
             for waiter in waiters { waiter.resume() }
             waiters.removeAll()
         }

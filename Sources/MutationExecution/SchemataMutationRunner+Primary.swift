@@ -518,9 +518,6 @@ extension SchemataMutationRunner {
             let runs = await batchable.runSchemataTokenBatch(
                 state.artifact, in: state.sandbox, items: items, timeoutSeconds: outerTimeoutSeconds,
                 nativeTimeoutAllowanceSeconds: nativeTimeoutAllowanceSeconds
-            ).recordingTimeoutLimits(
-                processLimit: nativeTimeoutAllowanceSeconds ?? (group.count == 1 ? outerTimeoutSeconds : nil),
-                sharedLimit: outerTimeoutSeconds
             )
             await GateTimingRecorder.shared.record(
                 "token.batch.total", chunkID: state.chunkLabel, start: tokenSpanStart
@@ -531,7 +528,10 @@ extension SchemataMutationRunner {
                 RunContainmentMonitor.current?.observe(run)
             }
 
-            await collectBatchGroup(group, runs: runs, entriesByMutationID: entriesByMutationID, state: state, into: &batched)
+            await collectBatchGroup(
+                group, runs: runs, entriesByMutationID: entriesByMutationID, fullLimitSeconds: sharedAllowance,
+                state: state, into: &batched
+            )
         }
         return batched
     }
@@ -542,7 +542,8 @@ extension SchemataMutationRunner {
     /// an ambiguous member is only recovered individually while no kill is pending.
     private func collectBatchGroup(
         _ group: [(MutationID, PrimaryDispatch)], runs: [MutationID: TestRunResult],
-        entriesByMutationID: [MutationID: SchemataPlanEntry], state: ChunkExecutionState, into batched: inout BatchedPrimaries
+        entriesByMutationID: [MutationID: SchemataPlanEntry], fullLimitSeconds: Double, state: ChunkExecutionState,
+        into batched: inout BatchedPrimaries
     ) async {
         let groupTimedOut = group.contains { runs[$0.0]?.status == .timedOut }
         for (mutationID, dispatch) in group {
@@ -551,7 +552,13 @@ extension SchemataMutationRunner {
                 status: .infrastructureFailure, summary: nil, command: state.artifact.command, resultArtifactPath: nil,
                 diagnosis: "This token's outcome went unreported by the batch classifier.", cleanupVerified: true
             )
-            if run.status == .timedOut {
+            if run.timedOutOutsideFullLimit(fullLimitSeconds) {
+                // A process timeout that did not run under the full limit is not comparable to the
+                // confirmation, which does. It is still a timeout: the sandbox is contaminated, so, like a
+                // sibling, it is discarded for an individual rerun under the full limit after the rebuild.
+                try? FileManager.default.removeItem(at: dispatch.evidenceDirectory)
+                batched.containmentPending = true
+            } else if run.status == .timedOut {
                 batched.outcomes[mutationID] = await processPrimaryObservation(
                     entry, dispatch: dispatch, run: run, attribution: .batch, state: state
                 )

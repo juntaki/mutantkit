@@ -229,6 +229,7 @@ struct XCTestInvocationService: Sendable {
         resultBundle: URL,
         timeoutSeconds: Double,
         configurationTestIdentifiers: [String: [String]],
+        nativeTimeoutAllowanceSeconds: Double? = nil,
         in workspace: URL
     ) async -> [String: TestRunResult] {
         if let failure = Self.prepareFreshResultBundle(resultBundle) {
@@ -287,6 +288,7 @@ struct XCTestInvocationService: Sendable {
                 terminated before every configuration in it could be confirmed to finish.
                 """,
                 timeoutOrigin: configurationTestIdentifiers.count > 1 ? .sharedBatch : .process,
+                timeoutLimitSeconds: timeoutSeconds,
                 cleanupVerified: result.cleanupVerified, cleanupDiagnosis: result.cleanupDiagnosis
             )
             return Dictionary(uniqueKeysWithValues: configurationTestIdentifiers.keys.map { ($0, failure) })
@@ -334,8 +336,24 @@ struct XCTestInvocationService: Sendable {
                 status: outcome.status, summary: outcome.summary, command: command,
                 resultArtifactPath: bundleExists ? resultBundle : nil, diagnosis: outcome.diagnosis,
                 timeoutOrigin: outcome.status == .timedOut ? .process : nil,
+                timeoutLimitSeconds: outcome.status == .timedOut
+                    ? Self.nativeTimeoutLimit(outcome, allowance: nativeTimeoutAllowanceSeconds) : nil,
                 cleanupVerified: result.cleanupVerified, cleanupDiagnosis: result.cleanupDiagnosis
             )
         }
     }
+
+    /// The limit a native-allowance timeout may be recorded against: the invocation's allowance, and only when
+    /// the configuration's own recorded duration lands on it. A test's own smaller `executionTimeAllowance`
+    /// cuts it off earlier under a limit nobody here knows, and a timeout with no allowance in force, or no
+    /// recorded duration, proves nothing about one: all of those stay unrecorded.
+    static func nativeTimeoutLimit(_ outcome: XCResultAdapter.Outcome, allowance: Double?) -> Double? {
+        guard let allowance, let duration = outcome.nativeTimeoutDurationSeconds,
+              abs(duration - allowance) <= nativeTimeoutDurationToleranceSeconds else { return nil }
+        return allowance
+    }
+
+    /// The allowance is passed to xcodebuild in whole seconds and the duration is measured, so "lands on" means
+    /// within a second.
+    static let nativeTimeoutDurationToleranceSeconds = 1.0
 }

@@ -123,6 +123,44 @@ struct SharedModuleCacheTests {
         return SandboxBuild(sandbox: sandbox, artifact: artifact, binary: binary)
     }
 
+    /// Whether this toolchain's `swift build` actually writes module artifacts
+    /// into `-Xswiftc -module-cache-path`. Xcode 27's default (swift-build)
+    /// build system uses explicit modules under its own build directory
+    /// (`SDKExplicitPrecompiledModules`) and never touches the flag, so the
+    /// shared cache is a no-op there (only the deprecated `--build-system
+    /// native` populates it). Tests whose premise is "the cache holds `.pcm`s"
+    /// cancel visibly on such a toolchain instead of failing or passing
+    /// vacuously. Probed with a throwaway package and its own scratch root so
+    /// it never warms the cache a test is about to sabotage.
+    private func toolchainPopulatesModuleCache() async throws -> Bool {
+        let projectRoot = Self.makeTempDir(prefix: "smc-probe-project")
+        let scratchRoot = Self.makeTempDir(prefix: "smc-probe-scratch")
+        try Fixture.write(to: projectRoot)
+        let workspaces = try WorkspaceManager(projectRoot: projectRoot, scratchRoot: scratchRoot)
+        let probe = try await build(id: "probe", sourceDir: projectRoot, workspaces: workspaces, sharedModuleCache: true)
+        let cachePath = try #require(await SharedModuleCacheNamespace.shared.moduleCachePath(
+            scratchRoot: scratchRoot, workingDirectory: probe.sandbox
+        ))
+        return (FileManager.default.enumerator(at: cachePath, includingPropertiesForKeys: nil)?
+            .compactMap { $0 as? URL } ?? []).contains { $0.pathExtension == "pcm" }
+    }
+
+    /// `true` when the calling test should proceed. On a toolchain whose cache
+    /// is inert the test is cancelled where `Test.cancel` exists (Swift 6.3+);
+    /// older compilers cannot cancel, so the condition is only logged and the
+    /// test returns without asserting. The shared module cache being a no-op on
+    /// such toolchains is tracked in the private tracker.
+    private func shouldProceedWithSharedCacheTest() async throws -> Bool {
+        if try await toolchainPopulatesModuleCache() { return true }
+        let reason = "this toolchain ignores -module-cache-path; the shared module cache is inert here"
+        #if compiler(>=6.3)
+            try Test.cancel(Comment(rawValue: reason))
+        #else
+            print("SKIPPED (no Test.cancel before Swift 6.3): \(reason)")
+        #endif
+        return false
+    }
+
     // MARK: - Activation-evidence stability
 
     /// Pins a manual `otool -s`
@@ -324,6 +362,7 @@ struct SharedModuleCacheTests {
     /// suite yet.
     @Test("A shared module cache with a corrupted system-module .pcm still produces a correct build, not a silently wrong one")
     func corruptedCacheEntryStillBuildsCorrectly() async throws {
+        guard try await shouldProceedWithSharedCacheTest() else { return }
         let projectRoot = Self.makeTempDir(prefix: "smc-corrupt-project")
         let scratchRoot = Self.makeTempDir(prefix: "smc-corrupt-scratch")
         try Fixture.write(to: projectRoot)
@@ -402,6 +441,7 @@ struct SharedModuleCacheTests {
     /// own corrupted-`.pcm` shape, which Clang already absorbs silently.
     @Test("A build whose shared cache is unwritable before a cold build recovers via one rollover-and-retry, producing the correct binary")
     func unwritableCacheDirectoryRecoversViaRollover() async throws {
+        guard try await shouldProceedWithSharedCacheTest() else { return }
         let projectRoot = Self.makeTempDir(prefix: "smc-recovery-project")
         let scratchRoot = Self.makeTempDir(prefix: "smc-recovery-scratch")
         try Fixture.write(to: projectRoot)
@@ -451,13 +491,15 @@ struct SharedModuleCacheTests {
             recoveredHash == referenceHash,
             "recovering from a broken shared cache must still produce the correct binary, never a silently wrong one"
         )
-        // The build used this run's own directory (generation 1, or 2 if the trap failed the first build
-        // and recovery rolled over) and never deleted the generation it started on. On Xcode 27 the
-        // toolchain does not write into the cache directory, so the trap may not fail the build and no
-        // rollover happens; the rollover itself is pinned by `SharedModuleCacheNamespaceTests`.
+        // The trap makes the first build (generation 1) fail, so recovery must
+        // have rolled over: the successful build used generation 2, and the
+        // trapped generation was never deleted. A build that still used
+        // generation 1 would mean the trap never fired and recovery went
+        // unexercised, which this test must not accept. (The toolchain gate
+        // above skips toolchains where the trap cannot fire at all.)
         let runDirectory = cachePath.deletingLastPathComponent().path
         let usedArgument = try #require(artifact.command.arguments.last)
-        #expect(usedArgument.hasPrefix(runDirectory + "/g"))
+        #expect(usedArgument.hasPrefix(runDirectory + "/g2"), "recovery was not exercised: the build did not roll over")
         #expect(FileManager.default.fileExists(atPath: cachePath.path))
     }
 }

@@ -151,7 +151,14 @@ public struct PerformanceSummary: Codable, Sendable, Hashable {
 
         let batchDurations = report.batchExecution?.batchDurations ?? []
         let batchCountRan = report.batchExecution?.batchCount ?? 0
-        if !batchDurations.isEmpty {
+        let partialBatchCoverage = report.batchExecution?.shardCoverage != nil
+        if partialBatchCoverage {
+            // A merged report where only some shards recorded batch execution:
+            // the batch durations omit the other shards' tests and their
+            // per-mutant durations may or may not duplicate a batch. Report
+            // unavailable rather than a total that covers only part of the run.
+            mutantTestSeconds = nil
+        } else if !batchDurations.isEmpty {
             // A real batch ran this run: `testAndFinish` fanned every
             // ready-to-test mutant through the batched path, so every fresh
             // mutant's `testDurationSeconds` is a duplicate of one of these
@@ -175,9 +182,10 @@ public struct PerformanceSummary: Codable, Sendable, Hashable {
             mutantTestSeconds = freshResults.compactMap(\.testDurationSeconds).reduce(0, +)
         }
 
-        batchCount = report.batchExecution?.batchCount
-        totalConfigurations = report.batchExecution?.totalConfigurations
-        averageConfigurationsPerBatch = report.batchExecution?.averageConfigurationsPerBatch
+        let wholeRunBatch = partialBatchCoverage ? nil : report.batchExecution
+        batchCount = wholeRunBatch?.batchCount
+        totalConfigurations = wholeRunBatch?.totalConfigurations
+        averageConfigurationsPerBatch = wholeRunBatch?.averageConfigurationsPerBatch
 
         if let mutantTestSeconds {
             let accountedSeconds = (baselineBuildSeconds ?? 0) + (baselineTestSeconds ?? 0) + (baselineProfilingSeconds ?? 0)

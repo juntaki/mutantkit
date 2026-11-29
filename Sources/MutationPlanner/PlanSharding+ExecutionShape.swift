@@ -15,7 +15,8 @@ extension PlanSharding {
     /// isolated (a batch block, no strategy block). Absence is therefore not
     /// disagreement; each merged block aggregates only the shards that
     /// recorded it (a merged strategy's counts do not cover shards that ran
-    /// plain isolated). What cannot be reconciled is two shards recording
+    /// plain isolated). A merged block missing from some shards carries a
+    /// `ShardCoverage`, so it is never read as covering the whole run. What cannot be reconciled is two shards recording
     /// different *requested* strategies, which is refused. Counts, histograms
     /// and durations are per-shard facts and are summed; differing degradation
     /// reasons are joined, sorted, with "; ".
@@ -29,11 +30,16 @@ extension PlanSharding {
             }
         }
 
+        func coverage(_ recorded: Int) -> ShardCoverage? {
+            recorded < reports.count ? ShardCoverage(recordedShards: recorded, totalShards: reports.count) : nil
+        }
+
         let batches = reports.compactMap(\.batchExecution)
         let batch = batches.isEmpty ? nil : BatchExecutionSummary(
             batchCount: batches.reduce(0) { $0 + $1.batchCount },
             totalConfigurations: batches.reduce(0) { $0 + $1.totalConfigurations },
-            batchDurations: batches.flatMap(\.batchDurations)
+            batchDurations: batches.flatMap(\.batchDurations),
+            shardCoverage: coverage(batches.count)
         )
 
         let strategies = reports.compactMap(\.executionStrategy)
@@ -47,7 +53,8 @@ extension PlanSharding {
                 fallbackCount: strategies.reduce(0) { $0 + $1.fallbackCount },
                 degradationReason: reasons.isEmpty ? nil : reasons.joined(separator: "; "),
                 fallbackReasonCounts: sumHistograms(strategies.map(\.fallbackReasonCounts)),
-                plannerFallbackReasonCounts: sumHistograms(strategies.map(\.plannerFallbackReasonCounts))
+                plannerFallbackReasonCounts: sumHistograms(strategies.map(\.plannerFallbackReasonCounts)),
+                shardCoverage: coverage(strategies.count)
             )
         )
     }

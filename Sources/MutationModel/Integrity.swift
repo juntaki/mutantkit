@@ -253,7 +253,7 @@ public enum IntegrityChecker {
             violations.append(IntegrityViolation(
                 kind: .plannedMutationWithoutResult,
                 detail: "\(unfinished.count) of \(plannedIDs.count) planned mutants did not run "
-                    + "(interrupted by \(interruption.signal)).",
+                    + "(interrupted by \(interruption.cause)).",
                 unfinishedMutationIDs: unfinished
             ))
         } else {

@@ -448,7 +448,8 @@ extension MutationRunner {
         priorTestAttempts: [TestAttemptEvidence] = [],
         appendCurrentAttempt: Bool = false,
         currentAttemptWaveIndex: Int? = nil,
-        witness explicitWitness: TestIdentifier? = nil
+        witness explicitWitness: TestIdentifier? = nil,
+        alreadyPreserved: ResultArtifactStore.Published? = nil
     ) async -> MutationResult {
         // The witness is the one selected test whose run is `run`. Everything below (verifier,
         // confirmation reruns, attempt evidence) is about that test alone, never the wider
@@ -542,7 +543,11 @@ extension MutationRunner {
             try? await workspaces.destroyProductsClone(at: confirmationSandbox)
         }
 
-        let resultArtifact = await evidenceAssembler.preserve(run.resultArtifactPath, for: prepared.point, in: prepared.sandbox)
+        // `alreadyPreserved`: `run` restates an earlier attempt whose bundle was published when that
+        // attempt ended; its own path may be in a sandbox that no longer exists.
+        let resultArtifact = await evidenceAssembler.preserve(
+            run.resultArtifactPath, for: prepared.point, in: prepared.sandbox, reusing: alreadyPreserved
+        )
         // Tests a scheduling wrapper ran before `run` are real attempts too: which tests ran, in what
         // order, and which one detected.
         var testAttempts = priorTestAttempts + (run.precedingAttempts ?? [])
@@ -550,9 +555,8 @@ extension MutationRunner {
             testAttempts.append(TestAttemptEvidence(
                 selectedTests: prepared.selectedTests?.map(\.onlyTestingArgument),
                 status: run.status.rawValue,
-                summary: run.summary,
-                command: run.command,
-                resultArtifact: resultArtifact,
+                summary: run.summary, command: run.command,
+                resultArtifact: resultArtifact?.reference, resultArtifactDigest: resultArtifact?.digest,
                 waveIndex: currentAttemptWaveIndex
             ))
         }
@@ -601,10 +605,6 @@ extension MutationRunner {
     }
 
     func drainPriorityStoreIssues() async {
-        guard let store = priorityStore else { return }
-        for issue in await store.takeIssues() {
-            await operationalIssues.append(issue)
-            FileHandle.standardError.write(Data("warning: \(issue.diagnosis)\n".utf8))
-        }
+        await priorityStore?.drainIssues(into: operationalIssues)
     }
 }

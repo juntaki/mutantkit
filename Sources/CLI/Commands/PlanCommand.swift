@@ -20,7 +20,10 @@ struct PlanCommand: AsyncParsableCommand {
     @Option(name: [.customLong("output"), .customShort("o")], help: "Where to write the plan.")
     var output = "plan.json"
 
-    @Option(name: .long, help: "Only mutate code changed against this git ref, e.g. origin/main.")
+    @Option(name: .long, help: """
+    Only mutate code changed against this git ref, e.g. origin/main. \
+    Untracked (non-ignored) .swift files count as fully changed.
+    """)
     var diffBase: String?
 
     @Option(name: .long, help: "Alias for --diff-base, matching incremental mutation-testing terminology.")

@@ -47,13 +47,31 @@ public enum AppleAdapterFactory {
         in directory: URL,
         manifestDumps: SwiftPMManifestDumps? = nil
     ) async throws -> Resolution {
+        try await resolve(
+            configuration: configuration, in: directory, manifestDumps: manifestDumps, processRunner: defaultProcessRunner,
+            schemeDiscoveryLogPath: ProcessInfo.processInfo.environment[SchemeDiscoveryObservationLog.environmentVariable]
+        )
+    }
+
+    /// `resolve` with the `xcodebuild`/`simctl` runner injectable, so a test can
+    /// drive the whole resolution against a fake tool.
+    static func resolve(
+        configuration: Configuration,
+        in directory: URL,
+        manifestDumps: SwiftPMManifestDumps? = nil,
+        processRunner: @escaping ProcessRunner,
+        schemeDiscoveryLogPath: String?
+    ) async throws -> Resolution {
         let detection = try await detect(configuration: configuration, in: directory, manifestDumps: manifestDumps)
-        let resolvedDestination = try await resolveDestinationIfNeeded(
-            for: detection, configuration: configuration, in: directory
+        let (resolvedDestination, resolvedScheme) = try await resolveDestinationIfNeeded(
+            for: detection, configuration: configuration, in: directory,
+            processRunner: processRunner, schemeDiscoveryLogPath: schemeDiscoveryLogPath
         )
         let context = ResolvedInvocationContext(
             projectRoot: directory, projectPath: configuration.project.path, detection: detection,
-            scheme: configuration.project.scheme, resolvedDestination: resolvedDestination
+            scheme: resolvedScheme ?? configuration.project.scheme,
+            schemeSource: configuration.project.scheme == nil ? .autoResolved : .configured,
+            resolvedDestination: resolvedDestination
         )
         return Resolution(adapter: adapter(for: context, configuration: configuration), context: context)
     }
@@ -102,7 +120,8 @@ public enum AppleAdapterFactory {
 
         case .swiftPackageApple, .xcodeProject, .xcodeWorkspace:
             XcodeBuildProjectAdapter(
-                configuration: configuration,
+                configuration: configuration.settingScheme(context.scheme),
+                schemeSource: context.schemeSource,
                 kind: context.kind,
                 projectFile: context.detection.projectFile,
                 projectRoot: context.projectRoot,
@@ -130,35 +149,65 @@ public enum AppleAdapterFactory {
     /// adapter constructed without a `resolvedDestination` would have
     /// derived on its own — resolution changes *when* the answer is
     /// computed and how many times, not what the answer is.
-    private static func resolveDestinationIfNeeded(
+    ///
+    /// Also returns the scheme resolved on the way (nil when none was needed
+    /// or none could be named): one listing per invocation, reused by the
+    /// destination probe and, through the adapter built from the context
+    /// (`adapter(for:configuration:)`), by the baseline.
+    static func resolveDestinationIfNeeded(
         for detection: ProjectDetection,
         configuration: Configuration,
-        in directory: URL
-    ) async throws -> ResolvedDestination? {
+        in directory: URL,
+        processRunner: @escaping ProcessRunner = defaultProcessRunner,
+        schemeDiscoveryLogPath: String? =
+            ProcessInfo.processInfo.environment[SchemeDiscoveryObservationLog.environmentVariable]
+    ) async throws -> (destination: ResolvedDestination?, scheme: String?) {
         let kind = detection.kind
         switch kind {
         case .swiftPackageMacOS, .auto:
-            return nil
+            return (nil, nil)
         case .swiftPackageApple, .xcodeProject, .xcodeWorkspace:
             let configured = configuration.project.destination
             let requested = configured ?? DestinationResolver.defaultDestination(for: kind)
-            let pool = SimulatorPool(workingDirectory: directory)
+            let pool = SimulatorPool(workingDirectory: directory, processRunner: processRunner)
             var schemeDestinations: SchemeDestinations?
+            var resolvedScheme: String?
             if DestinationResolver.isSimulatorDestination(requested) {
-                schemeDestinations = try await SchemeDestinations.probe(
-                    configuredScheme: configuration.project.scheme,
-                    shape: XcodeInvocationShape(
-                        kind: kind, container: detection.projectFile, projectRoot: directory,
-                        configuredDerivedDataPath: configuration.project.derivedDataPath
-                    ),
-                    extraArguments: configuration.tests.extraArguments,
-                    in: directory
+                (resolvedScheme, schemeDestinations) = try await probeScheme(
+                    detection: detection, configuration: configuration, in: directory,
+                    processRunner: processRunner, schemeDiscoveryLogPath: schemeDiscoveryLogPath
                 )
             }
-            return try await DestinationResolver.resolve(
+            let destination = try await DestinationResolver.resolve(
                 requested, using: pool, schemeDestinations: schemeDestinations, isBuiltInDefault: configured == nil
             )
+            return (destination, resolvedScheme)
         }
+    }
+
+    /// Resolves the invocation's scheme with ONE `xcodebuild -list` (logged to
+    /// the scheme-discovery log like every other listing) and probes that
+    /// scheme's destinations; the probe runs no listing of its own.
+    static func probeScheme(
+        detection: ProjectDetection,
+        configuration: Configuration,
+        in directory: URL,
+        processRunner: @escaping ProcessRunner = defaultProcessRunner,
+        schemeDiscoveryLogPath: String? =
+            ProcessInfo.processInfo.environment[SchemeDiscoveryObservationLog.environmentVariable]
+    ) async throws -> (scheme: String?, destinations: SchemeDestinations?) {
+        let shape = XcodeInvocationShape(
+            kind: detection.kind, container: detection.projectFile, projectRoot: directory,
+            configuredDerivedDataPath: configuration.project.derivedDataPath
+        )
+        let scheme = try await XcodeSchemeResolver(
+            configuredScheme: configuration.project.scheme, shape: shape, processRunner: processRunner
+        ).uniqueScheme(in: directory, logPath: schemeDiscoveryLogPath)
+        let destinations = try await SchemeDestinations.probe(
+            scheme: scheme, shape: shape, extraArguments: configuration.tests.extraArguments,
+            in: directory, processRunner: processRunner
+        )
+        return (scheme, destinations)
     }
 
     /// Honours an explicit `project.kind`, and detects only when asked to.
@@ -257,5 +306,16 @@ public extension AppleAdapterFactory {
             context: resolution.context,
             sandboxLayout: layout
         )
+    }
+}
+
+extension Configuration {
+    /// The configuration the adapter is built from: its scheme is the one the
+    /// invocation context resolved, so the baseline does not list again.
+    func settingScheme(_ scheme: String?) -> Configuration {
+        guard let scheme else { return self }
+        var copy = self
+        copy.project.scheme = scheme
+        return copy
     }
 }

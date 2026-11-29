@@ -92,8 +92,9 @@ public enum MutationVerdictVerifier {
     /// confirmed only when the confirming run records the limit it timed out under and, for a
     /// process timeout, that limit equals the primary run's. Bumped to 23: a verified timeout's
     /// confirmation step now records the origin and limit of both runs, and a report without that basis
-    /// cannot be re-judged.
-    public static let currentVersion = 23
+    /// cannot be re-judged. Bumped to 24: a confirmation that did not time out, after a process timeout under a
+    /// different (or unrecorded) limit, is an unconfirmed timeout instead of `.flaky`.
+    public static let currentVersion = 24
 
     /// `verify(_:)` alone cannot tell a primary kill/crash that skipped its
     /// confirmation because the run's own configuration never enabled one

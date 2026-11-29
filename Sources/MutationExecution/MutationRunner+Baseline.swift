@@ -243,8 +243,9 @@ extension MutationRunner {
     /// under a `plannedMutationWithoutResult` for every mutation in the file. The
     /// baseline failed; nothing else was attempted, and the report says exactly
     /// that. `RunReport` withholds the score on its own once integrity fails.
-    func failClosedReport(startedAt: Date, baseline: BaselineRecord, diagnosis: String) -> RunReport {
-        RunReport(
+    func failClosedReport(startedAt: Date, baseline: BaselineRecord, diagnosis: String) async -> RunReport {
+        let issues = await operationalIssues.snapshot()
+        return RunReport(
             planID: plan.planID,
             workUnitID: plan.workUnitID,
             configurationHash: plan.configurationHash,
@@ -267,7 +268,8 @@ extension MutationRunner {
                 explicitlySkipped: plan.skipped.count,
                 skippedByReason: SkipReasonCount.tally(plan.skipped),
                 violations: [IntegrityViolation(kind: .baselineMismatch, detail: diagnosis)]
-            )
+            ),
+            operationalIssues: issues
         )
     }
 

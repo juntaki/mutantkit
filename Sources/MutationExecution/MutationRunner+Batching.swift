@@ -227,7 +227,7 @@ extension MutationRunner {
                 let batchStarted = Date()
                 let runs = Self.observingCleanup(
                     await batchable.runBatch(items, in: batchSandbox.workspaceRoot, timeoutSeconds: batchTimeout)
-                ).recordingTimeoutLimits(processLimit: batchTimeout, sharedLimit: batchTimeout)
+                )
                 let duration = Date().timeIntervalSince(batchStarted)
                 batchDurations.append(duration)
 
@@ -347,9 +347,7 @@ extension MutationRunner {
         let runs = await Self.observingCleanup(batchable.runBatch(
             items, in: batchSandbox.workspaceRoot, timeoutSeconds: batchTimeout,
             nativeTimeoutAllowanceSeconds: nativeTimeoutAllowanceSeconds
-        )).recordingTimeoutLimits(
-            processLimit: nativeTimeoutAllowanceSeconds ?? (chunk.count == 1 ? batchTimeout : nil), sharedLimit: batchTimeout
-        )
+        ))
         let batchTestDuration = Date().timeIntervalSince(batchStarted)
 
         for prepared in chunk {
@@ -369,15 +367,16 @@ extension MutationRunner {
             // project — see its own doc comment); `testOneBatch`, the plain
             // non-wave batch path (`earlyAbortSelectedTests` left at its
             // default `false`), never had the equivalent protection until
-            // now. `.timedOut` is deliberately left alone here — that
-            // status already has its own correct, existing handling via
-            // `confirmTimedOutMutants`'s policy-driven confirmation
-            // (`timeoutOrigin` distinguishes a genuine
-            // individually-attributed timeout from a batch-wide one), which
-            // this gate must not duplicate or race against.
+            // now. A `.timedOut` is left to `confirmTimedOutMutants`'s
+            // policy-driven confirmation (`timeoutOrigin` distinguishes a
+            // genuine individually-attributed timeout from a batch-wide
+            // one), except one that did not run under the full limit: the
+            // confirmation runs under it, so that timeout is not comparable
+            // and the standalone rerun is the observation it is compared
+            // with (`TestRunResult.timedOutOutsideFullLimit`).
             var verifiedDurationSeconds: Double?
             var attribution = TestExecutionRecord.Attribution.batch
-            if run.status == .infrastructureFailure {
+            if run.status == .infrastructureFailure || run.timedOutOutsideFullLimit(baseline.timeouts.mutantLimitSeconds) {
                 let (standaloneRun, standaloneDuration) = await standaloneVerify(
                     prepared, selectedTests: prepared.selectedTests, baseline: baseline
                 )

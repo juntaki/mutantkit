@@ -10,16 +10,21 @@ public enum RunHistoryScope: String, Codable, Sendable, Hashable, CaseIterable {
     /// The plan was narrowed to a diff (`outsideDiff` mutants were skipped at
     /// planning time): complete for that diff, not for the project.
     case diff
-    /// A narrowed work unit of a larger plan: a shard or a subset.
+    /// A narrowed work unit of a larger plan (a shard or a subset), or a plan
+    /// whose mutant budget dropped candidates.
     case partial
     /// A record written before scope was recorded; never assumed whole.
     case unknown
 
-    /// Scope of a report produced from `plan`. A narrowed plan is `.partial`
+    /// Scope of a report produced from `plan`. A narrowed plan, or one whose
+    /// budget dropped candidates (`.budgetExceeded` skips), is `.partial`
     /// whatever else it is; otherwise a plan with diff-skipped mutants is
-    /// `.diff`.
+    /// `.diff`. A shard written before `parentWorkUnitID` existed carries no
+    /// marker and cannot be told from a whole plan.
     public init(plan: MutationPlan) {
         if let parent = plan.parentWorkUnitID, parent != plan.workUnitID {
+            self = .partial
+        } else if plan.skipped.contains(where: { $0.reason == .budgetExceeded }) {
             self = .partial
         } else if plan.skipped.contains(where: { $0.reason == .outsideDiff }) {
             self = .diff

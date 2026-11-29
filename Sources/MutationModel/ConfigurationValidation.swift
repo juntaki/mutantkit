@@ -182,8 +182,16 @@ public enum ConfigurationValidator {
     /// `current` unchanged for it), so setting this without also choosing
     /// `optimized`/`experimental` does nothing.
     private static func validateEvidence(_ evidence: EvidenceSettings?) -> [ConfigurationIssue] {
-        guard let keep = evidence?.keep, keep < 1 else { return [] }
-        return [ConfigurationIssue(severity: .error, path: "evidence.keep", message: "Must be at least 1 when present.")]
+        var issues: [ConfigurationIssue] = []
+        if let keep = evidence?.keep, keep < 1 {
+            issues.append(ConfigurationIssue(severity: .error, path: "evidence.keep", message: "Must be at least 1 when present."))
+        }
+        if evidence?.pruneLegacy == true, evidence?.keep == nil {
+            issues.append(ConfigurationIssue(
+                severity: .error, path: "evidence.pruneLegacy", message: "Only takes effect together with evidence.keep."
+            ))
+        }
+        return issues
     }
 
     private static func validateProfileCoverageSkip(_ execution: ExecutionSettings) -> [ConfigurationIssue] {
@@ -641,7 +649,8 @@ public enum ConfigurationJSONSchema {
           "additionalProperties": false,
           "properties": {
             "archive": { "type": "boolean" },
-            "keep": { "type": ["integer", "null"], "minimum": 1 }
+            "keep": { "type": ["integer", "null"], "minimum": 1 },
+            "pruneLegacy": { "type": "boolean" }
           }
         }
       }

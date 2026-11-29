@@ -216,7 +216,7 @@ struct MutationEvidenceAssembler: Sendable {
         activation: ActivationEvidence? = nil,
         buildCommand: CommandRecord? = nil,
         testCommand: CommandRecord? = nil,
-        resultArtifact: String? = nil,
+        resultArtifact: ResultArtifactStore.Published? = nil,
         crashConfirmation: CrashConfirmation? = nil,
         timeoutConfirmation: TimeoutConfirmation? = nil,
         testAttempts: [TestAttemptEvidence] = []
@@ -229,7 +229,8 @@ struct MutationEvidenceAssembler: Sendable {
             applicationEvidence: activation.map(MutationApplicationEvidence.isolated),
             buildCommand: artifact?.command ?? buildCommand,
             testCommand: testCommand,
-            resultArtifact: resultArtifact,
+            resultArtifact: resultArtifact?.reference,
+            resultArtifactDigest: resultArtifact?.digest,
             crashConfirmation: crashConfirmation,
             timeoutConfirmation: timeoutConfirmation,
             testAttempts: testAttempts
@@ -247,7 +248,13 @@ struct MutationEvidenceAssembler: Sendable {
     /// kill preserves one artifact per wave it survived, plus its final
     /// one): without a distinguishing label, a later wave's identically-named
     /// bundle would land at the same destination path as an earlier one.
-    func preserve(_ url: URL?, for point: MutationPoint, in sandbox: URL, label: String? = nil) async -> String? {
+    ///
+    /// `existing`: `url` restates an attempt already published when it ended, possibly from a
+    /// sandbox that no longer exists; that publication is the answer, nothing is published again.
+    func preserve(
+        _ url: URL?, for point: MutationPoint, in sandbox: URL, label: String? = nil, reusing existing: ResultArtifactStore.Published? = nil
+    ) async -> ResultArtifactStore.Published? {
+        if let existing { return existing }
         guard let url, let artifactStore, FileManager.default.fileExists(atPath: url.path) else { return nil }
 
         // Copy rather than move when the bundle lives outside the sandbox:

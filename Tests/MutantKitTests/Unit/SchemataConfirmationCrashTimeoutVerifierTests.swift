@@ -221,7 +221,10 @@ struct SchemataConfirmationCrashTimeoutVerifierTests {
         let record = try verify(
             primary: primary, primaryStatus: .timedOut,
             confirmations: [ConfirmationObservation(
-                kind: .timeout, run: run(status: .failed, summary: makeTestSummary(total: 2, failed: 1), isBatchAttributedTimeout: false),
+                kind: .timeout, // Records the limit it ran under, as the runner does: the primary timed out under 30s, so
+                // the rule under test is "not batch-attributed -> flaky", not "limit not comparable".
+                run: run(status: .failed, summary: makeTestSummary(total: 2, failed: 1), isBatchAttributedTimeout: false)
+                    .recordingRunLimit(30),
                 schemataObservation: confirmation
             )]
         )

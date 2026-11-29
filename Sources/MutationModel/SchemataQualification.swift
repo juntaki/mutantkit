@@ -26,6 +26,12 @@ public struct SchemataQualification: Sendable, Equatable {
             return ["the run did not request schemata execution (execution.strategy is not schemata)"]
         }
         var problems: [String] = []
+        if let coverage = strategy.shardCoverage {
+            problems.append(
+                "only \(coverage.recordedShards) of \(coverage.totalShards) merged shards recorded an execution strategy, "
+                    + "so the rest were never qualified"
+            )
+        }
         if let degradation = strategy.degradationReason {
             problems.append("the whole run degraded to isolated execution: \(degradation)")
         }

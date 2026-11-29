@@ -135,3 +135,21 @@ extension SwiftPackageMacOSAdapter {
         clonefile(source.path, destination.path, UInt32(CLONE_NOFOLLOW)) == 0
     }
 }
+
+/// Writes each distinct coverage warning to stderr once per measurement, however many tests read coverage.
+final class CoverageWarningOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen: Set<String> = []
+    private let emit: @Sendable (String) -> Void
+
+    init(emit: @escaping @Sendable (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }) {
+        self.emit = emit
+    }
+
+    func warn(_ message: String) {
+        lock.lock()
+        let isNew = seen.insert(message).inserted
+        lock.unlock()
+        if isNew { emit(message) }
+    }
+}

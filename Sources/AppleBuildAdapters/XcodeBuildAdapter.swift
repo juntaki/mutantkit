@@ -11,6 +11,9 @@ import SwiftFrontend
 /// it link UIKit and run on a simulator.
 public struct XcodeBuildAdapter: Sendable {
     let configuration: Configuration
+    /// How `configuration.project.scheme` was chosen, when the adapter was built
+    /// from a resolved invocation context; `nil` otherwise (read as configured).
+    var schemeSource: SchemeSource?
     public let kind: ProjectKind
     /// Container arguments and DerivedData location, shared with the build driver and scheme resolver.
     let invocationShape: XcodeInvocationShape
@@ -797,6 +800,7 @@ public struct XcodeBuildProjectAdapter: ProjectAdapter {
 
     public init(
         configuration: Configuration,
+        schemeSource: SchemeSource? = nil,
         kind: ProjectKind,
         projectFile: URL?,
         projectRoot: URL,
@@ -806,7 +810,7 @@ public struct XcodeBuildProjectAdapter: ProjectAdapter {
     ) {
         self.kind = kind
         self.resolvedDestination = resolvedDestination
-        let adapter = XcodeBuildAdapter(
+        var adapter = XcodeBuildAdapter(
             configuration: configuration,
             kind: kind,
             projectFile: projectFile,
@@ -815,6 +819,7 @@ public struct XcodeBuildProjectAdapter: ProjectAdapter {
             workerDevicesByWorkspace: workerDevicesByWorkspace,
             sandboxLayout: sandboxLayout
         )
+        adapter.schemeSource = schemeSource
         simulatorBearingAdapter = adapter
         build = adapter
         test = adapter

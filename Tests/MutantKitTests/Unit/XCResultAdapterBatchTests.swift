@@ -601,6 +601,23 @@ struct XCResultAdapterBatchNativeTimeoutTests {
         #expect(outcomes["B"]?.status == .timedOut)
         #expect(outcomes["C"]?.status == .passed)
     }
+
+    @Test("A native timeout is recorded against the allowance only when its duration lands on it")
+    func nativeTimeoutLimitIsRecordedOnlyWhenTheDurationLandsOnTheAllowance() throws {
+        let batch = try JSONDecoder().decode(BatchTestSummaryJSON.self, from: Self.nativeTimeoutBatchSummary)
+        let tree = try JSONDecoder().decode(BatchTestNodesJSON.self, from: Self.nativeTimeoutBatchTree)
+        let outcome = try #require(XCResultAdapter().classify(
+            batch: batch, tree: tree,
+            configurationTestIdentifiers: ["B": ["CheckoutTests/HangSpikeTests/testIntentionalHang"]]
+        )["B"])
+        #expect(outcome.nativeTimeoutDurationSeconds == 60)
+
+        #expect(XCTestInvocationService.nativeTimeoutLimit(outcome, allowance: 60) == 60)
+        #expect(XCTestInvocationService.nativeTimeoutLimit(outcome, allowance: 120) == nil, "the test's own smaller allowance cut it off")
+        #expect(XCTestInvocationService.nativeTimeoutLimit(outcome, allowance: nil) == nil, "no allowance was in force")
+        let unmeasured = XCResultAdapter.Outcome(status: .timedOut, summary: outcome.summary, diagnosis: "d")
+        #expect(XCTestInvocationService.nativeTimeoutLimit(unmeasured, allowance: 60) == nil, "no duration recorded")
+    }
 }
 
 /// `XCResultAdapter.classify(batch:tree:configurationTestIdentifiers:)`: the evidence must cover what the

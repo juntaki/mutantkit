@@ -129,6 +129,8 @@ public actor SimulatorPool {
     /// UDIDs a `deleteDevice` is in the middle of removing: reserved from before its
     /// first `await`, so no lease can be granted on a device that is being deleted.
     var deleting: Set<String> = []
+    /// The one `simctl delete` running per UDID in `deleting`; a second caller awaits it.
+    var inFlightDeletes: [String: Task<Void, Error>] = [:]
     /// Callers waiting for a device to come back.
     var waiters: [CheckedContinuation<Void, Never>] = []
     var loaded = false

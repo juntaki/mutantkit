@@ -42,7 +42,7 @@ struct InspectCommand: AsyncParsableCommand {
         let id = MutationID(rawValue: mutationID)
 
         guard let point = loadedPlan.mutations.first(where: { $0.id == id }) else {
-            try reportMissingMutation(id: id, loadedPlan: loadedPlan)
+            try reportMissingMutation(id: id, loadedPlan: loadedPlan, root: root)
             return
         }
 
@@ -123,13 +123,13 @@ struct InspectCommand: AsyncParsableCommand {
         }
 
         if let evidence = result.evidence {
-            printEvidence(evidence, root: root)
+            printEvidence(evidence, root: root, plan: loadedPlan, fresh: result.origin == .fresh)
         }
 
         print("Reproduce this mutant alone:\n  mutantkit reproduce \(point.id)")
     }
 
-    private func printEvidence(_ evidence: MutationEvidence, root: URL) {
+    private func printEvidence(_ evidence: MutationEvidence, root: URL, plan: MutationPlan, fresh: Bool) {
         print("\nEvidence")
         print("  source before  \(evidence.sourceBeforeHash)")
         print("  source after   \(evidence.sourceAfterHash)")
@@ -160,12 +160,17 @@ struct InspectCommand: AsyncParsableCommand {
             print("\nTest command\n  \(test.displayString)")
         }
         if let artifact = evidence.resultArtifact {
-            // A reference that does not resolve to a retained, contained file is not evidence.
+            // A reference is shown as the artifact only when the file is retained, still has the digest
+            // recorded with it, and its run is the report's. Anything else is not evidence.
             let artifactsRoot = root.appendingPathComponent(".mutantkit/artifacts")
-            if ResultArtifactStore.resolve(artifact, under: artifactsRoot) != nil {
+            switch ResultArtifactStore.verify(
+                artifact, digest: evidence.resultArtifactDigest, under: artifactsRoot,
+                planID: plan.planID, workUnitID: plan.workUnitID, fresh: fresh
+            ) {
+            case .verified:
                 print("\nResult bundle\n  \(artifact)")
-            } else {
-                print("\nResult bundle\n  \(artifact) (not verifiable: missing, legacy or malformed reference, or outside the artifacts directory)")
+            case let .notVerifiable(reason), let .failed(reason):
+                print("\nResult bundle\n  \(artifact) (not verifiable: \(reason))")
             }
         }
         if let confirmation = evidence.crashConfirmation {
@@ -246,7 +251,9 @@ extension InspectCommand {
     /// `cyclomatic_complexity` limits — both `--json` and the not-found
     /// exit code are preserved exactly as `run()` itself used to produce
     /// them inline.
-    func reportMissingMutation(id: MutationID, loadedPlan: MutationPlan) throws {
+    func reportMissingMutation(id: MutationID, loadedPlan: MutationPlan, root: URL) throws {
+        // An explicit --report is validated whatever the mutant's planning state.
+        if report != nil { _ = try loadBinding(plan: loadedPlan, point: nil, root: root) }
         if let skip = loadedPlan.skipped.first(where: { $0.id == id }) {
             if json {
                 try JSONOutput.emit(
@@ -282,7 +289,7 @@ extension InspectCommand {
     /// useful on a plan alone. An explicit report that is missing, an unreadable or
     /// malformed report, and a report of another plan are refused with a typed error
     /// (exit 1; one JSON error document under `--json`), never shown as a miss.
-    func loadBinding(plan loadedPlan: MutationPlan, point: MutationPoint, root: URL) throws -> InspectReportBinding.Outcome? {
+    func loadBinding(plan loadedPlan: MutationPlan, point: MutationPoint?, root: URL) throws -> InspectReportBinding.Outcome? {
         let reportURL = report.map { URL(fileURLWithPath: $0) } ?? root.appendingPathComponent(".mutantkit/report.json")
         do {
             guard let loaded = try InspectReportBinding.load(at: reportURL, explicit: report != nil) else { return nil }

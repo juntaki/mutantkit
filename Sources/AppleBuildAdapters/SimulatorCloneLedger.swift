@@ -35,8 +35,11 @@ enum SimulatorCloneLedgerError: Error, CustomStringConvertible {
 /// lock when the process dies, however it dies, so "lock acquirable" is proof the owner is
 /// gone — no PID, no PID reuse. Recovery adopts such a session (`claimAbandoned`) and may
 /// delete exactly the clones it records; a device that appears in no record is never ours.
-/// Records are written atomically (a crash or `SIGKILL` cannot tear one); they are not
-/// `fsync`ed, so a kernel panic or power loss right after `simctl clone` can lose one.
+/// Records are written atomically (a crash or `SIGKILL` cannot tear one) and made durable
+/// (file, then directory, flushed) before a mutation returns, so a kernel panic or power
+/// loss right after `simctl clone` cannot lose the record. The lock descriptor is closed in
+/// the child of any `fork` (see `ForkSafeDescriptors`), so a child never keeps a released
+/// session looking alive.
 final class SimulatorCloneLedger: @unchecked Sendable {
     let directory: URL
     let sessionID: String
@@ -44,13 +47,18 @@ final class SimulatorCloneLedger: @unchecked Sendable {
     private var records: [SimulatorCloneRecord]
     private var sequence = 0
     private let state = NSLock()
+    private let sync: DurabilitySync
+
+    /// Flushes one open descriptor (a records file, then its directory) to stable storage.
+    typealias DurabilitySync = @Sendable (Int32) throws -> Void
 
     static var defaultDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/MutantKit/simulator-clones", isDirectory: true)
     }
 
-    private init(directory: URL, sessionID: String, fd: Int32, records: [SimulatorCloneRecord]) {
+    private init(directory: URL, sessionID: String, fd: Int32, records: [SimulatorCloneRecord], sync: @escaping DurabilitySync) {
+        self.sync = sync
         self.directory = directory
         self.sessionID = sessionID
         self.fd = fd
@@ -67,14 +75,14 @@ final class SimulatorCloneLedger: @unchecked Sendable {
     private static func recordsURL(_ dir: URL, _ id: String) -> URL { dir.appendingPathComponent("\(id).json") }
 
     /// Starts a new session owned by this process.
-    static func open(directory: URL) throws -> SimulatorCloneLedger {
+    static func open(directory: URL, sync: @escaping DurabilitySync = SimulatorCloneLedger.flushToDisk) throws -> SimulatorCloneLedger {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         // A recovering process may lock and sweep a lock file it finds before we do; the
         // inode check detects that, and a fresh id (a path nobody holds) is tried.
         for _ in 0 ..< 5 {
             let id = UUID().uuidString.lowercased()
             if let fd = try lockedDescriptor(lockURL(directory, id), create: true) {
-                return SimulatorCloneLedger(directory: directory, sessionID: id, fd: fd, records: [])
+                return SimulatorCloneLedger(directory: directory, sessionID: id, fd: fd, records: [], sync: sync)
             }
         }
         throw SimulatorCloneLedgerError.cannotOpen(path: directory.path, detail: "lock file kept disappearing")
@@ -84,7 +92,8 @@ final class SimulatorCloneLedger: @unchecked Sendable {
     /// by this process. Sessions whose owner is alive are skipped; unreadable ones are
     /// returned as failures and left on disk untouched (ownership cannot be proven).
     static func claimAbandoned(
-        in directory: URL
+        in directory: URL,
+        sync: @escaping DurabilitySync = SimulatorCloneLedger.flushToDisk
     ) -> (claimed: [SimulatorCloneLedger], failures: [String]) {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         var claimed: [SimulatorCloneLedger] = []
@@ -101,8 +110,9 @@ final class SimulatorCloneLedger: @unchecked Sendable {
             }
             do {
                 let records = try readRecords(recordsURL(directory, id))
-                claimed.append(SimulatorCloneLedger(directory: directory, sessionID: id, fd: fd, records: records))
+                claimed.append(SimulatorCloneLedger(directory: directory, sessionID: id, fd: fd, records: records, sync: sync))
             } catch {
+                ForkSafeDescriptors.unregister(fd)
                 Darwin.close(fd)
                 failures.append("\(error)")
             }
@@ -110,9 +120,27 @@ final class SimulatorCloneLedger: @unchecked Sendable {
         return (claimed, failures)
     }
 
+    /// The clone names recorded by every session in `directory`, live or abandoned, read
+    /// without locking. Throws if any record file is unreadable: ownership of what it holds
+    /// cannot then be ruled out.
+    static func recordedNames(in directory: URL) throws -> Set<String> {
+        // Only a missing directory means "no sessions"; any other failure is not an empty ledger.
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
+            files = []
+        }
+        var names: Set<String> = []
+        for file in files where file.pathExtension == "json" {
+            names.formUnion(try readRecords(file).map(\.name))
+        }
+        return names
+    }
+
     /// Opens and exclusively locks `url`. `nil` = held by a live owner, or (when the file is
     /// swept between open and lock) gone.
-    private static func lockedDescriptor(_ url: URL, create: Bool) throws -> Int32? {
+    fileprivate static func lockedDescriptor(_ url: URL, create: Bool) throws -> Int32? {
         // O_CLOEXEC: spawned simctl children must not inherit the descriptor, or they
         // would keep the lock alive after this process dies.
         let flags = O_RDWR | O_CLOEXEC | (create ? O_CREAT : 0)
@@ -133,6 +161,7 @@ final class SimulatorCloneLedger: @unchecked Sendable {
             Darwin.close(fd) // the file was swept after we opened it
             return nil
         }
+        ForkSafeDescriptors.register(fd)
         return fd
     }
 
@@ -140,6 +169,8 @@ final class SimulatorCloneLedger: @unchecked Sendable {
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
         do {
             return try JSONDecoder().decode([SimulatorCloneRecord].self, from: Data(contentsOf: url))
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
+            return [] // the session closed (and removed its file) between the check and the read
         } catch {
             throw SimulatorCloneLedgerError.unreadable(path: url.path, detail: "\(error)")
         }
@@ -195,7 +226,7 @@ final class SimulatorCloneLedger: @unchecked Sendable {
             }
         } else {
             do {
-                try JSONEncoder().encode(next).write(to: recordsURL, options: .atomic)
+                try writeDurably(JSONEncoder().encode(next))
             } catch {
                 throw SimulatorCloneLedgerError.cannotPersist(path: recordsURL.path, detail: "\(error)")
             }
@@ -213,7 +244,131 @@ final class SimulatorCloneLedger: @unchecked Sendable {
             try? FileManager.default.removeItem(at: recordsURL)
             try? FileManager.default.removeItem(at: lockURL)
         }
+        ForkSafeDescriptors.unregister(fd)
         Darwin.close(fd)
         fd = -1
+    }
+
+    // MARK: - Durability
+
+    /// Temp file → flush → rename → flush the directory: after this returns the record
+    /// survives power loss, and a reader never sees a torn file. If only the final directory
+    /// flush fails the call throws although the renamed file is already in place (disk is
+    /// ahead of memory); the extra record is retired by recovery like any other.
+    private func writeDurably(_ data: Data) throws {
+        let temporary = recordsURL.appendingPathExtension("tmp")
+        let file = temporary.path.withCString { Darwin.open($0, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, S_IRUSR | S_IWUSR) }
+        guard file >= 0 else { throw Self.posix("open", temporary.path) }
+        var published = false
+        defer {
+            Darwin.close(file)
+            if !published { unlink(temporary.path) }
+        }
+        try data.withUnsafeBytes { buffer in
+            var offset = 0
+            while offset < buffer.count {
+                let written = Darwin.write(file, buffer.baseAddress! + offset, buffer.count - offset)
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    throw Self.posix("write", temporary.path)
+                }
+                offset += written
+            }
+        }
+        try sync(file)
+        guard rename(temporary.path, recordsURL.path) == 0 else { throw Self.posix("rename", temporary.path) }
+        published = true
+        let folder = directory.path.withCString { Darwin.open($0, O_RDONLY | O_CLOEXEC) }
+        guard folder >= 0 else { throw Self.posix("open", directory.path) }
+        defer { Darwin.close(folder) }
+        try sync(folder)
+    }
+
+    private static func posix(_ operation: String, _ path: String) -> NSError {
+        NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [
+            NSLocalizedDescriptionKey: "\(operation) \(path): \(String(cString: strerror(errno)))"
+        ])
+    }
+
+    /// `F_FULLFSYNC` where the filesystem has it (plain `fsync` on macOS only reaches the
+    /// drive's cache), `fsync` otherwise.
+    static let flushToDisk: DurabilitySync = { descriptor in
+        if fcntl(descriptor, F_FULLFSYNC) == 0 { return }
+        guard fsync(descriptor) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [
+                NSLocalizedDescriptionKey: "fsync: \(String(cString: strerror(errno)))"
+            ])
+        }
+    }
+}
+
+/// An exclusive `flock` serializing legacy clone cleanups across processes. Not a `.lock`
+/// file: recovery treats every `.lock` in the ledger directory as a session.
+final class SimulatorCleanupGuard: @unchecked Sendable {
+    private var fd: Int32
+
+    /// `nil` = another process holds it.
+    static func acquire(in directory: URL) throws -> SimulatorCleanupGuard? {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        guard let fd = try SimulatorCloneLedger.lockedDescriptor(
+            directory.appendingPathComponent("legacy-cleanup.guard"), create: true
+        ) else { return nil }
+        return SimulatorCleanupGuard(fd: fd)
+    }
+
+    private init(fd: Int32) {
+        self.fd = fd
+    }
+
+    deinit {
+        ForkSafeDescriptors.unregister(fd)
+        Darwin.close(fd)
+    }
+}
+
+/// Lock descriptors a `fork` must not leave open in the child. `O_CLOEXEC` covers
+/// `exec`/`posix_spawn`; a plain `fork` copies the descriptor, and since a `flock` lives
+/// as long as any copy of its open file description, the child would keep a released
+/// session looking alive until it exits. The atfork child handler closes every registered
+/// descriptor in the child only (the parent's copy, and so its lock, is untouched).
+///
+/// Slots are plain `Int32`s in a never-freed buffer: the handler runs in a possibly
+/// multithreaded child and may take no lock and allocate nothing. A descriptor is cleared
+/// from its slot before the parent closes it, so the handler never closes a recycled
+/// descriptor number; a fork racing that instant leaves one stale copy in the child
+/// until it execs or exits. The same holds for a fork between a successful `flock` and its
+/// registration, and a child that keeps running Swift code (no exec) has ledger objects whose
+/// descriptor numbers the handler already closed: such a child must not use them.
+enum ForkSafeDescriptors {
+    private static let capacity = 1024
+    private static let mutation = NSLock()
+    fileprivate nonisolated(unsafe) static var slots: UnsafeMutablePointer<Int32>?
+
+    private static let installed: Bool = {
+        let buffer = UnsafeMutablePointer<Int32>.allocate(capacity: capacity)
+        buffer.initialize(repeating: -1, count: capacity)
+        slots = buffer // published before the handler can run
+        pthread_atfork(nil, nil) {
+            guard let slots = ForkSafeDescriptors.slots else { return }
+            for index in 0 ..< ForkSafeDescriptors.capacity where slots[index] >= 0 {
+                Darwin.close(slots[index])
+            }
+        }
+        return true
+    }()
+
+    static func register(_ fd: Int32) {
+        guard installed else { return }
+        mutation.lock()
+        defer { mutation.unlock() }
+        guard let slots, let free = (0 ..< capacity).first(where: { slots[$0] < 0 }) else { return } // full: CLOEXEC only
+        slots[free] = fd
+    }
+
+    static func unregister(_ fd: Int32) {
+        mutation.lock()
+        defer { mutation.unlock() }
+        guard let slots, let index = (0 ..< capacity).first(where: { slots[$0] == fd }) else { return }
+        slots[index] = -1
     }
 }

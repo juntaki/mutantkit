@@ -84,14 +84,143 @@ struct GitDiffTests {
         try #require(result.succeeded)
     }
 
-    @Test("An untracked Swift file is outside the scope (tracked-only policy) until it is added")
-    func untrackedFilesAreOutOfScopeUntilAdded() async throws {
+    @Test("An untracked Swift file is in scope as a whole-file range; ignored and non-Swift ones are not")
+    func untrackedFilesAreInScope() async throws {
         let root = try await makeGitRepository()
         defer { try? FileManager.default.removeItem(at: root) }
-        try Data("let n = 1\n".utf8).write(to: root.appendingPathComponent("New.swift"))
-        #expect(try await GitDiff.changedLines(since: "HEAD", in: root).isEmpty)
+        try Data("let a = 1\nlet b = 2\n".utf8).write(to: root.appendingPathComponent("New.swift"))
+        try Data("let x = 1".utf8).write(to: root.appendingPathComponent("NoNewline.swift"))
+        try Data().write(to: root.appendingPathComponent("Empty.swift"))
+        try Data("x\n".utf8).write(to: root.appendingPathComponent("notes.txt"))
+        try Data("let i = 1\n".utf8).write(to: root.appendingPathComponent("Ignored.swift"))
+        try Data("Ignored.swift\n".utf8).write(to: root.appendingPathComponent(".gitignore"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("日本/dir"), withIntermediateDirectories: true)
+        try Data("let j = 1\n".utf8).write(to: root.appendingPathComponent("日本/dir/新.swift"))
+        try Data("func original() {}\nfunc added() {}\n".utf8).write(to: root.appendingPathComponent("Foo.swift"))
+
+        let scope = try await GitDiff.changedLines(since: "HEAD", in: root)
+        #expect(scope.changedLines == [
+            "Foo.swift": [2 ..< 3], "New.swift": [1 ..< 3], "NoNewline.swift": [1 ..< 2], "日本/dir/新.swift": [1 ..< 2]
+        ])
         try await stageAll(root)
-        #expect(try await GitDiff.changedLines(since: "HEAD", in: root).changedLines == ["New.swift": [1 ..< 2]])
+        #expect(try await GitDiff.changedLines(since: "HEAD", in: root).changedLines["New.swift"] == [1 ..< 3])
+    }
+
+    @Test("An untracked Swift file in a nested project root is keyed relative to that root")
+    func untrackedFileInNestedRoot() async throws {
+        let root = try await makeGitRepository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Pkg"), withIntermediateDirectories: true)
+        try Data("let a = 1\n".utf8).write(to: root.appendingPathComponent("Pkg/New.swift"))
+        try Data("let o = 1\n".utf8).write(to: root.appendingPathComponent("Outside.swift"))
+        let scope = try await GitDiff.changedLines(since: "HEAD", in: root.appendingPathComponent("Pkg"))
+        #expect(scope.changedLines == ["New.swift": [1 ..< 2]])
+    }
+
+    @Test("An untracked symlink is skipped like the walker skips it; a nested git repository is refused")
+    func untrackedSymlinkSkippedNestedRepoRefused() async throws {
+        let root = try await makeGitRepository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("Link.swift"), withDestinationURL: root.appendingPathComponent("Foo.swift")
+        )
+        #expect(try await GitDiff.changedLines(since: "HEAD", in: root).isEmpty)
+
+        let nested = root.appendingPathComponent("Vendored")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        let initRun = try await ProcessSupervisor.run(
+            executable: "/usr/bin/git", arguments: ["init", "-q"], workingDirectory: nested, timeoutSeconds: 30
+        )
+        try #require(initRun.succeeded)
+        try Data("let a = 1\n".utf8).write(to: nested.appendingPathComponent("A.swift"))
+        do {
+            _ = try await GitDiff.changedLines(since: "HEAD", in: root)
+            Issue.record("expected untrackedFileUnreadable")
+        } catch let error as GitDiffError {
+            #expect(error.description.contains("Vendored"))
+        }
+    }
+
+    @Test("A truncated untracked-file listing is a GitDiffError, never a smaller scope")
+    func truncatedUntrackedListingIsAnError() async {
+        await #expect(throws: GitDiffError.self) {
+            _ = try await GitDiff.changedLines(since: "HEAD", in: URL(fileURLWithPath: "/tmp")) { _, arguments, _, _ in
+                ProcessResult(
+                    exitCode: 0, standardOutput: Data("A.swift\0".utf8), standardError: Data(),
+                    durationSeconds: 0, timedOut: false, terminatingSignal: nil,
+                    outputComplete: !arguments.contains("ls-files"), cleanupVerified: true
+                )
+            }
+        }
+    }
+
+    @Test("A failed untracked-file listing is a GitDiffError, never a smaller scope")
+    func failedUntrackedListingIsAnError() async {
+        await #expect(throws: GitDiffError.self) {
+            _ = try await GitDiff.changedLines(since: "HEAD", in: URL(fileURLWithPath: "/tmp")) { _, arguments, _, _ in
+                let listing = arguments.contains("ls-files")
+                return ProcessResult(
+                    exitCode: listing ? 128 : 0, standardOutput: Data(), standardError: Data(),
+                    durationSeconds: 0, timedOut: false, terminatingSignal: nil, outputComplete: true, cleanupVerified: true
+                )
+            }
+        }
+    }
+
+    @Test("An unreadable untracked file under a pruned directory neither is read nor fails the scope")
+    func prunedUntrackedPathsAreIgnored() async throws {
+        let root = try await makeGitRepository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+        try fm.createDirectory(at: root.appendingPathComponent("Pods/Lib"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: root.appendingPathComponent(".build/checkouts/dep"), withIntermediateDirectories: true)
+        // Listed by git, but reading it fails, so only the skip keeps it out of the way.
+        let unreadable = root.appendingPathComponent("Pods/Lib/Bad.swift")
+        try Data("let b = 1\n".utf8).write(to: unreadable)
+        try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: unreadable.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: unreadable.path) }
+        try Data("let p = 1\n".utf8).write(to: root.appendingPathComponent("Pods/Lib/P.swift"))
+        try Data("let c = 1\n".utf8).write(to: root.appendingPathComponent(".build/checkouts/dep/C.swift"))
+        try Data("// swift-tools-version: 5.9\n".utf8).write(to: root.appendingPathComponent("Package@swift-5.9.swift"))
+        try Data("let a = 1\n".utf8).write(to: root.appendingPathComponent("New.swift"))
+        let nested = root.appendingPathComponent("Pods/Vendored")
+        try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+        let initRun = try await ProcessSupervisor.run(
+            executable: "/usr/bin/git", arguments: ["init", "-q"], workingDirectory: nested, timeoutSeconds: 30
+        )
+        try #require(initRun.succeeded)
+        try Data("let n = 1\n".utf8).write(to: nested.appendingPathComponent("N.swift"))
+        let scope = try await GitDiff.changedLines(since: "HEAD", in: root)
+        #expect(scope.changedLines == ["New.swift": [1 ..< 2]])
+    }
+
+    @Test("An untracked binary file contributes no range, as git diff reports none")
+    func untrackedBinaryFileHasNoRange() async throws {
+        let root = try await makeGitRepository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("let a = 1\0\nlet b = 2\n".utf8).write(to: root.appendingPathComponent("Bin.swift"))
+        try Data("let a = 1\n".utf8).write(to: root.appendingPathComponent("Text.swift"))
+        let scope = try await GitDiff.changedLines(since: "HEAD", in: root)
+        #expect(scope.changedLines == ["Text.swift": [1 ..< 2]])
+    }
+
+    @Test("A failed untracked-file listing is reported as a listing failure, not a failed diff")
+    func listingFailureHasItsOwnWording() async {
+        do {
+            _ = try await GitDiff.changedLines(since: "HEAD", in: URL(fileURLWithPath: "/tmp")) { _, arguments, _, _ in
+                let listing = arguments.contains("ls-files")
+                return ProcessResult(
+                    exitCode: listing ? 128 : 0, standardOutput: Data(), standardError: Data("boom".utf8),
+                    durationSeconds: 0, timedOut: false, terminatingSignal: nil, outputComplete: true, cleanupVerified: true
+                )
+            }
+            Issue.record("expected an error")
+        } catch let error as GitDiffError {
+            #expect(error.description.contains("list untracked files"))
+            #expect(!error.description.contains("Could not diff against"))
+        } catch {
+            Issue.record("unexpected error \(error)")
+        }
     }
 
     private func gitConfig(_ root: URL, _ key: String, _ value: String) async throws {

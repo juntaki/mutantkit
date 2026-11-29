@@ -187,13 +187,19 @@ reports: [console, xcode, stryker-json, html]
 # prunes after a run writes its own archive, leaving the newest N (the run's
 # own included); unset keeps every archive. Pruning counts and removes only
 # sealed archives (those with a readable manifest), ordered by the seal time the
-# manifest records; an archive still being written, abandoned, or from before
-# seal times were recorded is always kept, so more than N directories can
-# remain. A report whose archive was pruned goes back to Tier A. If archive writes fail, the run reports one operational issue with a
-# count and warns on stderr once.
+# manifest records. An archive whose run died unsealed is removed once the OS
+# proves it is abandoned. An archive still being written is always kept. A
+# legacy archive (written before run state was recorded, so of unknown age and
+# liveness) is kept and named in an operational issue of the run's report, so
+# more than N directories can remain; `pruneLegacy: true` (needs `keep`)
+# removes them instead. Set it only when no other run is writing to that
+# evidence directory. A report whose archive was pruned goes back to Tier A.
+# If archive writes fail, the run reports one operational issue with a count
+# and warns on stderr once; retention failures are reported the same way.
 # evidence:
 #   archive: true
 #   keep: 10
+#   pruneLegacy: false
 ```
 
 `overheadAllowance` is additive for a reason. The baseline measures a suite

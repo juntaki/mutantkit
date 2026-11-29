@@ -91,7 +91,9 @@ enum InspectReportBinding {
         }
     }
 
-    static func bind(report: RunReport, plan: MutationPlan, point: MutationPoint) throws -> Outcome {
+    /// `point` is `nil` when the ID is not a planned mutation (skipped at planning, or unknown):
+    /// the report is still validated against the plan, but no result is looked up.
+    static func bind(report: RunReport, plan: MutationPlan, point: MutationPoint?) throws -> Outcome {
         guard report.planID == plan.planID else {
             throw Failure.planMismatch(field: "planID", report: report.planID, plan: plan.planID)
         }
@@ -101,9 +103,9 @@ enum InspectReportBinding {
         if let hash = report.configurationHash, hash != plan.configurationHash {
             throw Failure.planMismatch(field: "configuration hash", report: hash, plan: plan.configurationHash)
         }
-        let matching = report.results.filter { $0.id == point.id }
+        let matching = report.results.filter { $0.id == point?.id }
         if matching.count > 1 { throw Failure.duplicateResult(count: matching.count) }
-        if let result = matching.first {
+        if let result = matching.first, let point {
             if result.mutationRef.pointDigest != PlannedMutationRef.pointDigest(for: point)
                 || result.mutationRef.pointDigest != PlannedMutationRef.pointDigest(for: result.point) {
                 throw Failure.pointMismatch

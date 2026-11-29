@@ -32,6 +32,7 @@ struct TimeoutOriginTests {
         let run = try await budgetExhaustedRun()
         #expect(run.status == .timedOut)
         #expect(run.timeoutOrigin == .schedulingBudget)
+        #expect(run.witnessTest == nil, "a budget expiry names no witness, never the last scheduled test")
     }
 
     @Test("Two budget expiries with proven activation do not promote to verifiedTimeout")
@@ -128,6 +129,27 @@ struct TimeoutOriginTests {
         }
     }
 
+    @Test("A budget already exhausted before any test names the one test it ran as witness only when it failed")
+    func exhaustedFirstTestExitWitnessIsOnlyAVerifiedFailure() async throws {
+        for (status, expectsWitness) in [(TestRunStatus.failed, true), (.passed, false)] {
+            let only = Self.tests.first!
+            let adapter = PrioritizingTestAdapter(
+                base: SlowPassingAdapter(finalStatus: status),
+                priorityStore: TestPriorityStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("p-\(UUID().uuidString).json"))
+            )
+            let run = try await adapter.runMutant(
+                try makeAnchoredPoint(),
+                artifact: BuildArtifact(
+                    productsDirectory: FileManager.default.temporaryDirectory, productHash: "h1", xctestrunPath: nil,
+                    command: CommandRecord(executable: "swift", arguments: ["build"], workingDirectory: "/t")
+                ),
+                in: FileManager.default.temporaryDirectory, timeoutSeconds: 0, selectedTests: [only]
+            )
+            #expect(run.status == status)
+            #expect(run.witnessTest == (expectsWitness ? only.onlyTestingArgument : nil), "status \(status)")
+        }
+    }
+
     private struct TimedRun {
         let status: TestRunStatus
         let origin: TimeoutOrigin?
@@ -204,6 +226,44 @@ struct TimeoutOriginTests {
         let batch = TimedRun(.timedOut, .sharedBatch, 300)
         #expect(try timeoutVerdict(primary: batch, confirming: TimedRun(.timedOut, .process, 30)) == .verifiedTimeout)
         #expect(try timeoutVerdict(primary: batch, confirming: TimedRun(.timedOut, .process, nil)) == .timedOut)
+    }
+
+    @Test("A confirmation that finished under a different or unrecorded limit than a process timeout is unconfirmed, not flaky",
+          arguments: [TestRunStatus.passed, .failed, .crashed])
+    func finishedConfirmationUnderAnotherLimitIsNotFlaky(status: TestRunStatus) throws {
+        let primary = TimedRun(.timedOut, .process, 30)
+        #expect(try timeoutVerdict(primary: primary, confirming: TimedRun(status, nil, 60)) == .timedOut)
+        #expect(try timeoutVerdict(primary: primary, confirming: TimedRun(status, nil, nil)) == .timedOut)
+        #expect(try timeoutVerdict(primary: TimedRun(.timedOut, .process, nil), confirming: TimedRun(status, nil, 30)) == .timedOut)
+        #expect(try timeoutVerdict(primary: primary, confirming: TimedRun(status, nil, 30)) == .flaky,
+                "under the same limit a disagreement is the pipeline disagreeing with itself")
+    }
+
+    @Test("Only a process timeout not known to have run under the full limit needs a standalone rerun")
+    func timedOutOutsideFullLimitNeedsRerun() {
+        let command = CommandRecord(executable: "swift", arguments: ["test"], workingDirectory: "/t")
+        func run(_ status: TestRunStatus, _ origin: TimeoutOrigin?, _ limit: Double?) -> TestRunResult {
+            TestRunResult(
+                status: status, summary: nil, command: command, resultArtifactPath: nil, diagnosis: "d",
+                timeoutOrigin: origin, timeoutLimitSeconds: limit, cleanupVerified: true
+            )
+        }
+        #expect(run(.timedOut, .process, nil).timedOutOutsideFullLimit(60))
+        #expect(run(.timedOut, .process, 30).timedOutOutsideFullLimit(60))
+        #expect(!run(.timedOut, .process, 60).timedOutOutsideFullLimit(60))
+        #expect(run(.timedOut, .process, 180).timedOutOutsideFullLimit(60), "a summed batch limit is not the full limit")
+        #expect(!run(.timedOut, .sharedBatch, nil).timedOutOutsideFullLimit(60), "a shared-batch timeout has its own handling")
+        #expect(!run(.failed, nil, nil).timedOutOutsideFullLimit(60))
+    }
+
+    @Test("The diagnosis of a shared-batch timeout confirmation does not claim a same-limit comparison")
+    func sharedBatchConfirmationDiagnosisClaimsNoLimitComparison() throws {
+        let record = try timeoutRecord(
+            primary: TimedRun(.timedOut, .sharedBatch, 300), confirming: TimedRun(.timedOut, .process, 30)
+        )
+        #expect(record.outcome == .verifiedTimeout)
+        #expect(!record.proof.diagnosis.contains("same limit"))
+        #expect(record.proof.diagnosis.contains("no limit was compared"))
     }
 
     /// A batch-attributed timeout whose independent rebuild finished is classified by the one

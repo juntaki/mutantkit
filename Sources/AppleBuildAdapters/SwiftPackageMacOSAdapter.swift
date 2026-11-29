@@ -656,7 +656,9 @@ extension SwiftPackageMacOSAdapter: CoverageMeasuring {
     /// Reads the codecov JSON under `productsDirectory`, which is not necessarily the sandbox's own
     /// build directory: a concurrent measurement slot has a clone of it. `projectRoot` is still the
     /// sandbox, because the paths in the report were recorded where the build ran, not in the clone.
-    func readCoverage(productsDirectory: URL, projectRoot: URL) async -> CoverageMap? {
+    func readCoverage(
+        productsDirectory: URL, projectRoot: URL, warnings: CoverageWarningOnce = CoverageWarningOnce()
+    ) async -> CoverageMap? {
         let buildDir = productsDirectory.resolvingSymlinksInPath()
         let codecovDir = buildDir.appendingPathComponent("codecov", isDirectory: true)
         // Codecov paths are absolute, rooted at the sandbox where the build
@@ -668,13 +670,19 @@ extension SwiftPackageMacOSAdapter: CoverageMeasuring {
         // SwiftPM's own file covers only the bundle it chose. When the all-bundles export cannot be
         // completed, what is left in the directory is partial (or stale) and is never read as
         // evidence: no coverage, so callers fall back to the full suite and say why.
-        if case let .incomplete(reason) = await SwiftPMTestBundleCoverageExport.refresh(
-            productsDirectory: buildDir, codecovDirectory: codecovDir
-        ) {
-            FileHandle.standardError.write(Data(
-                "warning: coverage is incomplete (\(reason)); no test selection is narrowed from it.\n".utf8
-            ))
+        switch await SwiftPMTestBundleCoverageExport.refresh(productsDirectory: buildDir, codecovDirectory: codecovDir) {
+        case let .incomplete(reason):
+            warnings.warn(
+                "warning: coverage is incomplete (\(reason)); no test selection is narrowed from it.\n"
+            )
             return nil
+        case let .exported(skipped), let .notNeeded(skipped):
+            if !skipped.isEmpty {
+                warnings.warn(
+                    "warning: ignored test bundle(s) with no executable: \(skipped.joined(separator: ", ")); "
+                        + "they cannot run, so the coverage of the others is complete.\n"
+                )
+            }
         }
         return SourceCoverageReader.read(directory: codecovDir, projectRoot: projectRoot)
     }

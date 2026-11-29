@@ -117,7 +117,7 @@ slice of the project, not the whole thing, and `mutantkit history` is meant
 to show whole-project results. `mutantkit merge` records the real, combined
 score itself, so this is the one command in the recipe above that needs no
 flag to do the right thing. Every history record is labelled with its
-`scope` (`whole`, `diff`, `partial` for a shard or subset, `unknown` for a
+`scope` (`whole`, `diff`, `partial` for a shard, a subset or a budget-sampled plan, `unknown` for a
 record written before scopes existed) and `mutantkit history --scope whole`
 shows only whole-plan results.
 
@@ -138,6 +138,14 @@ few actionable mutants in review rather than a full report nobody reads:
 | PR        | changed declarations, under budget | high confidence only  |
 | Nightly   | affected modules                   | default               |
 | Weekly    | whole project                      | including experimental |
+
+The diff scope is the working tree against the base: tracked changes (staged
+or not) plus untracked, non-ignored `.swift` files, which count as fully
+changed (symbolic links, binary files and paths the planner never mutates, such
+as `Pods/`, `.build/` and package manifests, are skipped, as everywhere else).
+An untracked nested git repository, or an untracked file that cannot be read,
+stops the run with an error naming it, rather than being left out. An unstaged rename therefore puts
+the whole renamed file in scope until it is staged.
 
 Diff-scoped PR runs do not replace full runs: mutants relevant to a change
 routinely live outside the changed lines, which is what nightly and weekly

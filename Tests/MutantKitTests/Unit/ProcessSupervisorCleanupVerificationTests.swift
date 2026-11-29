@@ -58,7 +58,8 @@ struct ProcessSupervisorCleanupVerificationTests {
                 lifecycleEventHook: { event in
                     if case .finalReap = event { _ = reapGate.wait(timeout: .now() + 30) }
                 },
-                rootExitProbe: { _ in false }
+                rootExitProbe: { _ in false },
+                postKillVerificationSeconds: 2 // pinned: the load-scaled default would make this bound host-dependent
             )
         }
         let elapsed = Date().timeIntervalSince(started)
@@ -163,6 +164,34 @@ struct ProcessSupervisorCleanupVerificationTests {
         let diagnosis = try #require(result.cleanupDiagnosis)
         #expect(diagnosis.contains(String(UnverifiedCleanupFixture.PhantomGroupMemberReader.phantomPID)), "diagnosis: \(diagnosis)")
         #expect(diagnosis.contains("sample(s) of the process table could not be read"), "diagnosis: \(diagnosis)")
+    }
+
+    @Test("The post-SIGKILL budget grows with load per core and is capped")
+    func verificationBudgetScalesWithLoad() {
+        let base = ProcessSupervisor.postKillVerificationSeconds
+        #expect(ProcessSupervisor.scaledVerificationSeconds(load1: 0.5, cores: 4) == base)
+        #expect(ProcessSupervisor.scaledVerificationSeconds(load1: 8, cores: 4) == base * 2)
+        #expect(ProcessSupervisor.scaledVerificationSeconds(load1: 17.6, cores: 3) == base * 4)
+        #expect(ProcessSupervisor.scaledVerificationSeconds(load1: .nan, cores: 3) == base)
+    }
+
+    /// The budget is what bounds an unreadable table: it ends the re-check
+    /// in unverified, never in a pass, and a short injected budget is honored.
+    @Test("A persistently unreadable table fails closed once the injected budget elapses")
+    func persistentUnreadableTableFailsClosedWithinBudget() async throws {
+        let started = Date()
+        let result = try await ProcessSupervisor.run(
+            executable: "/bin/sh", arguments: ["-c", "exit 0"],
+            workingDirectory: FileManager.default.temporaryDirectory, environment: ProcessInfo.processInfo.environment,
+            timeoutSeconds: 1.5, terminationGracePeriodSeconds: 0.5,
+            lifecycleEventHook: nil,
+            processTableReader: { nil },
+            postKillVerificationSeconds: 0.5
+        )
+        #expect(result.cleanupVerified == false)
+        let diagnosis = try #require(result.cleanupDiagnosis)
+        #expect(diagnosis.contains("0.5s after SIGKILL"), "diagnosis: \(diagnosis)")
+        #expect(Date().timeIntervalSince(started) < 4)
     }
 
     /// The PID-reuse provenance invariant (`ProcessTree.signal`): an

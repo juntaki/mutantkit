@@ -107,9 +107,11 @@ struct ProcessSupervisorCallerMigrationTests {
                 Self.truncated(stdout: diff)
             }
         }
-        let scope = try? await GitDiff.changedLines(since: "HEAD", in: URL(fileURLWithPath: "/tmp")) { _, _, _, _ in
+        let root = URL(fileURLWithPath: "/tmp")
+        let scope = try? await GitDiff.changedLines(since: "HEAD", in: root) { _, arguments, _, _ in
             ProcessResult(
-                exitCode: 0, standardOutput: Data(diff.utf8), standardError: Data(), durationSeconds: 0,
+                exitCode: 0, standardOutput: arguments.contains("ls-files") ? Data() : Data(diff.utf8),
+                standardError: Data(), durationSeconds: 0,
                 timedOut: false, terminatingSignal: nil, outputComplete: true, cleanupVerified: true
             )
         }

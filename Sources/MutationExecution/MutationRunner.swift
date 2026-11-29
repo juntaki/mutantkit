@@ -212,7 +212,7 @@ public struct MutationRunner: Sendable {
             plan: plan,
             policy: policy,
             checkpoints: checkpoints,
-            artifactStore: artifactsRoot.map { ResultArtifactStore(root: $0, workUnitID: plan.workUnitID) },
+            artifactStore: artifactsRoot.map { ResultArtifactStore(root: $0, planID: plan.planID, workUnitID: plan.workUnitID) },
             resultCache: resultCache,
             resultCacheDigest: resultCacheDigest,
             progress: progress,
@@ -248,13 +248,17 @@ public struct MutationRunner: Sendable {
         let startedAt = Date()
         monitor.discardOnAbort(checkpoints: checkpoints, resultCache: resultCache)
 
+        // The store's load issue exists from construction: drain it before the first abort check so
+        // a run that throws `RunAbortedError` (no report) still prints it. Later issues drain below.
+        await drainPriorityStoreIssues()
         try monitor.throwIfAborted() // a trip before the engine started builds nothing
         let baseline: BaselineContext
         let attempt = await establishBaseline()
         try monitor.throwIfAborted()
         switch attempt {
         case let .failed(record, diagnosis):
-            return failClosedReport(startedAt: startedAt, baseline: record, diagnosis: diagnosis)
+            await drainPriorityStoreIssues()
+            return await failClosedReport(startedAt: startedAt, baseline: record, diagnosis: diagnosis)
         case let .established(context):
             baseline = context
         }
@@ -262,6 +266,15 @@ public struct MutationRunner: Sendable {
         // An injected baseline's retained control products belong to its owner.
         let owned = preEstablishedBaseline == nil ? baseline.control : nil
         return try await BaselineControlSource.disposing(owned) { try await finishRun(startedAt: startedAt, baseline: baseline) }
+    }
+
+    /// Nothing more is published under this runner's token once confirmations have drained.
+    private func sealResultArtifacts() {
+        do {
+            try evidenceAssembler.artifactStore?.seal()
+        } catch {
+            FileHandle.standardError.write(Data("warning: result artifacts could not be sealed, so retention keeps them: \(error)\n".utf8))
+        }
     }
 
     private func finishRun(startedAt: Date, baseline: BaselineContext) async throws -> RunReport {
@@ -312,6 +325,7 @@ public struct MutationRunner: Sendable {
             evaluated = persisted.filter { !known.contains($0.id) }
         }
         await confirmationCoordinator.drainConfirmationPool()
+        sealResultArtifacts()
         // Results of mutants cut short by a forced stop are artifacts of the
         // termination (see `MutationEvidenceAssembler.finalize`), not verdicts.
         if let stop { evaluated.removeAll { stop.wasDiscarded($0.id) } }
@@ -366,12 +380,16 @@ public struct MutationRunner: Sendable {
         )
     }
 
+    /// Whether `evaluate` routes through the batched test phase.
+    var batchingIsDispatched: Bool {
+        (configuration.execution.testBatchSize ?? 0) > 0 && batchableTest != nil
+    }
+
     /// Runs the pending mutations, at most `resolvedWorkerCount()` at a time.
     func evaluate(
         _ pending: [MutationPoint], baseline: BaselineContext
     ) async throws -> (results: [MutationResult], batchExecution: BatchExecutionSummary?) {
-        if let batchSize = configuration.execution.testBatchSize, batchSize > 0,
-           batchableTest != nil {
+        if batchingIsDispatched, let batchSize = configuration.execution.testBatchSize {
             if configuration.execution.incrementalBuild {
                 // Wave-based early kill (`testInWaves`, dispatched from
                 // `testAndFinish`) has no pipelined equivalent: it tests one

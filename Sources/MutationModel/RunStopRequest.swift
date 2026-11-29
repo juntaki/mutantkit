@@ -87,10 +87,20 @@ public struct RunInterruption: Codable, Sendable, Equatable {
     public let completedMutants: Int
     /// Planned mutants in total.
     public let plannedMutants: Int
+    /// Only on a merged report: the positions (in the merge's report list) of
+    /// the shard reports that were interrupted. `nil` for a single run.
+    public let shardReportIndexes: [Int]?
 
-    public init(signal: String, completedMutants: Int, plannedMutants: Int) {
+    public init(signal: String, completedMutants: Int, plannedMutants: Int, shardReportIndexes: [Int]? = nil) {
         self.signal = signal
         self.completedMutants = completedMutants
         self.plannedMutants = plannedMutants
+        self.shardReportIndexes = shardReportIndexes
+    }
+
+    /// What interrupted the run, naming the interrupted shards of a merged report.
+    public var cause: String {
+        guard let shards = shardReportIndexes, !shards.isEmpty else { return signal }
+        return "\(signal) in shard report index \(shards.map(String.init).joined(separator: ", ")) (0-based, merge input order)"
     }
 }

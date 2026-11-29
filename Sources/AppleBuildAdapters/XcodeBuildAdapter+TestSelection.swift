@@ -14,16 +14,17 @@ extension XcodeBuildAdapter: CoverageMeasuring {
     /// itself fails — coverage is opt-in evidence; its absence never
     /// becomes a fabricated claim.
     public func readCoverage(in workspace: URL, projectRoot: URL) async -> CoverageMap? {
-        guard let artifact = try? await build(in: workspace, enableCoverage: true) else { return nil }
-        guard let run = try? await runTests(
-            artifact: artifact,
-            in: workspace,
-            label: "coverage-baseline",
-            timeoutSeconds: configuration.timeouts.baselineSeconds,
-            enableCoverage: true
-        ), run.status == .passed, let bundle = run.resultArtifactPath else { return nil }
+        await withCoverageBuild(in: workspace, retryUnwrappedWhenBodyYieldsNothing: true) { artifact in
+            guard let run = try? await runTests(
+                artifact: artifact,
+                in: workspace,
+                label: "coverage-baseline",
+                timeoutSeconds: configuration.timeouts.baselineSeconds,
+                enableCoverage: true
+            ), run.status == .passed, let bundle = run.resultArtifactPath else { return nil }
 
-        return await XccovCoverageReader.read(archive: bundle, projectRoot: projectRoot)
+            return await XccovCoverageReader.read(archive: bundle, projectRoot: projectRoot)
+        }
     }
 }
 
@@ -123,32 +124,32 @@ extension XcodeBuildAdapter: TestSelecting {
         guard let proven = inventory.tests else { return nil }
         let tests = proven.sorted { ($0.target, $0.qualifiedName) < ($1.target, $1.qualifiedName) }
 
-        guard let coverageArtifact = try? await build(in: workspace, enableCoverage: true) else { return nil }
-
         // The loop, the retry policy and what becomes of a test that cannot
         // be proven are all `PerTestCoverageAttribution.attribute`'s — see
         // its doc comment. What is adapter-specific, and all that is left
         // here, is how one test is run and how its coverage is read back.
-        return await PerTestCoverageAttribution.attribute(
-            tests: tests, source: "xcodebuild-xccov-per-test",
-            progress: ProgressReporter(total: tests.count, label: "per-test coverage")
-        ) { test, attempt in
-            guard let run = try? await runTests(
-                artifact: coverageArtifact,
-                in: workspace,
-                // Distinct per attempt: a retry that reused the first
-                // attempt's bundle path would be read against whatever the
-                // failed attempt left behind, which is precisely the
-                // half-written state being retried past.
-                label: attempt == 1
-                    ? "pertest-\(test.onlyTestingArgument)"
-                    : "pertest-retry\(attempt)-\(test.onlyTestingArgument)",
-                timeoutSeconds: timeoutSeconds,
-                testFilters: [test.onlyTestingArgument],
-                enableCoverage: true
-            ) else { return nil }
-            guard run.status == .passed, let bundle = run.resultArtifactPath else { return nil }
-            return await XccovCoverageReader.read(archive: bundle, projectRoot: workspace)
+        return await withCoverageBuild(in: workspace) { coverageArtifact in
+            await PerTestCoverageAttribution.attribute(
+                tests: tests, source: "xcodebuild-xccov-per-test",
+                progress: ProgressReporter(total: tests.count, label: "per-test coverage")
+            ) { test, attempt in
+                guard let run = try? await runTests(
+                    artifact: coverageArtifact,
+                    in: workspace,
+                    // Distinct per attempt: a retry that reused the first
+                    // attempt's bundle path would be read against whatever the
+                    // failed attempt left behind, which is precisely the
+                    // half-written state being retried past.
+                    label: attempt == 1
+                        ? "pertest-\(test.onlyTestingArgument)"
+                        : "pertest-retry\(attempt)-\(test.onlyTestingArgument)",
+                    timeoutSeconds: timeoutSeconds,
+                    testFilters: [test.onlyTestingArgument],
+                    enableCoverage: true
+                ) else { return nil }
+                guard run.status == .passed, let bundle = run.resultArtifactPath else { return nil }
+                return await XccovCoverageReader.read(archive: bundle, projectRoot: workspace)
+            }
         }
     }
 

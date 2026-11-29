@@ -217,7 +217,9 @@ extension MutationRunner {
                 ),
                 attribution: .batch,
                 testDurationSeconds: survivor.cumulativeTestSeconds,
-                priorTestAttempts: survivor.attempts
+                priorTestAttempts: survivor.attempts,
+                // The last wave's bundle was published when that wave ended; its wave sandbox is gone.
+                alreadyPreserved: survivor.attempts.last?.preservedArtifact
             )
             try? await workspaces.destroy(survivor.prepared.workspace)
             results.append(result)
@@ -369,9 +371,7 @@ extension MutationRunner {
             let runs = await Self.observingCleanup(batchable.runBatch(
                 items, in: batchSandbox.workspaceRoot, timeoutSeconds: batchTimeout,
                 nativeTimeoutAllowanceSeconds: nativeTimeoutAllowanceSeconds
-            )).recordingTimeoutLimits(
-                processLimit: nativeTimeoutAllowanceSeconds ?? (chunk.count == 1 ? batchTimeout : nil), sharedLimit: batchTimeout
-            )
+            ))
             let duration = monotonicNow() - batchStarted
             // What THIS mutant's own budget is charged for its share of the
             // batch — configurations in a shared invocation run
@@ -481,12 +481,13 @@ extension MutationRunner {
         // to find out whether THIS mutant was actually responsible.
         //
         // The same holds for a `.process` timeout that did not run under the full per-mutant limit
-        // (a lone survivor's batch gets only what its earlier waves left of the budget, and a
-        // limit that was never recorded is unknown): a confirmation runs under the full limit, so a
-        // timeout under a smaller or unknown one is not comparable to it. The standalone rerun is
-        // the observation under the full limit that the confirmation is then compared with.
-        let ranUnderFullLimit = (run.timeoutLimitSeconds ?? 0) >= baseline.timeouts.mutantLimitSeconds - 0.001
-        if (run.status == .timedOut && (run.timeoutOrigin == .sharedBatch || !ranUnderFullLimit))
+        // (a lone survivor's batch gets only what its earlier waves left of the budget, a summed
+        // batch limit is a different number, and a limit that was never recorded is unknown): a
+        // confirmation runs under the full limit, so a timeout under any other limit is not
+        // comparable to it. The standalone rerun is the observation under the full limit that the
+        // confirmation is then compared with.
+        let fullLimit = baseline.timeouts.mutantLimitSeconds
+        if (run.status == .timedOut && (run.timeoutOrigin == .sharedBatch || run.timedOutOutsideFullLimit(fullLimit)))
             || run.status == .infrastructureFailure
             || batch.runs[survivor.prepared.point.id] == nil {
             let (standaloneRun, standaloneDuration) = await standaloneVerify(
@@ -542,7 +543,8 @@ extension MutationRunner {
                 status: run.status.rawValue,
                 summary: run.summary,
                 command: run.command,
-                resultArtifact: preservedArtifact,
+                resultArtifact: preservedArtifact?.reference,
+                resultArtifactDigest: preservedArtifact?.digest,
                 waveIndex: waveIndex
             )
             let advanced = Array(survivor.remainingTests.dropFirst())

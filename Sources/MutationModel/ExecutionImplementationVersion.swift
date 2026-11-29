@@ -217,5 +217,9 @@ public enum ExecutionImplementationVersion {
     /// 12. A timed-out run now records the limit its process ran under, and a timeout is verified only when
     ///    the confirming run timed out under the same limit as the primary. A `.verifiedTimeout` cached
     ///    without that comparison can rest on a confirmation under a different limit, so it is not reused.
-    public static let current = 12
+    /// 13. A batch timeout's recorded limit is now the one the adapter knows cut it off: a native per-test
+    ///    cut-off counts only when its duration lands on the allowance, and a process timeout in a batch that
+    ///    ran no native allowance is rerun standalone before it is compared. A `.verifiedTimeout` cached under
+    ///    the old reading can rest on a limit that never applied, so it is not reused.
+    public static let current = 13
 }

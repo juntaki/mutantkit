@@ -14,18 +14,26 @@ public struct EvidenceSettings: Codable, Sendable, Hashable {
     /// written its own: the newest `keep`, the run's own included. `nil`
     /// (the default) keeps every archive. Only sealed archives (those with a
     /// readable manifest) are counted or removed, newest by recorded seal time;
-    /// one still recording, abandoned or unreadable is always kept.
+    /// one still recording or unreadable is always kept, and a legacy one (see `pruneLegacy`) is kept unless opted in. The same
+    /// rule bounds `.mutantkit/artifacts/`: per work unit, the newest `keep`
+    /// sealed runner tokens remain, plus any the run's own report cites.
     public var keep: Int?
+    /// Opt in to removing legacy archives (written before run state was recorded, so
+    /// of unknown age and liveness) when `keep` runs. Off by default: they are kept
+    /// and named in the report's operational issues. Needs `keep`.
+    public var pruneLegacy: Bool
 
-    public init(archive: Bool = false, keep: Int? = nil) {
+    public init(archive: Bool = false, keep: Int? = nil, pruneLegacy: Bool = false) {
         self.archive = archive
         self.keep = keep
+        self.pruneLegacy = pruneLegacy
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         archive = try container.decodeNonNullIfPresent(Bool.self, forKey: .archive) ?? false
         keep = try container.decodeIfPresent(Int.self, forKey: .keep)
+        pruneLegacy = try container.decodeNonNullIfPresent(Bool.self, forKey: .pruneLegacy) ?? false
     }
 }
 

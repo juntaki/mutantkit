@@ -100,6 +100,30 @@ one can never be `trustworthy`: it exits `5` with "produced by an older
 verifier", and a fresh run is the way out. The `--json` shapes are in
 [json-output-contracts](json-output-contracts.md).
 
+## `clean-legacy-simulator-clones`
+
+With `simulatorPool`, `run` clones simulators and records every clone it creates in a
+per-user ownership ledger, so it only ever deletes clones it can prove it made. Clones
+left behind by versions that predate the ledger carry no such proof and are no longer
+removed automatically. This command is the explicit, opt-in way to clean them.
+
+- **Without `--delete`** it only lists: every simulator named like an old clone
+  (`mutantkit-clone-…`) that it would delete, and every one it would leave alone with the
+  reason. Nothing is changed.
+- **With `--delete`** it deletes exactly the listed candidates: devices with that name
+  pattern that are in the `Shutdown` state (re-checked right before each delete) and are not
+  recorded by any ledger session, live or abandoned, and not stamped by a still-running
+  process.
+- **It never deletes** a device that is booted or in any state other than `Shutdown`, a
+  device a ledger session records (those are removed by `run` itself), a device whose name
+  does not match the pattern, or anything at all when a ledger cannot be read.
+- Two cleanups never run at once; the second one fails without deleting anything.
+
+Exit codes: `0` when it listed or deleted without error (including "nothing found");
+`1` (`operationalError`) when another cleanup is running, a ledger is unreadable, the
+simulator list is unavailable, or a delete failed. Messages go to stderr, the listing to
+stdout. It has no `--json` form.
+
 ## stdout vs. stderr
 
 **Diagnostics go to stderr. On a `--json` invocation, the `--json` document

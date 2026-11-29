@@ -35,6 +35,8 @@ project and CI hardware can absorb that risk. `testBatchSize` is still
 supported, but at the same scale it was slower than `simulatorPool`; it stays
 available for CI runners that restrict simulator-clone provisioning.
 
+Clones left by older MutantKit versions (from before clone ownership was recorded) are no longer removed automatically; list and remove them with `mutantkit clean-legacy-simulator-clones [--delete]` ([CLI contract](cli-contract.md#clean-legacy-simulator-clones)).
+
 ## `execution.profile`: known-safe defaults, chosen for you
 
 Every setting in [Configuration](configuration.md) is off/nil by default

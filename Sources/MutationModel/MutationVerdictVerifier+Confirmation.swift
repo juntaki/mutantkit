@@ -263,9 +263,13 @@ extension MutationVerdictVerifier {
                     decidingRun: confirmingRun
                 )
             }
+            let confirmingLimit = confirmingRun.timeoutLimitSeconds.map { "\($0)s" } ?? "an unrecorded limit"
+            let limitBasis = original.decidingRun?.timeoutOrigin == .process
+                ? "timed out again under a matching recorded limit (\(confirmingLimit))"
+                : "timed out under its own limit (\(confirmingLimit)); the primary timeout came from a shared batch whose limit belongs to no one mutant, so no limit was compared"
             return Classification(
                 outcome: .verifiedTimeout,
-                diagnosis: "\(original.diagnosis) Confirmed by an independent rebuild of the identical mutant: timed out again under the same limit (\(confirmingRun.timeoutLimitSeconds.map { "\($0)s" } ?? "unrecorded")).",
+                diagnosis: "\(original.diagnosis) Confirmed by an independent rebuild of the identical mutant: \(limitBasis).",
                 decidingRun: confirmingRun
             )
         case .infrastructureFailure:
@@ -285,6 +289,16 @@ extension MutationVerdictVerifier {
             // `trustedTimeoutOutcome`. The primary run's own status and
             // flag are the only trustworthy source for this.
             guard original.decidingRun?.status == .timedOut, original.decidingRun?.timeoutOrigin == .sharedBatch else {
+                // Under a different limit the two runs disagree about nothing: a smaller budget running out
+                // says nothing about a larger one, so this is an unconfirmed timeout, not a flaky pipeline.
+                if original.decidingRun?.timeoutOrigin == .process,
+                   let mismatch = TimeoutConfirmationBasis(primary: original.decidingRun, confirming: confirmingRun).limitMismatch {
+                    return Classification(
+                        outcome: .timedOut,
+                        diagnosis: "\(original.diagnosis) The independent rebuild did not time out (\(confirmingRun.status.rawValue)), but \(mismatch), so the two runs are not comparable and the timeout is not confirmed.",
+                        decidingRun: confirmingRun
+                    )
+                }
                 return Classification(
                     outcome: .flaky,
                     diagnosis: """

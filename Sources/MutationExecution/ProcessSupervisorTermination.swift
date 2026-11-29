@@ -317,7 +317,8 @@ extension ProcessSupervisor {
             policy.lifecycleEventHook?(.groupSignal(pid: pid, signal: SIGKILL))
             return verifyAfterKill(
                 pid: pid, observed: observed.identities, everyIdentityChecked: true, readTable: readTable,
-                rootExitProbe: policy.rootExitProbe
+                rootExitProbe: policy.rootExitProbe,
+                verificationSeconds: policy.postKillVerificationSeconds ?? currentVerificationSeconds()
             )
         }
 
@@ -352,7 +353,8 @@ extension ProcessSupervisor {
         let everyIdentityChecked = ProcessTree.reap(observed.identities, readTable: readTable)
         return verifyAfterKill(
             pid: pid, observed: observed.identities, everyIdentityChecked: everyIdentityChecked, readTable: readTable,
-            rootExitProbe: policy.rootExitProbe
+            rootExitProbe: policy.rootExitProbe,
+            verificationSeconds: policy.postKillVerificationSeconds ?? currentVerificationSeconds()
         )
     }
 
@@ -434,6 +436,25 @@ extension ProcessSupervisor {
     /// unreadable table cannot stall close-out.
     static let postKillVerificationSeconds: Double = 5
 
+    /// The re-check deadline scaled for a busy host: on an oversubscribed
+    /// machine the kernel finishes tearing down killed processes, and the
+    /// table reads themselves, later. The budget grows with the 1-minute
+    /// load per core, capped so an unreadable table still ends the run.
+    static func scaledVerificationSeconds(
+        base: Double = postKillVerificationSeconds, load1: Double, cores: Int
+    ) -> Double {
+        guard load1.isFinite, cores > 0 else { return base }
+        return base * min(max(load1 / Double(cores), 1), 4)
+    }
+
+    static func currentVerificationSeconds() -> Double {
+        var load = [Double](repeating: 0, count: 1)
+        let sampled = getloadavg(&load, 1) == 1
+        return scaledVerificationSeconds(
+            load1: sampled ? load[0] : 0, cores: ProcessInfo.processInfo.activeProcessorCount
+        )
+    }
+
     /// The bounded re-check after SIGKILL. `everyIdentityChecked == false`
     /// means `reap` had to skip at least one identity because it could not
     /// read the table; that identity may still be running unsignalled, so
@@ -447,9 +468,10 @@ extension ProcessSupervisor {
     /// unrelated process can lead a group with that ID.
     private static func verifyAfterKill(
         pid: pid_t, observed: Set<ProcessTree.ProcessIdentity>, everyIdentityChecked: Bool,
-        readTable: ProcessTree.TableReader, rootExitProbe: (pid_t) -> Bool
+        readTable: ProcessTree.TableReader, rootExitProbe: (pid_t) -> Bool,
+        verificationSeconds: Double
     ) -> CleanupVerification {
-        let deadline = Date().addingTimeInterval(postKillVerificationSeconds)
+        let deadline = Date().addingTimeInterval(verificationSeconds)
         // A sample that read the table is positive evidence of what was
         // still running; a later unreadable sample must not erase it, or a
         // transient `sysctl` failure on the last read hides the survivor
@@ -492,7 +514,7 @@ extension ProcessSupervisor {
         return CleanupVerification(
             verified: false,
             diagnosis: """
-            descendant cleanup of pid \(pid) could not be verified \(String(format: "%.0f", postKillVerificationSeconds))s \
+            descendant cleanup of pid \(pid) could not be verified \(String(format: "%.1f", verificationSeconds))s \
             after SIGKILL (\(lastProblem))
             """
         )

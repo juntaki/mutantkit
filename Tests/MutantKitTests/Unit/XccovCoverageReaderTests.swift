@@ -240,4 +240,43 @@ struct XccovCoverageReaderTests {
         #expect(map.observation(forFile: file, line: 1)?.mutatedLineWasExecuted == true)
         #expect(map.observation(forFile: file, line: 3) == nil, "no counter for this line: no claim, so the mutant is run")
     }
+
+    // MARK: - Lazy static initializer (recorded from a real Xcode run of the XcodeProject fixture)
+
+    private static let fixtureHead = """
+    {"isExecutable": false, "line": 1}, {"isExecutable": false, "line": 2}, {"isExecutable": false, "line": 3},
+    {"isExecutable": false, "line": 4}, {"isExecutable": false, "line": 5}, {"isExecutable": false, "line": 6},
+    {"executionCount": 3, "isExecutable": true, "line": 7}, {"executionCount": 3, "isExecutable": true, "line": 8},
+    {"executionCount": 3, "isExecutable": true, "line": 9}, {"isExecutable": false, "line": 10},
+    {"isExecutable": false, "line": 11}, {"executionCount": 0, "isExecutable": true, "line": 12},
+    {"executionCount": 0, "isExecutable": true, "line": 13}, {"executionCount": 0, "isExecutable": true, "line": 14}
+    """
+
+    /// `public static var expressCheckoutEnabled: Bool = true` on line 16 of a 17-line file, xccov of
+    /// the plain coverage build: the constant is folded into global data, there is no code, no
+    /// function region, and the report ends at line 14.
+    @Test("A constant static initializer has no xccov counter: its line is not mapped")
+    func plainStaticInitializerIsUnmapped() throws {
+        let document = Data("""
+        {"/Users/demo/project/Sources/Checkout.swift": [\(Self.fixtureHead)]}
+        """.utf8)
+        let parsed = try #require(XccovCoverageReader.parse(document, projectRoot: projectRoot))
+
+        #expect(parsed.mapped["Sources/Checkout.swift"] == [7, 8, 9, 12, 13, 14])
+        #expect(parsed.mapped["Sources/Checkout.swift"]?.contains(16) == false)
+    }
+
+    /// The same file after `StaticInitializerCoverageWrapper` (`= { true }()`): the closure carries a
+    /// counter on the same line 16, zero because no test evaluated the initializer.
+    @Test("A wrapped static initializer is mapped on its own line, and unexecuted when no test reached it")
+    func wrappedStaticInitializerIsMappedAndUnexecuted() throws {
+        let document = Data("""
+        {"/Users/demo/project/Sources/Checkout.swift": [\(Self.fixtureHead),
+         {"isExecutable": false, "line": 15}, {"executionCount": 0, "isExecutable": true, "line": 16}]}
+        """.utf8)
+        let parsed = try #require(XccovCoverageReader.parse(document, projectRoot: projectRoot))
+
+        #expect(parsed.mapped["Sources/Checkout.swift"] == [7, 8, 9, 12, 13, 14, 16])
+        #expect(parsed.executed["Sources/Checkout.swift"] == [7, 8, 9])
+    }
 }

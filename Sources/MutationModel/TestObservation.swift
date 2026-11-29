@@ -110,10 +110,11 @@ public struct TestRunResult: Codable, Sendable {
     /// whose origin is `nil` or not `isObservedTimeout` is never promoted to a
     /// verified kill (`MutationVerdictVerifier`).
     public let timeoutOrigin: TimeoutOrigin?
-    /// The wall-clock limit, in seconds, the process that timed out was actually given; `nil` for every
-    /// other status and for a `.schedulingBudget` expiry (no process ran out of time). It is the one
+    /// The wall-clock limit, in seconds, the process that timed out was actually given; `nil` for a `.schedulingBudget` expiry (no process ran out of
+    /// time) and for any run that did not time out and was not run by a runner that records limits. It is the one
     /// number a timeout confirmation is compared on: the verifier credits a confirmation only when the
-    /// confirming run timed out under the same limit as the primary run.
+    /// confirming run timed out under the same limit as the primary run. A single, confirmation or recovery run
+    /// the runner launched records the limit it ran under whatever its status.
     public let timeoutLimitSeconds: Double?
     /// The `-only-testing:` argument of the one selected test whose own run produced this
     /// non-passing status, when a scheduling wrapper ran the selection one test at a time; `nil`
@@ -180,14 +181,31 @@ public struct TestRunResult: Codable, Sendable {
     /// This result with the limit its timed-out process ran under recorded. A no-op unless the result is a
     /// `.timedOut` with an observed origin that has no limit yet, so a limit an inner runner already
     /// recorded (the scheduling wrapper's per-test limit) is never overwritten by an outer, wider one.
+    /// A batch adapter records its own: it alone knows which limit cut a member off.
     public func recordingTimeoutLimit(_ seconds: Double) -> TestRunResult {
-        guard status == .timedOut, timeoutOrigin?.isObservedTimeout == true, timeoutLimitSeconds == nil else { return self }
+        guard status == .timedOut, timeoutOrigin?.isObservedTimeout == true else { return self }
+        return recordingRunLimit(seconds)
+    }
+
+    /// This result with the limit its process ran under recorded, whatever the status: a confirmation that
+    /// passes is compared with the timeout it confirms on that number too. Never overwrites a limit already
+    /// recorded.
+    public func recordingRunLimit(_ seconds: Double) -> TestRunResult {
+        guard timeoutLimitSeconds == nil else { return self }
         return TestRunResult(
             status: status, summary: summary, command: command, resultArtifactPath: resultArtifactPath,
             diagnosis: diagnosis, timeoutOrigin: timeoutOrigin, timeoutLimitSeconds: seconds, witnessTest: witnessTest,
             precedingAttempts: precedingAttempts,
             crashProvenance: crashProvenance, cleanupVerified: cleanupVerified, cleanupDiagnosis: cleanupDiagnosis
         )
+    }
+
+    /// Whether this is a `.process` timeout that is not known to have run under `fullLimit`, the limit a
+    /// confirmation runs under (a lone survivor's wave batch gets only what its earlier waves left of the
+    /// budget, a summed batch limit is larger, a limit never recorded is unknown). Such a timeout is not
+    /// comparable to its confirmation.
+    public func timedOutOutsideFullLimit(_ fullLimit: Double) -> Bool {
+        status == .timedOut && timeoutOrigin == .process && abs((timeoutLimitSeconds ?? 0) - fullLimit) > 0.001
     }
 
     /// This result, attributed to the one selected test that produced it, after `attempts` earlier tests.
@@ -198,19 +216,6 @@ public struct TestRunResult: Codable, Sendable {
             witnessTest: onlyTestingArgument, precedingAttempts: attempts,
             crashProvenance: crashProvenance, cleanupVerified: cleanupVerified, cleanupDiagnosis: cleanupDiagnosis
         )
-    }
-}
-
-public extension Dictionary where Value == TestRunResult {
-    /// Every timed-out member with its limit recorded: a `.process` timeout ran under `processLimit` (the native
-    /// per-configuration allowance when one was set, else the invocation's own limit when it ran one configuration;
-    /// `nil` leaves it unrecorded, so it is never compared as if known); a `.sharedBatch` one
-    /// under the invocation's `sharedLimit`.
-    func recordingTimeoutLimits(processLimit: Double?, sharedLimit: Double) -> [Key: TestRunResult] {
-        mapValues { run in
-            guard let limit = run.timeoutOrigin == .sharedBatch ? sharedLimit : processLimit else { return run }
-            return run.recordingTimeoutLimit(limit)
-        }
     }
 }
 

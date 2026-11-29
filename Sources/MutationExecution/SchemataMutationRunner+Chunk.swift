@@ -385,8 +385,9 @@ extension SchemataMutationRunner {
     /// requested. Mirrors `MutationEvidenceAssembler.archiveEvidence`: a write
     /// failure is counted on the writer (warned once, aggregated into one
     /// operational issue) and never touches the verdict. One file per
-    /// `MutationID`, so a mutation placed in several targets keeps the last
-    /// target's observations; `verify-run` then reports a mismatch rather than
+    /// `MutationID`, so a mutation placed in several targets keeps the first
+    /// target's observations and the later ones are refused (`duplicate`, counted
+    /// as write failures); `verify-run` then reports a mismatch rather than
     /// trusting an archive that does not describe the merged verdict.
     func archive(_ observations: MutationObservations) {
         guard let evidenceArchive else { return }

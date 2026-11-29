@@ -1,4 +1,6 @@
+import ArgumentParser
 @testable import CLI
+import Darwin
 import Foundation
 @testable import MutationModel
 import MutationPlanner
@@ -177,5 +179,96 @@ struct InspectReportBindingTests {
         )
         #expect(report.verdict == nil)
         #expect(report.verdictUnavailableReason == "notVerifiable")
+    }
+
+    /// Runs `body` with stdout redirected to a file and returns what it printed.
+    private func capturedStdout(_ body: () async -> Void) async throws -> String {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("inspect-stdout-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let handle = try FileHandle(forWritingTo: url)
+        fflush(stdout)
+        let saved = dup(STDOUT_FILENO)
+        try #require(saved >= 0 && dup2(handle.fileDescriptor, STDOUT_FILENO) >= 0)
+        await body()
+        fflush(stdout)
+        dup2(saved, STDOUT_FILENO)
+        close(saved)
+        try handle.close()
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
+    /// Skipped and unknown IDs both used to exit 1 on a bad report, but an unknown ID did so for the wrong
+    /// reason ("No mutation"). The error document must name the report failure, not a missing mutation.
+    @Test("An unknown ID with an invalid explicit --report reports the report failure, not 'No mutation'")
+    func unknownIDReportsTheReportFailure() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("inspect-unknown-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeFixture()
+        let planURL = dir.appendingPathComponent("plan.json")
+        try MutationPlan.encoder().encode(fixture.plan).write(to: planURL)
+        let malformed = dir.appendingPathComponent("malformed.json")
+        try Data("{not json".utf8).write(to: malformed)
+        let foreign = dir.appendingPathComponent("foreign.json")
+        try fixture.report(planID: "another-plan").encoded().write(to: foreign)
+        let cases = [
+            (dir.appendingPathComponent("missing.json"), "reportUnreadable"),
+            (malformed, "reportMalformed"),
+            (foreign, "reportPlanMismatch")
+        ]
+        for (report, code) in cases {
+            var command = try InspectCommand.parse([
+                "mut_unknown000000ff", "--plan", planURL.path, "--report", report.path, "--project-root", dir.path, "--json"
+            ])
+            let output = try await capturedStdout {
+                await #expect(throws: ExitCode.self) { try await command.run() }
+            }
+            #expect(output.contains("\"\(code)\""), "\(report.lastPathComponent): \(output)")
+            #expect(!output.contains("No mutation"), "\(report.lastPathComponent): \(output)")
+        }
+        // Control: with a valid report the unknown ID is still the plain "No mutation" error.
+        let valid = dir.appendingPathComponent("valid.json")
+        try makeReport(plan: fixture.plan, results: []).encoded().write(to: valid)
+        var command = try InspectCommand.parse([
+            "mut_unknown000000ff", "--plan", planURL.path, "--report", valid.path, "--project-root", dir.path, "--json"
+        ])
+        let output = try await capturedStdout {
+            await #expect(throws: ExitCode.self) { try await command.run() }
+        }
+        #expect(output.contains("No mutation"), "\(output)")
+    }
+
+    /// An explicit `--report` is validated whatever the mutant's planning state: a skipped or
+    /// unknown ID must not let a missing, malformed or foreign report pass silently.
+    @Test("An invalid explicit --report is an error for planned, skipped and unknown mutation IDs")
+    func explicitReportIsValidatedForEveryPlanningState() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("inspect-explicit-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeFixture()
+        let skipped = SkippedMutation(id: MutationID(rawValue: "mut_skipped0000000a"), file: "Sources/C.swift", reason: .budgetExceeded)
+        let plan = makePlan(mutations: [fixture.point], skipped: [skipped])
+        let planURL = dir.appendingPathComponent("plan.json")
+        try MutationPlan.encoder().encode(plan).write(to: planURL)
+        let malformed = dir.appendingPathComponent("malformed.json")
+        try Data("{not json".utf8).write(to: malformed)
+        let foreign = dir.appendingPathComponent("foreign.json")
+        try fixture.report(planID: "another-plan").encoded().write(to: foreign)
+        // A valid report bound to the plan is accepted for a skipped ID (positive control).
+        let valid = dir.appendingPathComponent("valid.json")
+        try makeReport(plan: plan, results: []).encoded().write(to: valid)
+        var accepted = try InspectCommand.parse([
+            skipped.id.rawValue, "--plan", planURL.path, "--report", valid.path, "--project-root", dir.path, "--json"
+        ])
+        try await accepted.run()
+        let ids = [fixture.point.id.rawValue, skipped.id.rawValue, "mut_unknown000000ff"]
+        for id in ids {
+            for report in [dir.appendingPathComponent("missing.json"), malformed, foreign] {
+                var command = try InspectCommand.parse([id, "--plan", planURL.path, "--report", report.path, "--project-root", dir.path])
+                command.json = true
+                await #expect(throws: ExitCode.self, "\(id) with \(report.lastPathComponent)") { try await command.run() }
+            }
+        }
     }
 }

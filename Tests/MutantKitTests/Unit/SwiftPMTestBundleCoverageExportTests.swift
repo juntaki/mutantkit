@@ -53,7 +53,7 @@ struct SwiftPMTestBundleCoverageExportTests {
 
         let outcome = await SwiftPMTestBundleCoverageExport.refresh(productsDirectory: root, codecovDirectory: codecov)
 
-        #expect(outcome == .notNeeded)
+        #expect(outcome == .notNeeded(skippedBundles: []))
         #expect(!FileManager.default.fileExists(atPath: stale.path), "a stale export would be merged into this run's coverage")
     }
 
@@ -74,18 +74,73 @@ struct SwiftPMTestBundleCoverageExportTests {
             productsDirectory: root, codecovDirectory: codecov, run: { _, _ in result(output: "{\"ok\":1}") }
         )
 
-        #expect(outcome == .exported)
+        #expect(outcome == .exported(skippedBundles: []))
         let written = try Data(contentsOf: codecov.appendingPathComponent(SwiftPMTestBundleCoverageExport.outputFileName))
         #expect(String(decoding: written, as: UTF8.self) == "{\"ok\":1}")
     }
 
-    @Test("A bundle whose executable is missing makes the export incomplete, not smaller")
-    func unreadableBundleIsIncomplete() async throws {
+    @Test("A leftover bundle with no executable is skipped and named; the others are still exported")
+    func strayBundleIsSkippedNotFatal() async throws {
         let root = try makeProducts(bundles: ["ATests", "BTests"])
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(
             at: root.appendingPathComponent("GhostTests.xctest/Contents/MacOS", isDirectory: true), withIntermediateDirectories: true
         )
+        let codecov = try codecovDirectory(in: root)
+        let arguments = ArgumentsBox()
+
+        let outcome = await SwiftPMTestBundleCoverageExport.refresh(
+            productsDirectory: root, codecovDirectory: codecov, run: { args, _ in await arguments.set(args); return result() }
+        )
+
+        #expect(outcome == .exported(skippedBundles: ["GhostTests.xctest"]))
+        let exported = await arguments.value
+        #expect(!exported.contains { $0.contains("GhostTests") }, "the skipped bundle must not be exported")
+        #expect(exported.contains { $0.hasSuffix("ATests") } && exported.contains { $0.hasSuffix("BTests") })
+    }
+
+    @Test("A bundle with files under another name, or no Contents/MacOS at all, is classified apart")
+    func inventoryDistinguishesEmptyFromUnidentified() throws {
+        let root = try makeProducts(bundles: ["ATests"])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let renamed = root.appendingPathComponent("RenamedTests.xctest/Contents/MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: renamed, withIntermediateDirectories: true)
+        try Data().write(to: renamed.appendingPathComponent("SomethingElse"))
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("BareTests.xctest", isDirectory: true), withIntermediateDirectories: true
+        )
+
+        let inventory = try #require(SwiftPMTestBundleCoverageExport.testBundleInventory(in: root))
+
+        #expect(inventory.executables.map(\.lastPathComponent) == ["ATests"])
+        #expect(inventory.emptyBundles.map(\.lastPathComponent) == ["BareTests.xctest"])
+        #expect(inventory.unreadableBundles.map(\.lastPathComponent) == ["RenamedTests.xctest"])
+    }
+
+    @Test("A bundle whose Contents/MacOS cannot be listed is unidentified, not empty")
+    func permissionDeniedBundleIsUnidentified() throws {
+        let root = try makeProducts(bundles: ["ATests"])
+        let locked = root.appendingPathComponent("LockedTests.xctest/Contents/MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let inventory = try #require(SwiftPMTestBundleCoverageExport.testBundleInventory(in: root))
+
+        #expect(inventory.emptyBundles.isEmpty)
+        #expect(inventory.unreadableBundles.map(\.lastPathComponent) == ["LockedTests.xctest"])
+    }
+
+    @Test("A bundle that may hold an executable under another name makes the export incomplete")
+    func unidentifiedBundleIsIncomplete() async throws {
+        let root = try makeProducts(bundles: ["ATests", "BTests"])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let renamed = root.appendingPathComponent("RenamedTests.xctest/Contents/MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: renamed, withIntermediateDirectories: true)
+        try Data().write(to: renamed.appendingPathComponent("SomethingElse"))
         let codecov = try codecovDirectory(in: root)
         let ran = RanFlag()
 
@@ -94,8 +149,26 @@ struct SwiftPMTestBundleCoverageExportTests {
         )
 
         guard case let .incomplete(reason) = outcome else { Issue.record("expected incomplete, got \(outcome)"); return }
-        #expect(reason.contains("GhostTests.xctest"))
-        #expect(await !ran.value, "no partial export may be attempted over an incomplete bundle inventory")
+        #expect(reason.contains("RenamedTests.xctest"))
+        #expect(await !ran.value)
+    }
+
+    @Test("One real bundle plus a leftover one needs no all-bundles export and is not incomplete")
+    func strayBundleInSingleBundlePackage() async throws {
+        let root = try makeProducts(bundles: ["OnlyTests"])
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("GhostTests.xctest", isDirectory: true), withIntermediateDirectories: true
+        )
+        let codecov = try codecovDirectory(in: root)
+        let ran = RanFlag()
+
+        let outcome = await SwiftPMTestBundleCoverageExport.refresh(
+            productsDirectory: root, codecovDirectory: codecov, run: { _, _ in await ran.set(); return result() }
+        )
+
+        #expect(outcome == .notNeeded(skippedBundles: ["GhostTests.xctest"]))
+        #expect(await !ran.value)
     }
 
     @Test("A failed, truncated or unrunnable export is incomplete and leaves no output file")
@@ -162,6 +235,11 @@ struct SwiftPMTestBundleCoverageExportTests {
 
         guard case .incomplete = outcome else { Issue.record("expected incomplete, got \(outcome)"); return }
     }
+}
+
+private actor ArgumentsBox {
+    private(set) var value: [String] = []
+    func set(_ arguments: [String]) { value = arguments }
 }
 
 private actor RanFlag {

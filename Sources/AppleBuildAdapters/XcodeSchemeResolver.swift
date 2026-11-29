@@ -94,6 +94,33 @@ struct XcodeSchemeResolver: Sendable {
         return schemes[0]
     }
 
+    /// The one scheme this invocation builds, resolved once so the
+    /// destination probe and the baseline share a single `-list` (logged to
+    /// `logPath` like every other listing).
+    ///
+    /// The configured scheme, else the project's only scheme. `nil` when
+    /// discovery names zero or several: the baseline's `resolve` then reports
+    /// the diagnosis with its own (logged) listing. A listing that timed out
+    /// is thrown, never folded into "unknown".
+    func uniqueScheme(in workspace: URL, logPath: String?) async throws -> String? {
+        if let configuredScheme { return configuredScheme }
+        let discovery = await discoverWithDiagnostics(in: workspace, logPath: logPath)
+        try Task.checkCancellation()
+        if discovery.lastResult?.timedOut == true {
+            throw DestinationResolutionError.schemeProbeTimedOut(
+                scheme: "(scheme discovery: xcodebuild -list)", seconds: Self.schemeListTimeoutSeconds
+            )
+        }
+        return Self.uniqueScheme(configured: nil, discovered: discovery.schemes)
+    }
+
+    /// The one scheme-selection rule, shared by the run and `doctor`: the
+    /// configured scheme, else the only discovered one; never a guess among
+    /// several.
+    static func uniqueScheme(configured: String?, discovered: [String]) -> String? {
+        configured ?? (discovered.count == 1 ? discovered[0] : nil)
+    }
+
     private func listCommand(in workspace: URL, result: ProcessResult?) -> CommandRecord {
         CommandRecording.record(
             executable: ToolPaths.xcodebuild,

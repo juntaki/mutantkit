@@ -227,10 +227,13 @@ public enum PlanSharding {
         let baselinePassed = reports.allSatisfy { $0.baseline.passed }
         let baseline = reports.first { !$0.baseline.passed }?.baseline ?? first.baseline
 
+        let completed = Set(ledger.mutationIDs).intersection(plan.mutations.map(\.id)).count
+        let interruption = mergedInterruption(of: reports, completed: completed, planned: plan.mutations.count)
         let integrity = IntegrityChecker.check(
             plan: plan,
             ledger: ledger,
-            baselinePassed: baselinePassed
+            baselinePassed: baselinePassed,
+            interruptedBy: interruption
         )
 
         return RunReport(
@@ -248,7 +251,20 @@ public enum PlanSharding {
             integrity: integrity,
             batchExecution: execution.batch,
             executionStrategy: execution.strategy,
-            operationalIssues: reports.flatMap(\.operationalIssues)
+            operationalIssues: reports.flatMap(\.operationalIssues),
+            interruption: interruption
+        )
+    }
+
+    /// An interrupted shard makes the merged report interrupted, naming which
+    /// shard reports were. Counts are the merged report's own, not the shards'.
+    private static func mergedInterruption(of reports: [RunReport], completed: Int, planned: Int) -> RunInterruption? {
+        let interrupted = reports.indices.filter { reports[$0].interruption != nil }
+        guard !interrupted.isEmpty else { return nil }
+        let signals = Set(interrupted.compactMap { reports[$0].interruption?.signal }).sorted()
+        return RunInterruption(
+            signal: signals.joined(separator: ", "), completedMutants: completed, plannedMutants: planned,
+            shardReportIndexes: interrupted
         )
     }
 

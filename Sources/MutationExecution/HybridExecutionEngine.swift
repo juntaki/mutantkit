@@ -83,12 +83,17 @@ public enum HybridExecutionEngine {
         /// observations through it too, so `verify-run`/`trust` can re-derive a
         /// schemata verdict offline (Tier B) instead of reporting it unverifiable.
         public let evidenceArchive: EvidenceArchiveWriter?
+        /// The run's loaded priority history. The engine drains its load issues into the
+        /// report itself, so a run with no isolated portion still reports them.
+        public let priorityStore: TestPriorityStore?
 
         public init(
             plan: MutationPlan, configuration: Configuration, projectRoot: URL, adapter: any ProjectAdapter,
-            testAdapter: any TestAdapter, toolchain: ToolchainFingerprint, coverageCache: CoverageProfileCache,
-            coverageCacheKey: CoverageProfileCache.Key?, evidenceArchive: EvidenceArchiveWriter? = nil
+            testAdapter: any TestAdapter, toolchain: ToolchainFingerprint, priorityStore: TestPriorityStore? = nil,
+            coverageCache: CoverageProfileCache, coverageCacheKey: CoverageProfileCache.Key?,
+            evidenceArchive: EvidenceArchiveWriter? = nil
         ) {
+            self.priorityStore = priorityStore
             self.evidenceArchive = evidenceArchive
             self.plan = plan
             self.configuration = configuration
@@ -533,13 +538,16 @@ public enum HybridExecutionEngine {
         //
         // A pre-engine helper that tripped the run-level abort (dependency
         // preflight, target resolution) means nothing is built.
-        try monitor.throwIfAborted()
-        let sharedBaselineStart = GateTimingRecorder.shared.now()
         // Neither portion establishes this baseline, so neither portion's
         // own issue log can record what establishing it observed. This one
         // is handed to the establisher and merged into the final report
         // below.
         let baselineIssues = OperationalIssueLog()
+        // The store's load issue exists from construction: drain it before the first abort check so a
+        // run that throws `RunAbortedError` (no report) still prints it.
+        await context.priorityStore?.drainIssues(into: baselineIssues)
+        try monitor.throwIfAborted()
+        let sharedBaselineStart = GateTimingRecorder.shared.now()
         let sharedBaseline = await establishSharedBaseline(context, workspaces: workspaces, operationalIssues: baselineIssues)
         await GateTimingRecorder.shared.record("sharedBaseline.total", start: sharedBaselineStart)
         try monitor.throwIfAborted()
@@ -578,6 +586,9 @@ public enum HybridExecutionEngine {
         )
         await GateTimingRecorder.shared.record("fallback.portion.total", start: fallbackPortionStart)
         if case let .established(shared) = sharedBaseline { await shared.control?.teardown() }
+        // Run-level, like the shared baseline's own issues: it must reach the report
+        // whether or not an isolated portion ran.
+        await context.priorityStore?.drainIssues(into: baselineIssues)
 
         let mergeStart = GateTimingRecorder.shared.now()
         let report = try merge(
@@ -602,11 +613,11 @@ public enum HybridExecutionEngine {
         await GateTimingRecorder.shared.record("merge", start: mergeStart)
         return report
     }
+}
 
-    // MARK: - Step 5: IsolatedRunOptions, runIsolated — moved verbatim from
-
-    // `RunCommand+ExecutionContext.swift`/`RunCommand.swift`'s own
-    // `.isolated` branch.
+// Outside the enum body only to keep it within `type_body_length`.
+public extension HybridExecutionEngine {
+    // MARK: - IsolatedRunOptions, runIsolated
 
     /// The isolated-mode-only pieces `runIsolated` threads into
     /// `MutationRunner` — none of these participate in schemata mode v1 (no
@@ -615,7 +626,7 @@ public enum HybridExecutionEngine {
     /// `RunCommand+ExecutionContext.swift`'s own `IsolatedRunOptions` (plan
     /// §3 Step 5), made `public`: constructed in `RunCommand.swift`, a
     /// different module.
-    public struct IsolatedRunOptions {
+    struct IsolatedRunOptions {
         public let checkpoints: CheckpointStore
         public let artifactsRoot: URL
         public let coverageCache: CoverageProfileCache
@@ -646,10 +657,7 @@ public enum HybridExecutionEngine {
             self.progress = progress
         }
     }
-}
 
-// Outside the enum body only to keep it within `type_body_length`.
-public extension HybridExecutionEngine {
     /// Moved verbatim from `RunCommand.execute`'s own `.isolated` case (plan
     /// §3 Step 5) — the existing, unmodified `MutationRunner`'s construction
     /// and `run()` call, parameter-for-parameter unchanged. `MutationRunner

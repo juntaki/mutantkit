@@ -476,6 +476,10 @@ final class FakeSchemataAdapter: BuildAdapter, SchemataBuildable, TestAdapter, S
     /// test setup, read unlocked here for the same reason `scripts` is.
     var omitFromBatchResults: Set<MutationID> = []
 
+    /// When `true`, a timed-out batch member's limit stays unrecorded, as a native cut-off whose duration did not
+    /// land on the allowance is. Populated only during test setup.
+    var leaveBatchTimeoutLimitUnrecorded = false
+
     /// Reuses `runSchemataToken` per item, unchanged — the fake's own
     /// script/transcript-writing behavior must be identical whichever path
     /// dispatches it, the same "one variable, many origins" property the
@@ -503,7 +507,10 @@ final class FakeSchemataAdapter: BuildAdapter, SchemataBuildable, TestAdapter, S
                     selectedTests: item.selectedTests
                 )
                 if !omitFromBatchResults.contains(item.mutationID) {
-                    results[item.mutationID] = result
+                    // As the real adapter does: a timed-out member records the limit that cut it off, the native
+                    // allowance when one was in force, else the invocation's own.
+                    results[item.mutationID] = leaveBatchTimeoutLimitUnrecorded
+                        ? result : result.recordingTimeoutLimit(nativeTimeoutAllowanceSeconds ?? timeoutSeconds)
                 }
             } catch {
                 results[item.mutationID] = TestRunResult(

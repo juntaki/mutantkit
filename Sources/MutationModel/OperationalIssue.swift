@@ -62,6 +62,9 @@ public struct OperationalIssue: Codable, Sendable, Hashable {
         /// or embedded by the schemata strategy have no observations to
         /// archive in this run.
         case evidenceArchiveIncomplete
+        /// Evidence retention (`evidence.keep`) could not list or remove archives, or left legacy
+        /// archives of unknown age in place. Never affects a verdict.
+        case evidenceRetentionIncomplete
         /// A result bundle the run meant to retain could not be published
         /// (copy/move failure, or the run-scoped destination already existed).
         /// The mutant's evidence then carries no artifact reference; the

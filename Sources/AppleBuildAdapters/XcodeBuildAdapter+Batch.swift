@@ -229,7 +229,7 @@ extension XcodeBuildAdapter: BatchTestable {
                         artifact: item.artifact, in: workspace, label: item.id.rawValue,
                         timeoutSeconds: timeoutSeconds
                     )
-                    return (item.id, result ?? TestRunResult(
+                    return (item.id, result?.recordingTimeoutLimit(timeoutSeconds) ?? TestRunResult(
                         status: .infrastructureFailure, summary: nil, command: item.artifact.command,
                         resultArtifactPath: nil, diagnosis: "The mutant's tests could not be run.", cleanupVerified: true
                     ))
@@ -392,6 +392,7 @@ extension XcodeBuildAdapter: BatchTestable {
             resultBundle: resultBundle,
             timeoutSeconds: timeoutSeconds,
             configurationTestIdentifiers: configurationTestIdentifiers,
+            nativeTimeoutAllowanceSeconds: nativeTimeoutAllowanceSeconds,
             in: workspace
         )
     }

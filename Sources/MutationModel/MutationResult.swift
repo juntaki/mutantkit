@@ -448,8 +448,14 @@ public struct BatchExecutionSummary: Codable, Sendable {
     /// in `batchCount` — every mutant in it still needs a result — but never
     /// ran `runBatch`, so there is no real duration to record for it.
     public let batchDurations: [Double]
+    /// Set only on a merged report when some shards did not record batch
+    /// execution: the figures then cover just the recording shards.
+    public let shardCoverage: ShardCoverage?
 
-    public init(batchCount: Int, totalConfigurations: Int, batchDurations: [Double] = []) {
+    public init(
+        batchCount: Int, totalConfigurations: Int, batchDurations: [Double] = [], shardCoverage: ShardCoverage? = nil
+    ) {
+        self.shardCoverage = shardCoverage
         self.batchCount = batchCount
         self.totalConfigurations = totalConfigurations
         self.averageConfigurationsPerBatch = batchCount == 0 ? 0 : Double(totalConfigurations) / Double(batchCount)
@@ -457,7 +463,7 @@ public struct BatchExecutionSummary: Codable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case batchCount, totalConfigurations, averageConfigurationsPerBatch, batchDurations
+        case batchCount, totalConfigurations, averageConfigurationsPerBatch, batchDurations, shardCoverage
     }
 
     /// `batchDurations` postdates this type the same way the per-mutant
@@ -470,6 +476,20 @@ public struct BatchExecutionSummary: Codable, Sendable {
         totalConfigurations = try container.decode(Int.self, forKey: .totalConfigurations)
         averageConfigurationsPerBatch = try container.decode(Double.self, forKey: .averageConfigurationsPerBatch)
         batchDurations = try container.decodeIfPresent([Double].self, forKey: .batchDurations) ?? []
+        shardCoverage = try container.decodeIfPresent(ShardCoverage.self, forKey: .shardCoverage)
+    }
+}
+
+/// On a merged report's execution block: how many of the merged shards
+/// recorded it. Present only when some did not, which makes the block's
+/// numbers a lower bound over the shards that recorded it, never the whole run.
+public struct ShardCoverage: Codable, Sendable, Hashable {
+    public let recordedShards: Int
+    public let totalShards: Int
+
+    public init(recordedShards: Int, totalShards: Int) {
+        self.recordedShards = recordedShards
+        self.totalShards = totalShards
     }
 }
 
@@ -529,10 +549,14 @@ public struct ExecutionStrategyReport: Codable, Sendable, Hashable {
     /// should sum to `fallbackCount`; a caller reading only the old field for
     /// "the whole fallback breakdown" was always reading a partial one.
     public let plannerFallbackReasonCounts: [String: Int]?
+    /// Set only on a merged report when some shards did not record a strategy:
+    /// the counts above then cover just the recording shards.
+    public let shardCoverage: ShardCoverage?
 
     public init(
         requested: ExecutionMode, effectiveCount: Int, fallbackCount: Int, degradationReason: String? = nil,
-        fallbackReasonCounts: [String: Int]? = nil, plannerFallbackReasonCounts: [String: Int]? = nil
+        fallbackReasonCounts: [String: Int]? = nil, plannerFallbackReasonCounts: [String: Int]? = nil,
+        shardCoverage: ShardCoverage? = nil
     ) {
         self.requested = requested
         self.effectiveCount = effectiveCount
@@ -540,6 +564,7 @@ public struct ExecutionStrategyReport: Codable, Sendable, Hashable {
         self.degradationReason = degradationReason
         self.fallbackReasonCounts = fallbackReasonCounts
         self.plannerFallbackReasonCounts = plannerFallbackReasonCounts
+        self.shardCoverage = shardCoverage
     }
 }
 

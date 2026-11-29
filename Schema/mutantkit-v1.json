@@ -150,7 +150,8 @@
       "additionalProperties": false,
       "properties": {
         "archive": { "type": "boolean" },
-        "keep": { "type": ["integer", "null"], "minimum": 1 }
+        "keep": { "type": ["integer", "null"], "minimum": 1 },
+        "pruneLegacy": { "type": "boolean" }
       }
     }
   }

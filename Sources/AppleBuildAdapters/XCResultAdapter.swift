@@ -29,6 +29,9 @@ public struct XCResultAdapter: Sendable {
         public let status: TestRunStatus
         public let summary: TestOutcomeSummary
         public let diagnosis: String
+        /// For a native-allowance `.timedOut`: the shortest duration recorded for its timed-out tests, `nil` when
+        /// any records none. A test's own smaller `executionTimeAllowance` ends sooner than the invocation's.
+        public var nativeTimeoutDurationSeconds: Double?
     }
 
     // MARK: - Parsing
@@ -198,7 +201,8 @@ public struct XCResultAdapter: Sendable {
                 diagnosis: """
                 XCTest's own execution-time allowance was exceeded in \(describe(nativeTimeouts)). \
                 \(nativeTimeouts[0].failureText)
-                """
+                """,
+                nativeTimeoutDurationSeconds: nativeTimeouts.shortestRecordedDuration
             )
         }
 

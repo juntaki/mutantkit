@@ -145,6 +145,90 @@ extension EvidenceArchiveTests {
         #expect(Set(after) == Set(before))
     }
 
+    /// A writer that records one observation and is then dropped without sealing: its lock is released as
+    /// the OS releases a dead process's, leaving an archive that never sealed.
+    private func abandonRun(_ root: URL, runID: String, fixture: Fixture) throws {
+        var writer: EvidenceArchiveWriter? = EvidenceArchiveWriter(
+            evidenceRoot: root, runID: runID, plan: fixture.plan, policy: Self.policy
+        )
+        try writer?.record(observations(fixture, .survived))
+        writer = nil
+    }
+
+    @Test("an archive whose run died unsealed is pruned under keep; one whose writer is alive is not")
+    func pruneRemovesAbandonedArchives() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let root = fixture.dir.appendingPathComponent("pruned")
+        try abandonRun(root, runID: "run-dead", fixture: fixture)
+        let alive = EvidenceArchiveWriter(evidenceRoot: root, runID: "run-alive", plan: fixture.plan, policy: Self.policy)
+        try alive.record(observations(fixture, .survived))
+        // Written before the lock existed: no record of liveness, so no proof of abandonment.
+        try makeArchive(root, name: "run-legacy", sealedAt: 0, fixture: fixture, sealed: false)
+        try makeArchive(root, name: "run-sealed", sealedAt: Int64(Date().timeIntervalSince1970 * 1000) + 60000, fixture: fixture)
+        // Oldest by every clock the pruner could use.
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: root.appendingPathComponent("run-dead").path
+        )
+
+        let outcome = EvidenceArchivePruner.prune(root: root, keep: 1, current: "run-sealed")
+
+        #expect(outcome.removed == ["run-dead"])
+        let left = try Set(FileManager.default.contentsOfDirectory(atPath: root.path))
+        #expect(left == ["run-alive", "run-legacy", "run-sealed"])
+        // The live writer is undisturbed and can still seal.
+        #expect(try alive.seal().entryCount == 1)
+    }
+
+    @Test("a sealed archive is never treated as abandoned once its writer released the lock")
+    func sealedArchiveIsNotAbandoned() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let root = fixture.dir.appendingPathComponent("evidence")
+        try fixture.writer.record(observations(fixture, .survived))
+        _ = try fixture.writer.seal()
+        try makeArchive(root, name: "run-newer", sealedAt: Int64.max / 2, fixture: fixture)
+
+        let outcome = EvidenceArchivePruner.prune(root: root, keep: 1, current: "run-newer")
+
+        // Removed as an old sealed archive by its recorded seal time, not as an abandoned one.
+        #expect(outcome.removed == ["run-a"])
+    }
+
+    @Test("a second record for a mutation ID is refused and the first observation stays")
+    func duplicateRecordIsRefused() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let first = observations(fixture, .survived)
+        try fixture.writer.record(first)
+        let file = fixture.writer.directory.appendingPathComponent("observations")
+            .appendingPathComponent(EvidenceArchiveCodec.fileName(forMutationID: first.plannedMutation.mutationID.rawValue))
+        let before = try Data(contentsOf: file)
+
+        #expect(throws: EvidenceArchiveError.self) { try fixture.writer.record(self.observations(fixture, .killedByAssertion)) }
+
+        #expect(try Data(contentsOf: file) == before)
+        #expect(fixture.writer.recordedCount == 1)
+    }
+
+    @Test("a second live writer for the same run ID is refused")
+    func concurrentWriterIsRefused() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        try fixture.writer.record(observations(fixture, .survived))
+        let other = EvidenceArchiveWriter(
+            evidenceRoot: fixture.dir.appendingPathComponent("evidence"), runID: fixture.writer.runID,
+            plan: fixture.plan, policy: Self.policy
+        )
+        do {
+            _ = try other.seal()
+            Issue.record("a second live writer must be refused")
+        } catch let error as EvidenceArchiveError {
+            if case .writerActive = error { return }
+            Issue.record("expected writerActive, got \(error)")
+        }
+    }
+
     @Test("Without keep, or with a keep larger than the archive count, nothing is removed")
     func pruneWithoutPressure() throws {
         let fixture = try makeFixture()
@@ -166,7 +250,7 @@ extension EvidenceArchiveTests {
         try fixture.writer.record(observations)
         let report = makeReport(plan: fixture.plan, results: [try result(fixture, observations: observations)])
 
-        let sealed = RunCommand.sealEvidenceArchive(fixture.writer, in: report, keep: 1)
+        let sealed = RunCommand.sealEvidenceArchive(fixture.writer, in: report, retention: EvidenceSettings(keep: 1))
 
         #expect(sealed.evidenceArchive?.runID == fixture.writer.runID)
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("run-old").path))

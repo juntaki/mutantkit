@@ -143,13 +143,16 @@ public struct PrioritizingTestAdapter: TestSelecting, TestAdapterWrapping, Senda
             let remaining = timeoutSeconds - startedAt.duration(to: clock.now).secondsValue
             guard remaining > 0 else {
                 guard let lastResult else {
-                    return try await selecting.runMutant(
+                    // Nothing ran yet, so only the first ordered test runs. It is the witness only
+                    // if it did not pass and its cleanup was verified; a budget expiry (below) names none.
+                    let only = try await selecting.runMutant(
                         point,
                         artifact: artifact,
                         in: workspace,
                         timeoutSeconds: timeoutSeconds,
                         selectedTests: [test]
                     )
+                    return only.status == .passed || !only.cleanupVerified ? only : only.witnessed(by: test.onlyTestingArgument)
                 }
                 let why = "Selected-test execution exhausted the mutant timeout before all covering tests ran."
                 return Self.budgetExpiry(after: lastResult, why, attempts: attempts)
@@ -378,5 +381,30 @@ public actor TestPriorityStore {
 private extension Duration {
     var secondsValue: Double {
         Double(components.seconds) + Double(components.attoseconds) / 1e18
+    }
+}
+
+extension TestPriorityStore {
+    /// Moves the store's pending issues into the run's log and onto stderr. Every run path that
+    /// loaded the store and builds a report calls this once before the report is built.
+    func drainIssues(into log: OperationalIssueLog) async {
+        for issue in await takeIssues() {
+            await log.append(issue)
+            Self.writeWarning(issue, to: Self.standardError)
+        }
+    }
+
+    /// For a run that throws before any report exists: the pending issues go only to `emit`
+    /// once, since `takeIssues()` consumes them.
+    public func drainWarnings(emit: @Sendable (String) -> Void) async {
+        for issue in await takeIssues() { Self.writeWarning(issue, to: emit) }
+    }
+
+    private static func writeWarning(_ issue: OperationalIssue, to emit: @Sendable (String) -> Void) {
+        emit("warning: \(issue.diagnosis)\n")
+    }
+
+    @Sendable private static func standardError(_ line: String) {
+        FileHandle.standardError.write(Data(line.utf8))
     }
 }

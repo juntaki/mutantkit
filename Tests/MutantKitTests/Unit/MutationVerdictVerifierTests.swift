@@ -559,7 +559,8 @@ struct MutationVerdictVerifierConfirmationTests {
                     run: run(status: .timedOut, isBatchAttributedTimeout: false), applicationEvidence: .isolated(provenIsolated)
                 ),
                 confirmations: [ConfirmationObservation(
-                    kind: .timeout, run: run(status: .failed), activation: provenIsolated, confirmingBuildProductHash: "h1",
+                    kind: .timeout, run: run(status: .failed).recordingRunLimit(30), activation: provenIsolated,
+                    confirmingBuildProductHash: "h1",
                     // Forged: the primary run above was not batch-attributed.
                     wasBatchAttributed: true
                 )]
@@ -622,7 +623,7 @@ struct MutationVerdictVerifierConfirmationTests {
                 build: BuildObservation(outcome: .succeeded(buildProductHash: "h1", command: nil)),
                 test: SingleTestObservation(run: run(status: .timedOut), applicationEvidence: .isolated(provenIsolated)),
                 confirmations: [ConfirmationObservation(
-                    kind: .timeout, run: run(status: .passed), activation: provenIsolated,
+                    kind: .timeout, run: run(status: .passed).recordingRunLimit(30), activation: provenIsolated,
                     confirmingBuildProductHash: "h1", wasBatchAttributed: false
                 )]
             )

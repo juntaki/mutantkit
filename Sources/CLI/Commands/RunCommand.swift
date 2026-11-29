@@ -257,23 +257,6 @@ struct RunCommand: AsyncParsableCommand {
         return resolution
     }
 
-    /// v0.5 Stable Contracts: diagnostics go to stderr, not stdout — both
-    /// lines here are the failure report itself (why the simulator was not
-    /// ready, and the consequence of failing closed), not separate success
-    /// output, so both move together. Pulled out of `run()` purely to keep
-    /// that function under this project's `function_body_length` limit, the
-    /// same motive as `PostProvisioningInputs` nearby.
-    private static func failClosedForSimulatorPreparationFailure(_ preparation: SimulatorPreparationRecord) throws -> Never {
-        FileHandle.standardError.write(Data(
-            "Simulator \(preparation.name ?? "(unknown)") did not pass bootstatus: \(preparation.detail ?? "unknown failure").\n".utf8
-        ))
-        FileHandle.standardError.write(Data(
-            ("Failing closed before the baseline: a simulator that cannot be verified ready "
-                + "would surface as infrastructure failures mid-run.\n").utf8
-        ))
-        throw ExitCode(MutantKitExit.operationalError)
-    }
-
     /// Everything `run()` does from this point on, given a (possibly
     /// simulator-pool-provisioned) `resolution` — split out purely so the
     /// simulator-pool cleanup above can wrap it in a single `do`/`catch`
@@ -301,6 +284,20 @@ struct RunCommand: AsyncParsableCommand {
     }
 
     private func runAfterSimulatorPoolProvisioned(_ inputs: PostProvisioningInputs) async throws {
+        let priorityStoreURL = inputs.runDirectory.appendingPathComponent("test-priority.json")
+        let (testAdapter, runnerPriorityStore) = Self.resolveTestAdapter(
+            inputs.settings.resolved, base: inputs.resolution.adapter.test, priorityStoreURL: priorityStoreURL
+        )
+        // A throw before an engine owns the store (dependency preflight, input capture, workspace manager,
+        // runtime identity, the schemata capability guard) builds no report; the load warning goes to stderr.
+        try await Self.draining(runnerPriorityStore) {
+            try await runWithPriorityStore(inputs, testAdapter: testAdapter, runnerPriorityStore: runnerPriorityStore)
+        }
+    }
+
+    private func runWithPriorityStore(
+        _ inputs: PostProvisioningInputs, testAdapter: any TestAdapter, runnerPriorityStore: TestPriorityStore?
+    ) async throws {
         let root = inputs.root
         let settings = inputs.settings
         let loadedPlan = inputs.loadedPlan
@@ -311,11 +308,6 @@ struct RunCommand: AsyncParsableCommand {
         let scratch = runDirectory.appendingPathComponent("sandboxes")
         let artifacts = runDirectory.appendingPathComponent("artifacts")
         try FileManager.default.createDirectory(at: artifacts, withIntermediateDirectories: true)
-
-        let priorityStoreURL = runDirectory.appendingPathComponent("test-priority.json")
-        let (testAdapter, runnerPriorityStore) = Self.resolveTestAdapter(
-            settings.resolved, base: resolution.adapter.test, priorityStoreURL: priorityStoreURL
-        )
 
         try await Self.resolveDependenciesForConfirmationRetestIfNeeded(
             settings.resolved, testAdapter: testAdapter, context: resolution.context
@@ -386,7 +378,7 @@ struct RunCommand: AsyncParsableCommand {
         let runtimeIdentity = try settings.asConfigured.runtimeIdentityHash
         let engineContext = HybridExecutionEngine.Context(
             plan: loadedPlan, configuration: settings.resolved, projectRoot: root,
-            adapter: resolution.adapter, testAdapter: testAdapter, toolchain: toolchain,
+            adapter: resolution.adapter, testAdapter: testAdapter, toolchain: toolchain, priorityStore: runnerPriorityStore,
             // Deliberately the same two values passed to
             // `HybridExecutionEngine.IsolatedRunOptions` below, not a
             // second cache instance or a second digest computation:
@@ -414,8 +406,9 @@ struct RunCommand: AsyncParsableCommand {
             )
         }
         await progress.finish()
-        let report = Self.sealEvidenceArchive(evidenceArchive, in: executed, keep: settings.resolved.evidence?.keep)
+        let report = Self.sealEvidenceArchive(evidenceArchive, in: executed, retention: settings.resolved.evidence)
             .recordingRuntimeConfigurationHash(runtimeIdentity)
+        Self.pruneResultArtifacts(in: artifacts, plan: loadedPlan, keep: settings.resolved.evidence?.keep, report: report)
 
         try await publish(
             report, runPlan: loadedPlan, stop: stop, checkpointURL: checkpoints.fileURL, settings: settings.resolved,

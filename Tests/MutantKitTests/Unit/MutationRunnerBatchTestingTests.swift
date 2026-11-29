@@ -54,8 +54,7 @@ struct MutationRunnerBatchTestingTests {
     private func run(
         testBatchSize: Int,
         batchOutcomeOverrides: [Int: TestRunStatus] = [:],
-        confirmCrashKills: Bool = false,
-        mutantTimeoutSeconds: Double? = nil
+        confirmCrashKills: Bool = false, mutantTimeoutSeconds: Double? = nil, batchTimeoutLimit: Double? = 90
     ) async throws -> (RunReport, SpyBatchAdapter) {
         try writeThreeMutantProject()
 
@@ -104,7 +103,8 @@ struct MutationRunnerBatchTestingTests {
         let workspaces = try WorkspaceManager(projectRoot: root, scratchRoot: scratchRoot)
         let adapter = SpyBatchAdapter(
             perTestCoverage: coverage,
-            batchOutcomes: Dictionary(uniqueKeysWithValues: batchOutcomeOverrides.map { (points[$0].id, $1) })
+            batchOutcomes: Dictionary(uniqueKeysWithValues: batchOutcomeOverrides.map { (points[$0].id, $1) }),
+            batchTimeoutLimit: batchTimeoutLimit
         )
         let runner = MutationRunner(
             plan: plan,
@@ -493,6 +493,22 @@ private struct StubBuildAdapter: BuildAdapter {
     }
 }
 
+extension MutationRunnerBatchTestingTests {
+    @Test("A process timeout in a batch that did not record the full limit is rerun standalone, one that did is not")
+    func processTimeoutOutsideTheFullLimitIsRerunStandalone() async throws {
+        // 90s limit, batch of one narrowed mutant (mutant 0) that times out natively under the recorded limit.
+        let (_, unrecorded) = try await run(
+            testBatchSize: 10, batchOutcomeOverrides: [0: .timedOut, 1: .passed], mutantTimeoutSeconds: 90, batchTimeoutLimit: nil
+        )
+        let (_, recorded) = try await run(
+            testBatchSize: 10, batchOutcomeOverrides: [0: .timedOut, 1: .passed], mutantTimeoutSeconds: 90, batchTimeoutLimit: 90
+        )
+        let unrecordedCalls = await unrecorded.individualRunMutantCalls.count
+        let recordedCalls = await recorded.individualRunMutantCalls.count
+        #expect(unrecordedCalls == recordedCalls + 1, "standalone rerun only when the limit is unknown: \(unrecordedCalls) vs \(recordedCalls)")
+    }
+}
+
 private actor SpyBatchAdapter: TestSelecting, BatchTestable {
     private let perTestCoverage: PerTestCoverageMap?
     /// What `runBatch` reports for a given mutant, when scripted; anything
@@ -503,9 +519,14 @@ private actor SpyBatchAdapter: TestSelecting, BatchTestable {
     private(set) var runBatchNativeTimeoutAllowances: [Double?] = []
     private(set) var individualRunMutantCalls: [MutationID] = []
 
-    init(perTestCoverage: PerTestCoverageMap?, batchOutcomes: [MutationID: TestRunStatus]) {
+    /// The limit a scripted batch `.timedOut` records, as an adapter that knows which limit cut it off would;
+    /// `nil` leaves it unrecorded.
+    private let batchTimeoutLimit: Double?
+
+    init(perTestCoverage: PerTestCoverageMap?, batchOutcomes: [MutationID: TestRunStatus], batchTimeoutLimit: Double? = 90) {
         self.perTestCoverage = perTestCoverage
         self.batchOutcomes = batchOutcomes
+        self.batchTimeoutLimit = batchTimeoutLimit
     }
 
     func runBaseline(_ artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double) async throws -> TestRunResult {
@@ -563,12 +584,12 @@ private actor SpyBatchAdapter: TestSelecting, BatchTestable {
         runBatchNativeTimeoutAllowances.append(nativeTimeoutAllowanceSeconds)
         for item in batchable {
             guard let status = batchOutcomes[item.id] else { continue }
-            results[item.id] = Self.result(status)
+            results[item.id] = Self.result(status, timeoutLimit: batchTimeoutLimit)
         }
         return results
     }
 
-    private static func result(_ status: TestRunStatus) -> TestRunResult {
+    private static func result(_ status: TestRunStatus, timeoutLimit: Double? = 90) -> TestRunResult {
         TestRunResult(
             status: status,
             summary: status == .failed
@@ -576,7 +597,8 @@ private actor SpyBatchAdapter: TestSelecting, BatchTestable {
                 : nil,
             command: CommandRecord(executable: "xcodebuild", arguments: ["test"], workingDirectory: "/t"),
             resultArtifactPath: nil,
-            diagnosis: "scripted \(status.rawValue)"
+            diagnosis: "scripted \(status.rawValue)",
+            timeoutLimitSeconds: timeoutLimit
         )
     }
 }

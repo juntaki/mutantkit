@@ -24,8 +24,8 @@ public extension DiffScope {
     /// decoded losslessly (git's C-style quoting with octal escapes) and must
     /// carry the `b/` post-image prefix; deletion-only hunks and deleted files
     /// are valid and contribute nothing. Truncated hunks, malformed or
-    /// overflowing hunk headers, hunks without a file, combined diffs and
-    /// unknown lines throw `ParseError`.
+    /// overflowing hunk headers, hunks without a file, a `---`/`+++` pair with no
+    /// hunk, combined diffs and unknown lines throw `ParseError`.
     static func parse(unifiedDiff text: String) throws -> DiffScope {
         var reader = UnifiedDiffReader()
         var lines = Array(text.utf8).split(separator: 0x0A, omittingEmptySubsequences: false)
@@ -49,6 +49,10 @@ private struct UnifiedDiffReader {
     private var changed: [String: [Range<Int>]] = [:]
     private var target = Target.none
     private var sawMinusHeader = false
+    /// A `---`/`+++` pair was read and no hunk has followed yet. git never
+    /// emits one without a hunk (mode-only, rename-only, binary and empty-file
+    /// changes carry no such pair), so a bare pair is a truncated patch.
+    private var headerAwaitingHunk = false
     private var remainingOld = 0
     private var remainingNew = 0
     private var inHunk: Bool { remainingOld > 0 || remainingNew > 0 }
@@ -75,6 +79,10 @@ private struct UnifiedDiffReader {
         }
         markerAllowed = false
 
+        if headerAwaitingHunk, text.hasPrefix("diff --git ") || text.hasPrefix("--- ") {
+            throw fail("file header without any hunk (truncated patch)")
+        }
+
         if text.hasPrefix("diff --git ") {
             target = .none
             sawMinusHeader = false
@@ -86,6 +94,7 @@ private struct UnifiedDiffReader {
         } else if text.hasPrefix("+++ ") {
             guard sawMinusHeader else { throw fail("'+++' header without '---'") }
             target = try Self.postImageTarget(String(text.dropFirst(4)), number: number)
+            headerAwaitingHunk = true
         } else if text.hasPrefix("@@ ") {
             try beginHunk(text, number: number)
         } else if !Self.knownHeaders.contains(where: text.hasPrefix) {
@@ -119,6 +128,7 @@ private struct UnifiedDiffReader {
     private mutating func beginHunk(_ header: String, number: Int) throws {
         func fail(_ reason: String) -> DiffScope.ParseError { .init(line: number, reason: reason) }
         guard let hunk = Self.hunkHeader(header) else { throw fail("malformed hunk header: \(header.prefix(60))") }
+        headerAwaitingHunk = false
         switch target {
         case .none: throw fail("hunk before any post-image file header")
         case .deleted: break
@@ -136,6 +146,9 @@ private struct UnifiedDiffReader {
     func finish(lineCount: Int) throws -> [String: [Range<Int>]] {
         guard !inHunk else {
             throw DiffScope.ParseError(line: lineCount, reason: "diff ends inside a hunk (truncated output)")
+        }
+        guard !headerAwaitingHunk else {
+            throw DiffScope.ParseError(line: lineCount, reason: "file header without any hunk (truncated patch)")
         }
         return changed
     }

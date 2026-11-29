@@ -205,6 +205,15 @@ struct DiffScopeTests {
         }
     }
 
+    @Test("A ---/+++ pair with no hunk is a truncated patch, not an empty scope")
+    func headerOnlyPairIsRejected() {
+        Self.rejects("--- a/A.swift\n+++ b/A.swift\n", containing: "without any hunk")
+        Self.rejects(
+            "diff --git a/A.swift b/A.swift\n--- a/A.swift\n+++ b/A.swift\ndiff --git a/B.swift b/B.swift\n",
+            containing: "without any hunk"
+        )
+    }
+
     private static let head = "--- a/A.swift\n+++ b/A.swift\n"
 
     @Test("Unrecognised text is an error, not an empty scope")

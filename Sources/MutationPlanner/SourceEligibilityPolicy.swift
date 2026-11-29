@@ -67,17 +67,35 @@ public struct SourceEligibilityPolicy: Sendable {
 
     /// Whether the file at `relativePath` is an eligible mutation source.
     public func fileVerdict(relativePath: String) -> Verdict {
+        if let mandatory = Self.mandatoryFileVerdict(relativePath: relativePath) { return mandatory }
+        guard Glob.matchesAny(patterns: settings.include, path: relativePath) else { return .notIncludedByUser }
+        guard !Glob.matchesAny(patterns: settings.exclude, path: relativePath) else { return .excludedByUser }
+        return .admitted
+    }
+
+    /// The mandatory layer alone (no `sources.include`/`exclude`): the rejection
+    /// for a file under a pruned directory, a non-Swift file or a package
+    /// manifest, `nil` when only the user filter remains to be applied. Callers
+    /// that have no configuration (the diff scope) use it to stay in step with
+    /// the walk instead of keeping a second list.
+    public static func mandatoryFileVerdict(relativePath: String) -> Verdict? {
         let components = relativePath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         guard let name = components.last else { return .notSwiftSource }
 
         for ancestor in components.dropLast() {
-            if let mandatory = Self.mandatoryDirectoryVerdict(name: ancestor) { return mandatory }
+            if let mandatory = mandatoryDirectoryVerdict(name: ancestor) { return mandatory }
         }
         guard name.hasSuffix(".swift") else { return .notSwiftSource }
-        guard !Self.isPackageManifestName(name) else { return .packageManifest }
-        guard Glob.matchesAny(patterns: settings.include, path: relativePath) else { return .notIncludedByUser }
-        guard !Glob.matchesAny(patterns: settings.exclude, path: relativePath) else { return .excludedByUser }
-        return .admitted
+        guard !isPackageManifestName(name) else { return .packageManifest }
+        return nil
+    }
+
+    /// The mandatory verdict for a directory path and everything beneath it.
+    public static func mandatoryDirectoryVerdict(relativePath: String) -> Verdict? {
+        for component in relativePath.split(separator: "/", omittingEmptySubsequences: true) {
+            if let mandatory = mandatoryDirectoryVerdict(name: String(component)) { return mandatory }
+        }
+        return nil
     }
 
     private static func mandatoryDirectoryVerdict(name: String) -> Verdict? {

@@ -345,7 +345,9 @@ public enum ReportReverifier {
             )
         }
 
-        let recomputed = IntegrityChecker.check(plan: plan, ledger: ledger, baselinePassed: report.baseline.passed)
+        let recomputed = IntegrityChecker.check(
+            plan: plan, ledger: ledger, baselinePassed: report.baseline.passed, interruptedBy: report.interruption
+        )
         let differences = integrityDifferences(stored: report.integrity, recomputed: recomputed)
         if differences.isEmpty {
             return ReverificationCheck(

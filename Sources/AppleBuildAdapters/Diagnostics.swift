@@ -21,7 +21,7 @@ enum Diagnostics {
         // Scheme resolution gates everything after it: without a scheme there is
         // nothing to ask about targets, destinations or builds.
         let schemes = await adapter.discoverSchemes(in: workspace)
-        items.append(schemeItem(schemes: schemes, configured: adapter.configuration.project.scheme))
+        items.append(schemeItem(schemes: schemes, configured: adapter.configuration.project.scheme, source: adapter.schemeSource))
 
         items.append(await destinations(adapter: adapter, workspace: workspace, schemes: schemes))
         items.append(derivedData(adapter: adapter, workspace: workspace))
@@ -106,7 +106,7 @@ enum Diagnostics {
         }
     }
 
-    private static func schemeItem(schemes: [String], configured: String?) -> DiagnosisItem {
+    static func schemeItem(schemes: [String], configured: String?, source: SchemeSource? = nil) -> DiagnosisItem {
         if let configured {
             // An empty list means discovery itself failed, which the build check
             // will report; only contradict the user when we actually know better.
@@ -123,7 +123,7 @@ enum Diagnostics {
                 name: "Schemes",
                 status: .ok,
                 code: .scheme,
-                detail: "Using '\(configured)' from mutantkit.yml."
+                detail: "Using '\(configured)' (\((source ?? .configured).explanation))."
             )
         }
 
@@ -158,24 +158,37 @@ enum Diagnostics {
         schemes: [String]
     ) async -> DiagnosisItem {
         let requested = adapter.destination()
-        guard let scheme = adapter.configuration.project.scheme ?? schemes.first else {
+        guard let scheme = XcodeSchemeResolver.uniqueScheme(configured: adapter.configuration.project.scheme, discovered: schemes) else {
             return DiagnosisItem(
                 name: "Destinations",
                 status: .warning,
                 code: .destination,
-                detail: "Not checked: no scheme is resolved yet.",
+                detail: "Not checked: no single scheme is resolved yet.",
                 remedy: "Resolve the scheme problem above first."
             )
         }
 
-        let result = try? await ProcessSupervisor.run(
-            executable: ToolPaths.xcodebuild,
-            arguments: ["-showdestinations", "-scheme", scheme],
-            workingDirectory: workspace,
-            timeoutSeconds: 180
-        )
+        // The run's own probe (same scheme rule, extra-argument filtering,
+        // completeness check and budget), not a second `-showdestinations`.
+        let probed: SchemeDestinations?
+        do {
+            probed = try await SchemeDestinations.probe(
+                scheme: scheme, shape: adapter.invocationShape,
+                extraArguments: adapter.configuration.tests.extraArguments, in: workspace
+            )
+        } catch let DestinationResolutionError.schemeProbeTimedOut(_, seconds) {
+            return DiagnosisItem(
+                name: "Destinations",
+                status: .failure,
+                code: .destination,
+                detail: "Listing destinations for '\(scheme)' did not finish within \(Int(seconds)) seconds.",
+                remedy: "Check Xcode and the simulator service respond; a run would stop on the same hang."
+            )
+        } catch {
+            probed = nil
+        }
 
-        guard let result, result.succeededWithCompleteOutput else {
+        guard let probed else {
             return DiagnosisItem(
                 name: "Destinations",
                 status: .warning,
@@ -185,7 +198,7 @@ enum Diagnostics {
             )
         }
 
-        let listed = parseDestinations(String(decoding: result.standardOutput, as: UTF8.self))
+        let listed = probed.descriptions
         guard !listed.isEmpty else {
             return DiagnosisItem(
                 name: "Destinations",
@@ -205,21 +218,6 @@ enum Diagnostics {
             code: .destination,
             detail: "\(listed.count) available for '\(scheme)'; using \(requested). First: \(listed.prefix(3).joined(separator: " | "))."
         )
-    }
-
-    /// Pulls the readable part out of `-showdestinations` output.
-    static func parseDestinations(_ output: String) -> [String] {
-        output
-            .split(separator: "\n")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { $0.hasPrefix("{") && $0.contains("platform:") }
-            .map { line in
-                line.trimmingCharacters(in: CharacterSet(charactersIn: "{} "))
-                    .split(separator: ",")
-                    .map { $0.trimmingCharacters(in: .whitespaces) }
-                    .filter { $0.hasPrefix("platform:") || $0.hasPrefix("name:") || $0.hasPrefix("OS:") }
-                    .joined(separator: " ")
-            }
     }
 
     static func derivedData(adapter: XcodeBuildAdapter, workspace: URL) -> DiagnosisItem {
