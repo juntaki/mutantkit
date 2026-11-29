@@ -75,7 +75,7 @@ struct SimulatorCloneLedgerFollowUpTests {
 
     @Test("Legacy cleanup lists by default and deletes nothing")
     func legacyDryRunDeletesNothing() async throws {
-        let simctl = FakeSimctl([.init(udid: "L1", name: "\(Self.prefix)123-worker1", state: "Shutdown")])
+        let simctl = FakeSimctl([.init(udid: "L1", name: "\(Self.prefix)999999-worker1", state: "Shutdown")])
         let report = try await Self.pool(simctl, directory: Self.scratch()).cleanLegacyClones(delete: false)
 
         #expect(report.candidates.map(\.udid) == ["L1"])
