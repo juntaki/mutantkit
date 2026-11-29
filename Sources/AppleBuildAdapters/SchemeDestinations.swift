@@ -58,16 +58,64 @@ public struct SchemeDestinations: Sendable, Equatable {
         return nil
     }
 
-    /// Asks `xcodebuild` for the scheme's available destinations. `nil` when
-    /// that cannot be established (the listing fails): "unknown" is not
-    /// "empty", and `doctor`'s Destinations check reports the failure itself.
-    static func load(scheme: String, projectArguments: [String], in directory: URL) async -> SchemeDestinations? {
-        let result = try? await ProcessSupervisor.run(
-            executable: ToolPaths.xcodebuild,
-            arguments: projectArguments + ["-showdestinations", "-scheme", scheme],
-            workingDirectory: directory,
-            timeoutSeconds: 180
-        )
+    /// The probe's own budget. `-showdestinations` is a metadata query (it
+    /// returns in a few seconds), so a hang is a broken toolchain, not slow
+    /// work: it is bounded well below the scheme-listing budget and reported
+    /// as `DestinationResolutionError.schemeProbeTimedOut`.
+    static let probeTimeoutSeconds: Double = 60
+
+    /// Asks `xcodebuild` for the available destinations of the scheme the run
+    /// will build: the configured one, or else the project's only scheme.
+    ///
+    /// `nil` ("unknown", not "the scheme supports nothing") when no single
+    /// scheme can be named here — scheme resolution itself reports zero or
+    /// several — or when the listing fails or is unrecognised. A timeout is
+    /// different: it is thrown, never folded into "unknown".
+    ///
+    /// `extraArguments` are the run's configured extra `xcodebuild` arguments
+    /// (`tests.extraArguments`, e.g. `-sdk`/`-configuration`), passed through
+    /// because they change which destinations a scheme lists.
+    static func probe(
+        configuredScheme: String?,
+        shape: XcodeInvocationShape,
+        extraArguments: [String],
+        in directory: URL,
+        processRunner: @escaping ProcessRunner = defaultProcessRunner
+    ) async throws -> SchemeDestinations? {
+        let scheme: String
+        if let configuredScheme {
+            scheme = configuredScheme
+        } else {
+            let discovery = await XcodeSchemeResolver(
+                configuredScheme: nil, shape: shape, processRunner: processRunner
+            ).discoverWithDiagnostics(in: directory, logPath: nil)
+            try Task.checkCancellation()
+            if discovery.lastResult?.timedOut == true {
+                throw DestinationResolutionError.schemeProbeTimedOut(
+                    scheme: "(scheme discovery: xcodebuild -list)", seconds: XcodeSchemeResolver.schemeListTimeoutSeconds
+                )
+            }
+            guard discovery.schemes.count == 1 else { return nil }
+            scheme = discovery.schemes[0]
+        }
+        let result: ProcessResult?
+        do {
+            result = try await processRunner(
+                ToolPaths.xcodebuild,
+                shape.projectArguments(in: directory) + ["-showdestinations", "-scheme", scheme] + extraArguments,
+                directory,
+                probeTimeoutSeconds
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let aborted as RunAbortedError {
+            throw aborted
+        } catch {
+            result = nil // the process could not be launched: unknown
+        }
+        if let result, result.timedOut {
+            throw DestinationResolutionError.schemeProbeTimedOut(scheme: scheme, seconds: probeTimeoutSeconds)
+        }
         guard let result, result.succeeded else { return nil }
         return parse(scheme: scheme, output: String(decoding: result.standardOutput, as: UTF8.self))
     }

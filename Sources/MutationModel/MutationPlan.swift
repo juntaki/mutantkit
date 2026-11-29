@@ -218,6 +218,13 @@ public struct MutationPlan: Codable, Sendable {
     /// not change; a plan written before this field existed decodes as `.v2`
     /// exactly when it holds reasons (the only plans that could have been v2).
     public let budgetSelection: BudgetSelectionAlgorithm
+    /// `workUnitID` of the whole plan this one was narrowed from (a shard, a
+    /// subset), set only by `narrowed(...)` and never changed by narrowing
+    /// again. `nil` means this plan IS the whole work set (or was written
+    /// before the field existed: a legacy shard then reads as whole, which
+    /// only history scope labelling consumes). Omitted from the bytes when
+    /// `nil`; not part of `planID`/`workUnitID`.
+    public let parentWorkUnitID: String?
 
     public init(
         planID: String,
@@ -232,8 +239,10 @@ public struct MutationPlan: Codable, Sendable {
         budgetInclusionReasons: [InclusionReason] = [],
         budgetSelection: BudgetSelectionAlgorithm = .v1,
         planningHash: String? = nil,
-        identityVersion: MutationIdentityVersion
+        identityVersion: MutationIdentityVersion,
+        parentWorkUnitID: String? = nil
     ) {
+        self.parentWorkUnitID = parentWorkUnitID
         self.budgetSelection = budgetSelection
         self.identityVersion = identityVersion
         schemaVersion = SchemaVersion.plan
@@ -259,7 +268,7 @@ public struct MutationPlan: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, planID, createdAt, projectRoot, toolchain, configurationHash
         case sourceFileHashes, mutations, skipped, operators, budgetInclusionReasons
-        case planningHash, identityVersion, budgetSelection
+        case planningHash, identityVersion, budgetSelection, parentWorkUnitID
     }
 
     /// Custom only for `budgetInclusionReasons`: a plan.json written before
@@ -296,6 +305,7 @@ public struct MutationPlan: Codable, Sendable {
             throw PlanError.unsupportedIdentityVersion(found: rawIdentityVersion, newestKnown: .current)
         }
         identityVersion = version
+        parentWorkUnitID = try container.decodeIfPresent(String.self, forKey: .parentWorkUnitID)
     }
 
     /// Custom only for `budgetInclusionReasons`: omitted entirely when empty
@@ -335,6 +345,9 @@ public struct MutationPlan: Codable, Sendable {
         if identityVersion != .v1 {
             try container.encode(identityVersion, forKey: .identityVersion)
         }
+        if let parentWorkUnitID {
+            try container.encode(parentWorkUnitID, forKey: .parentWorkUnitID)
+        }
     }
 
     /// This plan narrowed to another work set: same parent `planID` and every
@@ -351,7 +364,8 @@ public struct MutationPlan: Codable, Sendable {
             planID: planID, createdAt: createdAt, projectRoot: projectRoot, toolchain: toolchain,
             configurationHash: configurationHash, sourceFileHashes: sourceFileHashes, mutations: mutations,
             skipped: skipped, operators: operators, budgetInclusionReasons: budgetInclusionReasons,
-            budgetSelection: budgetSelection, planningHash: planningHash, identityVersion: identityVersion
+            budgetSelection: budgetSelection, planningHash: planningHash, identityVersion: identityVersion,
+            parentWorkUnitID: parentWorkUnitID ?? workUnitID
         )
     }
 

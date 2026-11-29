@@ -39,6 +39,9 @@ public enum XcodeTargetResolver {
         case workspaceNotFound(directory: String)
         case workspaceUnreadable(path: String, underlying: String)
         case workspaceHasNoProjects(path: String)
+        /// The workspace names a project through a location form (or a nested workspace) this resolver
+        /// does not interpret, so which members it holds cannot be proven.
+        case unsupportedWorkspaceLocation(path: String, detail: String)
         /// The run's scheme is unnamed or its definition cannot be read, so which targets it
         /// builds cannot be proven.
         case schemeNotProvable(scheme: String?, detail: String)
@@ -61,6 +64,8 @@ public enum XcodeTargetResolver {
                 "could not read the workspace at \(path): \(underlying)"
             case let .workspaceHasNoProjects(path):
                 "the workspace at \(path) references no .xcodeproj"
+            case let .unsupportedWorkspaceLocation(path, detail):
+                "the workspace at \(path) uses a location this resolver does not support: \(detail)"
             case let .schemeNotProvable(scheme, detail):
                 "the targets built by scheme \(scheme.map { "'\($0)'" } ?? "(none configured)") cannot be proven: \(detail)"
             }
@@ -81,9 +86,32 @@ public enum XcodeTargetResolver {
         /// for localized files, a non-Swift source, an unresolvable
         /// `sourceTree`) is silently skipped rather than guessed at.
         let sources: [String]
-        /// Names of the native targets this one depends on (`PBXTargetDependency`), which Xcode
-        /// builds first whenever this target is built.
-        var dependencies: [String] = []
+        /// Targets Xcode builds first whenever this one is built: its declared `PBXTargetDependency`
+        /// entries, in this or (through a `PBXContainerItemProxy`) another project.
+        var dependencies: [TargetReference] = []
+        /// Targets whose product this one links without declaring a dependency; followed only when the
+        /// scheme builds implicit dependencies.
+        var linkedDependencies: [TargetReference] = []
+        /// Declared / linked edges that could not be resolved to a target (dangling object, proxy to a
+        /// container this resolver cannot locate). A built target with one makes the scheme unprovable.
+        var unresolvedDependencies: [String] = []
+        var unresolvedLinkedDependencies: [String] = []
+        /// False for aggregate/legacy targets: they carry dependencies but compile nothing and have no
+        /// module to resolve.
+        var compilesSources = true
+    }
+
+    /// A target named by a dependency edge. `projectIdentity` is the resolved path of the `.xcodeproj` it
+    /// lives in, or nil for the project the edge was written in.
+    struct TargetReference: Hashable, ExpressibleByStringLiteral {
+        let name: String
+        var projectIdentity: String?
+        init(name: String, projectIdentity: String? = nil) {
+            self.name = name
+            self.projectIdentity = projectIdentity
+        }
+
+        init(stringLiteral value: String) { self.init(name: value) }
     }
 
     /// One project-root-relative source file → every `SchemataTargetInfo`
@@ -170,28 +198,10 @@ public enum XcodeTargetResolver {
             workspaceData: data, workspaceContainer: workspaceURL.deletingLastPathComponent(), workspacePath: dataURL.path
         )
         guard !members.isEmpty else { throw ResolutionError.workspaceHasNoProjects(path: workspaceURL.path) }
-
-        var merged: [String: [SchemataTargetInfo]] = [:]
-        var outside: Set<String> = []
-        var proven = scheme == nil
-        var lastSchemeError: Error?
-        for member in members {
-            do {
-                let resolution = try await resolveMembership(
-                    xcodeprojURL: member, relativeTo: projectRoot, scheme: scheme,
-                    extraSchemeDirectories: [workspaceURL], timeoutSeconds: timeoutSeconds
-                )
-                proven = true
-                for (source, targets) in resolution.targetInfo { merged[source, default: []].append(contentsOf: targets) }
-                outside.formUnion(resolution.filesOutsideScheme)
-            } catch let error as ResolutionError {
-                if case .schemeNotProvable = error { lastSchemeError = error }
-                print("! Schemata target resolution skipped \(member.lastPathComponent) in the workspace (\(error)); its files will run in isolated mode.")
-            }
-        }
-        // Every member failing to prove the scheme means nothing can be attributed to what it builds.
-        if !proven, let lastSchemeError { throw lastSchemeError }
-        return SchemeScopedResolution(targetInfo: merged, filesOutsideScheme: outside.subtracting(merged.keys))
+        return try await resolveProjects(
+            members, relativeTo: projectRoot, scheme: scheme, schemeContainers: [workspaceURL] + members,
+            tolerateMemberFailures: true, timeoutSeconds: timeoutSeconds
+        )
     }
 
     /// Resolves one `.xcodeproj`. Source paths are re-rooted from the project's own directory to
@@ -199,6 +209,13 @@ public enum XcodeTargetResolver {
     static func resolveMembership(
         xcodeprojURL: URL, relativeTo projectRoot: URL, scheme: SchemeScope?, extraSchemeDirectories: [URL], timeoutSeconds: Double
     ) async throws -> SchemeScopedResolution {
+        try await resolveProjects(
+            [xcodeprojURL], relativeTo: projectRoot, scheme: scheme, schemeContainers: [xcodeprojURL] + extraSchemeDirectories,
+            tolerateMemberFailures: false, timeoutSeconds: timeoutSeconds
+        )
+    }
+
+    static func loadMemberships(of xcodeprojURL: URL) throws -> [TargetMembership] {
         let pbxprojURL = xcodeprojURL.appendingPathComponent("project.pbxproj")
         let data: Data
         do {
@@ -206,93 +223,95 @@ public enum XcodeTargetResolver {
         } catch {
             throw ResolutionError.pbxprojUnreadable(path: pbxprojURL.path, underlying: "\(error)")
         }
+        return try parseTargetMemberships(pbxprojData: data, pbxprojPath: pbxprojURL.path)
+    }
 
-        var memberships = try Self.parseTargetMemberships(pbxprojData: data, pbxprojPath: pbxprojURL.path)
-        var unbuiltSources: Set<String> = []
-        if case let .required(schemeName) = scheme {
-            let built = try schemeBuiltTargets(
-                scheme: schemeName, schemeContainers: [xcodeprojURL] + extraSchemeDirectories, memberships: memberships
-            )
-            for membership in memberships where !built.contains(membership.name) {
-                unbuiltSources.formUnion(membership.sources.map {
-                    Self.rerooted($0, projectDirectory: xcodeprojURL.deletingLastPathComponent(), root: projectRoot)
-                })
+    /// Resolves `projects` as ONE graph: with a scheme, the built set is the closure over every project's
+    /// declared and (when the scheme builds them) linked-product dependencies, including edges that leave
+    /// a project, so same-named targets of different projects stay apart and a cross-project dependency is
+    /// followed. A member that cannot be loaded or resolved is skipped with a warning when
+    /// `tolerateMemberFailures` (its files then run isolated); a scheme closure that needs it still refuses.
+    private static func resolveProjects(
+        _ projects: [URL], relativeTo projectRoot: URL, scheme: SchemeScope?, schemeContainers: [URL],
+        tolerateMemberFailures: Bool, timeoutSeconds: Double
+    ) async throws -> SchemeScopedResolution {
+        var graph = ProjectGraph(loader: Self.loadMemberships)
+        for url in projects {
+            do {
+                try graph.add(url)
+            } catch let error as ResolutionError where tolerateMemberFailures {
+                print("! Schemata target resolution skipped \(url.lastPathComponent) in the workspace (\(error)); its files will run in isolated mode.")
             }
-            memberships = memberships.filter { built.contains($0.name) }
         }
-        let projectIdentity = xcodeprojURL.resolvingSymlinksInPath().standardizedFileURL.path
+        var built: [String: Set<String>]?
+        if case let .required(schemeName) = scheme {
+            built = try graph.builtTargets(scheme: schemeName, schemeContainers: schemeContainers)
+        }
 
+        var merged: [String: [SchemataTargetInfo]] = [:]
+        var outside: Set<String> = []
+        for identity in graph.order {
+            guard let project = graph.projects[identity] else { continue }
+            do {
+                let resolution = try await projectTargetInfo(
+                    project, identity: identity, builtNames: built.map { $0[identity] ?? [] },
+                    projectRoot: projectRoot, timeoutSeconds: timeoutSeconds
+                )
+                for (source, targets) in resolution.targetInfo { merged[source, default: []].append(contentsOf: targets) }
+                outside.formUnion(resolution.filesOutsideScheme)
+            } catch let error as ResolutionError where tolerateMemberFailures {
+                print("! Schemata target resolution skipped \(project.url.lastPathComponent) in the workspace (\(error)); its files will run in isolated mode.")
+            }
+        }
+        return SchemeScopedResolution(targetInfo: merged, filesOutsideScheme: outside.subtracting(merged.keys))
+    }
+
+    /// One project's target info; `builtNames` nil means unscoped (every target), otherwise only those
+    /// names are resolved and the rest contribute their sources to `filesOutsideScheme`.
+    private static func projectTargetInfo(
+        _ project: ProjectGraph.Project, identity: String, builtNames: Set<String>?, projectRoot: URL, timeoutSeconds: Double
+    ) async throws -> SchemeScopedResolution {
+        let projectDirectory = project.url.deletingLastPathComponent()
+        var unbuiltSources: Set<String> = []
         var targetInfo: [String: [SchemataTargetInfo]] = [:]
-        for membership in memberships {
+        for membership in project.memberships {
+            if let builtNames, !builtNames.contains(membership.name) {
+                unbuiltSources.formUnion(membership.sources.map {
+                    Self.rerooted($0, projectDirectory: projectDirectory, root: projectRoot)
+                })
+                continue
+            }
+            guard membership.compilesSources else { continue }
             let showBuildSettingsStart = GateTimingRecorder.shared.now()
             let settings = try await showBuildSettings(
-                xcodeprojURL: xcodeprojURL, target: membership.name, timeoutSeconds: timeoutSeconds
+                xcodeprojURL: project.url, target: membership.name, timeoutSeconds: timeoutSeconds
             )
             await GateTimingRecorder.shared.record(
                 "targetResolver.showBuildSettings", chunkID: membership.name, start: showBuildSettingsStart
             )
             let info = SchemataTargetInfo(
-                projectIdentity: projectIdentity, target: membership.name,
-                module: settings.moduleName, product: settings.productName
+                projectIdentity: identity, target: membership.name, module: settings.moduleName, product: settings.productName
             )
-            let projectDirectory = xcodeprojURL.deletingLastPathComponent()
             for source in membership.sources {
-                targetInfo[Self.rerooted(source, projectDirectory: projectDirectory, root: projectRoot), default: []]
-                    .append(info)
+                targetInfo[Self.rerooted(source, projectDirectory: projectDirectory, root: projectRoot), default: []].append(info)
             }
         }
         return SchemeScopedResolution(targetInfo: targetInfo, filesOutsideScheme: unbuiltSources.subtracting(targetInfo.keys))
     }
 
-    /// The targets `scheme` builds: those its actions name plus everything they depend on.
-    /// Throws `schemeNotProvable` when the scheme is unnamed, has no readable definition in any
-    /// of `schemeContainers` (`.xcodeproj`/`.xcworkspace` bundles), or does not parse -- never
-    /// "all targets". An empty set is a valid answer (the scheme lives elsewhere in a workspace
-    /// and names nothing of this project).
+    /// The targets of ONE project that `scheme` builds for testing (see `ProjectGraph.builtTargets`);
+    /// `schemeContainers[0]` is that project. Throws `schemeNotProvable` rather than answering "all targets".
     static func schemeBuiltTargets(
         scheme: String?, schemeContainers: [URL], memberships: [TargetMembership]
     ) throws -> Set<String> {
-        guard let scheme, !scheme.isEmpty else {
-            throw ResolutionError.schemeNotProvable(scheme: scheme, detail: "project.scheme is not set")
+        guard let project = schemeContainers.first else {
+            throw ResolutionError.schemeNotProvable(scheme: scheme, detail: "no scheme container")
         }
-        let fileName = "\(scheme).xcscheme"
-        var candidates: [URL] = []
-        for container in schemeContainers {
-            candidates.append(container.appendingPathComponent("xcshareddata/xcschemes/\(fileName)"))
-            let users = (try? FileManager.default.contentsOfDirectory(
-                at: container.appendingPathComponent("xcuserdata"), includingPropertiesForKeys: nil
-            )) ?? []
-            candidates.append(contentsOf: users.map { $0.appendingPathComponent("xcschemes/\(fileName)") })
+        var graph = ProjectGraph { url in
+            throw ResolutionError.projectNotFound(directory: url.path)
         }
-        guard let data = candidates.lazy.compactMap({ try? Data(contentsOf: $0) }).first else {
-            throw ResolutionError.schemeNotProvable(scheme: scheme, detail: "no \(fileName) in a shared or user scheme directory")
-        }
-        let collector = SchemeBlueprintCollector()
-        let parser = XMLParser(data: data)
-        parser.delegate = collector
-        guard parser.parse() else {
-            throw ResolutionError.schemeNotProvable(scheme: scheme, detail: "\(fileName) is not valid XML")
-        }
-        let known = Set(memberships.map(\.name))
-        var pending = collector.names.filter(known.contains)
-        let dependencies = Dictionary(memberships.map { ($0.name, $0.dependencies) }, uniquingKeysWith: { $0 + $1 })
-        var built: Set<String> = []
-        while let next = pending.popLast() {
-            guard built.insert(next).inserted else { continue }
-            pending.append(contentsOf: dependencies[next] ?? [])
-        }
-        return built
-    }
-
-    /// Collects the `BlueprintName` of every buildable the scheme's actions reference.
-    private final class SchemeBlueprintCollector: NSObject, XMLParserDelegate {
-        private(set) var names: [String] = []
-        func parser(
-            _ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
-            qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]
-        ) {
-            if elementName == "BuildableReference", let name = attributeDict["BlueprintName"] { names.append(name) }
-        }
+        let identity = try graph.add(project, memberships: memberships)
+        return try graph.builtTargets(scheme: scheme, schemeContainers: schemeContainers)[identity] ?? []
     }
 
     /// `path` (relative to `projectDirectory`) expressed relative to `root`.

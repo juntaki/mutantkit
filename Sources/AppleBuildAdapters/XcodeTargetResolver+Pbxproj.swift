@@ -7,6 +7,7 @@ private struct PbxprojContext {
     let synchronizedGroupPaths: [String: String]
     let projectDirectory: URL
     let targetNameByProductReference: [String: String]
+    let rootObjectID: String
 
     func object(_ id: String) -> [String: Any]? {
         objects[id] as? [String: Any]
@@ -75,47 +76,93 @@ private struct PbxprojContext {
         return sources
     }
 
-    /// Names of the targets listed in the target's own `dependencies` (`PBXTargetDependency`).
-    func explicitDependencies(target: [String: Any]) -> [String] {
-        var dependencies: [String] = []
+    /// The project identity of the `.xcodeproj` a `PBXFileReference` names, or nil if it is not one.
+    func projectIdentity(ofFileReference id: String) -> String? {
+        guard let path = filePaths[id], path.hasSuffix(".xcodeproj") else { return nil }
+        return XcodeTargetResolver.ProjectGraph.identity(of: URL(fileURLWithPath: path, relativeTo: projectDirectory))
+    }
+
+    /// The target a `PBXContainerItemProxy` points at: `remoteInfo` names it, `containerPortal` the project.
+    func resolve(proxy proxyID: String) -> XcodeTargetResolver.TargetReference? {
+        guard let proxy = object(proxyID), let name = proxy["remoteInfo"] as? String,
+              let portal = proxy["containerPortal"] as? String
+        else { return nil }
+        if portal == rootObjectID { return .init(name: name) }
+        return projectIdentity(ofFileReference: portal).map { .init(name: name, projectIdentity: $0) }
+    }
+
+    /// The target's own `dependencies` (`PBXTargetDependency`): a local `target`, or a `targetProxy`
+    /// (the only form for a target of another project). Edges that resolve to neither are reported.
+    func explicitDependencies(target: [String: Any]) -> (resolved: [XcodeTargetResolver.TargetReference], unresolved: [String]) {
+        var resolved: [XcodeTargetResolver.TargetReference] = []
+        var unresolved: [String] = []
         for dependencyID in target["dependencies"] as? [String] ?? [] {
-            guard let dependency = object(dependencyID),
-                  let dependencyTargetID = dependency["target"] as? String,
-                  let dependencyTarget = object(dependencyTargetID),
-                  let dependencyName = dependencyTarget["name"] as? String
-            else { continue }
-            dependencies.append(dependencyName)
+            guard let dependency = object(dependencyID) else {
+                unresolved.append("dangling PBXTargetDependency \(dependencyID)")
+                continue
+            }
+            if dependency["productRef"] != nil, dependency["target"] == nil, dependency["targetProxy"] == nil {
+                // A Swift package product (e.g. a build-tool plugin): built by SwiftPM, not a target of this graph.
+                continue
+            }
+            if let targetID = dependency["target"] as? String, let name = object(targetID)?["name"] as? String {
+                resolved.append(.init(name: name))
+            } else if let proxyID = dependency["targetProxy"] as? String, let reference = resolve(proxy: proxyID) {
+                resolved.append(reference)
+            } else {
+                unresolved.append("PBXTargetDependency \(dependencyID) names no resolvable target")
+            }
         }
-        return dependencies
+        return (resolved, unresolved)
     }
 
     /// Implicit dependencies: a scheme with `buildImplicitDependencies` builds whatever product this
-    /// target links (a framework target the test bundle links without declaring a dependency on it).
-    func implicitDependencies(buildPhaseIDs: [String], name: String) -> [String] {
-        var dependencies: [String] = []
+    /// target links (a framework target the test bundle links without declaring a dependency on it),
+    /// in this project or, through a `PBXReferenceProxy`, another.
+    func linkedDependencies(
+        buildPhaseIDs: [String], name: String
+    ) -> (resolved: [XcodeTargetResolver.TargetReference], unresolved: [String]) {
+        var resolved: [XcodeTargetResolver.TargetReference] = []
+        var unresolved: [String] = []
         for phaseID in buildPhaseIDs {
             guard let phase = object(phaseID), phase["isa"] as? String == "PBXFrameworksBuildPhase" else { continue }
             for buildFileID in phase["files"] as? [String] ?? [] {
-                guard let buildFile = object(buildFileID),
-                      let fileRefID = buildFile["fileRef"] as? String,
-                      let linkedTarget = targetNameByProductReference[fileRefID], linkedTarget != name
-                else { continue }
-                dependencies.append(linkedTarget)
+                guard let buildFile = object(buildFileID), let fileRefID = buildFile["fileRef"] as? String else { continue }
+                if let linkedTarget = targetNameByProductReference[fileRefID] {
+                    if linkedTarget != name { resolved.append(.init(name: linkedTarget)) }
+                } else if let proxyFile = object(fileRefID), proxyFile["isa"] as? String == "PBXReferenceProxy" {
+                    if let remote = proxyFile["remoteRef"] as? String, let reference = resolve(proxy: remote) {
+                        resolved.append(reference)
+                    } else {
+                        unresolved.append("PBXReferenceProxy \(fileRefID) names no resolvable target")
+                    }
+                }
             }
         }
-        return dependencies
+        return (resolved, unresolved)
     }
 
     func membership(targetID: String) -> XcodeTargetResolver.TargetMembership? {
-        guard let target = object(targetID), target["isa"] as? String == "PBXNativeTarget" else { return nil }
+        guard let target = object(targetID), let isa = target["isa"] as? String,
+              ["PBXNativeTarget", "PBXAggregateTarget", "PBXLegacyTarget"].contains(isa)
+        else { return nil }
         let name = target["name"] as? String ?? targetID
+        let compiles = isa == "PBXNativeTarget"
         let buildPhaseIDs = target["buildPhases"] as? [String] ?? []
-        let sources = buildPhaseSources(buildPhaseIDs: buildPhaseIDs)
+        let sources = compiles
+            ? buildPhaseSources(buildPhaseIDs: buildPhaseIDs)
             + synchronizedGroupSources(target: target, targetID: targetID)
             + exceptionGrantedSources(target: target, targetID: targetID)
-        let dependencies = explicitDependencies(target: target)
-            + implicitDependencies(buildPhaseIDs: buildPhaseIDs, name: name)
-        return XcodeTargetResolver.TargetMembership(name: name, sources: sources, dependencies: dependencies)
+            : []
+        let explicit = explicitDependencies(target: target)
+        let linked = compiles
+            ? linkedDependencies(buildPhaseIDs: buildPhaseIDs, name: name)
+            : (resolved: [XcodeTargetResolver.TargetReference](), unresolved: [String]())
+        return XcodeTargetResolver.TargetMembership(
+            name: name, sources: sources, dependencies: explicit.resolved, linkedDependencies: linked.resolved,
+            unresolvedDependencies: explicit.unresolved, unresolvedLinkedDependencies: linked.unresolved,
+            compilesSources: compiles
+        )
     }
 }
 
@@ -148,7 +195,8 @@ extension XcodeTargetResolver {
         let context = PbxprojContext(
             objects: objects, filePaths: filePaths, synchronizedGroupPaths: synchronizedGroupPaths,
             projectDirectory: projectDirectory,
-            targetNameByProductReference: productReferenceMap(objects: objects, targetIDs: targetIDs)
+            targetNameByProductReference: productReferenceMap(objects: objects, targetIDs: targetIDs),
+            rootObjectID: root["rootObject"] as? String ?? ""
         )
         return targetIDs.compactMap { context.membership(targetID: $0) }
     }

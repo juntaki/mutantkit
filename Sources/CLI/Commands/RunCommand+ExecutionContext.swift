@@ -82,9 +82,14 @@ extension RunCommand {
         // in-memory bookkeeping, not something provisioning needs at all
         // (nothing here is leased).
         let provisioningPool = SimulatorPool(workingDirectory: projectRoot)
-        let orphans = await provisioningPool.cleanupOrphanClones()
-        if !orphans.isEmpty {
-            print("Simulator pool: cleaned up \(orphans.count) orphaned clone(s) left by a previous interrupted run.")
+        let recovery = await provisioningPool.recoverAbandonedClones()
+        if !recovery.deleted.isEmpty {
+            print("Simulator pool: cleaned up \(recovery.deleted.count) clone(s) left by a previous interrupted run.")
+        }
+        if !recovery.failures.isEmpty {
+            FileHandle.standardError.write(Data(
+                "warning: could not recover abandoned simulator clone(s): \(recovery.failures.joined(separator: "; "))\n".utf8
+            ))
         }
 
         let devices: [SimulatorDevice]
@@ -123,6 +128,7 @@ extension RunCommand {
             ),
             cleanup: {
                 let failures = await provisioningPool.releaseWorkerPool(devices, base: baseDevice)
+                await provisioningPool.endCloneSession()
                 if !failures.isEmpty {
                     FileHandle.standardError.write(Data(
                         "warning: could not delete simulator clone(s): \(failures.joined(separator: ", "))\n".utf8

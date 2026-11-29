@@ -316,6 +316,21 @@ jobs:
             echo "- tarball: \`$(cat dist/SHA256SUMS)\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # The same verifier release.yml runs before attesting the tarball (layout
+      # allowlist, --version/commit, manifest shape, per-archive sha256 and lipo
+      # slices), run here on the identical build so a broken verifier or package
+      # shows up in validation, before a tag exists. The selftest first proves
+      # the verifier can fail at all.
+      - name: Verify the built package (release.yml verifier)
+        shell: bash
+        run: |
+          set -euo pipefail
+          Scripts/verify-release-package-selftest.sh
+          verify_dir="$(mktemp -d)"
+          tar -xzf dist/mutantkit-macos-arm64.tar.gz -C "$verify_dir"
+          Scripts/verify-release-package.sh "$verify_dir/mutantkit-macos-arm64" \
+            "0.0.0-validation.${GITHUB_SHA:0:7}" "$(git rev-parse HEAD)"
+
       - name: Upload release package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -23,8 +23,8 @@ struct HybridMergeDuplicateMutationIDTests {
         }
     }
 
-    /// The realistic shape. The schemata portion stamps refs with
-    /// `workUnitID = plan.planID`. The fallback `MutationRunner` stamps them
+    /// The realistic shape. The schemata portion stamps refs with the
+    /// whole plan's `workUnitID`. The fallback `MutationRunner` stamps them
     /// with its own `fallbackPlan.workUnitID`, a digest of the fallback
     /// subset. The two refs for M1 therefore differ, and `ResultLedger`
     /// (keyed by the whole ref) would accept both. The merge has to check
@@ -35,7 +35,7 @@ struct HybridMergeDuplicateMutationIDTests {
         let fallbackPlan = makePlan(mutations: [m1])
         #expect(fallbackPlan.workUnitID != fallbackPlan.planID)
         let schemata = makeResult(
-            point: m1, outcome: .killedByAssertion, planID: fallbackPlan.planID, workUnitID: fallbackPlan.planID
+            point: m1, outcome: .killedByAssertion, planID: fallbackPlan.planID, workUnitID: fallbackPlan.workUnitID + "-whole"
         )
         let fallback = makeResult(
             point: m1, outcome: .survived, planID: fallbackPlan.planID, workUnitID: fallbackPlan.workUnitID

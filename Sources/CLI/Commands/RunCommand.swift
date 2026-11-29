@@ -418,7 +418,8 @@ struct RunCommand: AsyncParsableCommand {
             .recordingRuntimeConfigurationHash(runtimeIdentity)
 
         try await publish(
-            report, stop: stop, checkpointURL: checkpoints.fileURL, settings: settings.resolved, runDirectory: runDirectory
+            report, runPlan: loadedPlan, stop: stop, checkpointURL: checkpoints.fileURL, settings: settings.resolved,
+            runDirectory: runDirectory
         ) {
             // Rewritten with the *measured* baseline-adaptive timeout once the
             // baseline has actually run — the pre-run write above used
@@ -432,7 +433,8 @@ struct RunCommand: AsyncParsableCommand {
     /// What follows a finished (or interrupted) execution: the interruption exit, the reports, the optional
     /// timing file, the history entry, and the integrity, qualification and survivor exits.
     private func concludeRun(
-        _ report: RunReport, stop: RunStopRequest?, checkpointURL: URL, settings: Configuration, runDirectory: URL
+        _ report: RunReport, runPlan: MutationPlan, stop: RunStopRequest?, checkpointURL: URL, settings: Configuration,
+        runDirectory: URL
     ) async throws {
         // An interrupted run: write what exists (a report marked partial when
         // any mutant has a result), say how to resume, and exit with a code of
@@ -455,7 +457,7 @@ struct RunCommand: AsyncParsableCommand {
             print("Wrote \(timingOutputPath) (timing spans)")
         }
         if !noHistory {
-            Self.recordHistory(report, to: RunHistoryStore(root: runDirectory.appendingPathComponent("history")))
+            Self.recordHistory(report, plan: runPlan, to: RunHistoryStore(root: runDirectory.appendingPathComponent("history")))
         }
 
         // Integrity outranks everything: a run whose invariants did not reconcile
@@ -595,8 +597,9 @@ extension RunCommand {
     /// or manifest refresh could then be read as a result. What the run
     /// persisted is discarded here, while the run lock is still held, not
     /// only when the scope ends.
-    func publish(
-        _ report: RunReport, stop: RunStopRequest?, checkpointURL: URL, settings: Configuration, runDirectory: URL,
+    func publish( // swiftlint:disable:this function_parameter_count
+        _ report: RunReport, runPlan: MutationPlan, stop: RunStopRequest?, checkpointURL: URL, settings: Configuration,
+        runDirectory: URL,
         refreshManifest: () -> Void
     ) async throws {
         if let monitor = RunContainmentMonitor.current, monitor.isAborted {
@@ -606,6 +609,8 @@ extension RunCommand {
         if report.baseline.passed {
             refreshManifest()
         }
-        try await concludeRun(report, stop: stop, checkpointURL: checkpointURL, settings: settings, runDirectory: runDirectory)
+        try await concludeRun(
+            report, runPlan: runPlan, stop: stop, checkpointURL: checkpointURL, settings: settings, runDirectory: runDirectory
+        )
     }
 }

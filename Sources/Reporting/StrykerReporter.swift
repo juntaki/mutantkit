@@ -110,6 +110,9 @@ public struct StrykerReporter: Reporter {
             // it is not lost entirely.
             reason = "Killed by crash or trap rather than a failed assertion. " + reason
         }
+        if result.outcome == .timedOut {
+            reason = "Unverified timeout: not confirmed as a detection, excluded from the score. " + reason
+        }
         return reason
     }
 
@@ -128,7 +131,13 @@ public struct StrykerReporter: Reporter {
     /// - `survived`          → `Survived`
     /// - `noCoverage`        → `NoCoverage`
     /// - `unviable`          → `CompileError`   (exact equivalent)
-    /// - `timedOut`          → `Timeout`        (exact equivalent)
+    /// - `timedOut`          → `Ignored`
+    ///   Stryker's metric counts `Timeout` as detected (killed + timeout). An
+    ///   unconfirmed timeout is excluded from both native score denominators, so
+    ///   exporting it as `Timeout` would let the viewer credit a detection we
+    ///   never verified. `Ignored` keeps it out of the viewer's score exactly as
+    ///   ours does; `statusReason` says why. `verifiedTimeout` is a confirmed
+    ///   kill and maps to `Killed`, so `Timeout` is never emitted.
     /// - `flaky`             → `Ignored`
     ///   Ignored means "deliberately excluded from the score", which is exactly
     ///   what we do with a mutant whose repeated runs disagree. The *reason* for
@@ -160,8 +169,7 @@ public struct StrykerReporter: Reporter {
         case .survived: .survived
         case .noCoverage: .noCoverage
         case .unviable: .compileError
-        case .timedOut: .timeout
-        case .flaky, .skipped, .notMaterialized: .ignored
+        case .flaky, .skipped, .notMaterialized, .timedOut: .ignored
         case .notApplied, .baselineMismatch, .infrastructureFailure: .runtimeError
         }
     }

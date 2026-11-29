@@ -111,11 +111,12 @@ extension RunCommand {
     @discardableResult
     static func recordHistory(
         _ report: RunReport,
+        plan: MutationPlan,
         to store: RunHistoryStore,
         stderr: (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }
     ) -> String? {
         do {
-            try store.record(report)
+            try store.record(report, plan: plan)
             return nil
         } catch {
             let diagnosis = "history write failed for \(report.planID): \(error)"

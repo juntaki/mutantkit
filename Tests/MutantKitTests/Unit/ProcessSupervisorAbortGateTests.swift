@@ -1,4 +1,4 @@
-import AppleBuildAdapters
+@testable import AppleBuildAdapters
 import Foundation
 import MutationExecution
 import Testing

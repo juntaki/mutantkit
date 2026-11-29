@@ -71,16 +71,11 @@
 ///   relative to `.isolated`'s fresh-sandbox-per-mutant reference
 ///   behaviour, flagged explicitly rather than proven safe the way every
 ///   feature `optimized` *does* enable by default has been.
-/// - **`sharedModuleCache`.** Its own doc comment names a second, equally
-///   real, equally unresolved risk on the same "named, not proven safe"
-///   basis: it is not safe across two concurrent `mutantkit run`
-///   invocations against the *same* project with *different* destinations
-///   (a CI matrix job is the realistic shape this hits) — the second
-///   invocation's constructor can wipe the first's in-flight module cache
-///   out from under it. That failure mode manifests as a spurious build
-///   failure, not a laundered survivor, but it is exactly as "not proven
-///   safe as a silent default" as `incrementalBuild`'s risk, so it gets
-///   the identical treatment.
+/// - **`sharedModuleCache`.** Each run now owns a private cache directory
+///   (see its own doc comment), so concurrent invocations no longer race
+///   it. It stays out of every profile because it is a build-shape opt-in
+///   with no proven benefit on current toolchains, not because of a
+///   concurrency risk.
 ///
 /// `optimized`/`experimental` leave both exactly as `current` set them, on
 /// or off — never touch either one either way. Both stay available only as
@@ -163,11 +158,9 @@ public struct ProjectExecutionCharacteristics: Sendable, Hashable {
     /// `clonefile(2)` use is for cloning a sandbox's *source tree*, a
     /// completely different concern). That fabricated precondition also
     /// meant computing this field constructed a real `WorkspaceManager` —
-    /// which unconditionally wipes any pre-existing module cache at its
-    /// scratch root as a side effect of construction alone — purely to
-    /// probe a filesystem property this flag never actually depended on;
-    /// dropping it removes that probe (and its filesystem side effect)
-    /// entirely, not just the doc claim.
+    /// purely to probe a filesystem property this flag never actually
+    /// depended on; dropping it removes that probe entirely, not just the
+    /// doc claim.
     ///
     /// Purely informational now: `optimized`/`experimental` never read this
     /// field to decide anything (see `ExecutionProfile`'s own doc comment
@@ -175,8 +168,7 @@ public struct ProjectExecutionCharacteristics: Sendable, Hashable {
     /// enables) — `mutantkit execution-profile` reports it so a project
     /// considering the manual `execution.sharedModuleCache: true` opt-in
     /// knows upfront whether this project's build shape could use it at
-    /// all, before reading that setting's own doc comment for whether its
-    /// concurrent-multi-destination risk applies to them.
+    /// all, before reading that setting's own doc comment.
     public let sharedModuleCacheSupported: Bool
 
     /// Whether the resolved test adapter conforms to both

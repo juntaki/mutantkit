@@ -542,9 +542,11 @@ extension MutationRunner {
             try? await workspaces.destroyProductsClone(at: confirmationSandbox)
         }
 
-        let resultArtifact = evidenceAssembler.preserve(run.resultArtifactPath, for: prepared.point, in: prepared.sandbox)
-        var testAttempts = priorTestAttempts
-        if appendCurrentAttempt {
+        let resultArtifact = await evidenceAssembler.preserve(run.resultArtifactPath, for: prepared.point, in: prepared.sandbox)
+        // Tests a scheduling wrapper ran before `run` are real attempts too: which tests ran, in what
+        // order, and which one detected.
+        var testAttempts = priorTestAttempts + (run.precedingAttempts ?? [])
+        if appendCurrentAttempt || run.witnessTest != nil {
             testAttempts.append(TestAttemptEvidence(
                 selectedTests: prepared.selectedTests?.map(\.onlyTestingArgument),
                 status: run.status.rawValue,
@@ -595,5 +597,14 @@ extension MutationRunner {
     private func creditVerifiedDetection(_ result: MutationResult, by witness: TestIdentifier?) async {
         guard let witness, result.outcome.isKilled else { return }
         await priorityStore?.recordDetection(by: witness)
+        await drainPriorityStoreIssues()
+    }
+
+    func drainPriorityStoreIssues() async {
+        guard let store = priorityStore else { return }
+        for issue in await store.takeIssues() {
+            await operationalIssues.append(issue)
+            FileHandle.standardError.write(Data("warning: \(issue.diagnosis)\n".utf8))
+        }
     }
 }

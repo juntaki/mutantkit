@@ -50,8 +50,8 @@ struct EscapedDescendantOwnershipBoundaryDiagnostic {
     /// (`setpgid(0, 0)`, the exact shape `ProcessTree`'s own doc comment
     /// attributes to `swiftpm-testing-helper`) and then blocks, alive, for
     /// a full second -- ample time for any external observer to confirm it
-    /// exists. `root` exits immediately after `fork()` returns, with zero
-    /// artificial delay.
+    /// exists. `root` exits as soon as the child has escaped and announced
+    /// itself through a pipe, with no other delay.
     ///
     /// The test then does the one thing no amount of polling frequency can
     /// improve on: it uses `Process.waitUntilExit()` -- a real, blocking
@@ -75,15 +75,21 @@ struct EscapedDescendantOwnershipBoundaryDiagnostic {
 
         let script = """
         import os, time
+        r, w = os.pipe()
         pid = os.fork()
         if pid == 0:
+            os.close(r)
             os.setpgid(0, 0)
             with open(\(pythonLiteral(resultsPath)) + ".tmp", "w") as f:
                 f.write(str(os.getpid()))
             os.rename(\(pythonLiteral(resultsPath)) + ".tmp", \(pythonLiteral(resultsPath)))
+            os.write(w, b"x")
+            os.close(w)
             time.sleep(1.0)
             os._exit(0)
         else:
+            os.close(w)
+            os.read(r, 1)
             os._exit(0)
         """
 
@@ -103,7 +109,7 @@ struct EscapedDescendantOwnershipBoundaryDiagnostic {
 
         let discovered = try #require(ProcessTree.descendantIdentities(of: rootPID))
 
-        let childPID = try waitForResultsFile(resultsPath)
+        let childPID = try ReadinessHandshake.readPID(at: resultsPath)
         defer { if ProcessTree.isAlive(childPID) { kill(childPID, SIGKILL) } }
 
         #expect(
@@ -116,22 +122,6 @@ struct EscapedDescendantOwnershipBoundaryDiagnostic {
     }
 
     // MARK: - Support
-
-    private func waitForResultsFile(_ path: String, timeoutSeconds: Double = 10) throws -> pid_t {
-        struct SetupFailure: Error, CustomStringConvertible {
-            let description: String
-        }
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while !FileManager.default.fileExists(atPath: path), Date() < deadline {
-            usleep(1000)
-        }
-        guard let contents = try? String(contentsOfFile: path, encoding: .utf8),
-              let pid = pid_t(contents.trimmingCharacters(in: .whitespacesAndNewlines))
-        else {
-            throw SetupFailure(description: "\(path) never appeared with a readable pid")
-        }
-        return pid
-    }
 
     private func pythonLiteral(_ value: String) -> String {
         var escaped = ""

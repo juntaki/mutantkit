@@ -31,7 +31,7 @@ struct MutationEvidenceAssembler: Sendable {
     let plan: MutationPlan
     let policy: MutationVerdictVerifier.VerdictVerificationPolicy
     let checkpoints: CheckpointStore?
-    let artifactsRoot: URL?
+    let artifactStore: ResultArtifactStore?
     let resultCache: MutationResultCache?
     let resultCacheDigest: String?
     let progress: MutationModel.ProgressReporter?
@@ -247,31 +247,21 @@ struct MutationEvidenceAssembler: Sendable {
     /// kill preserves one artifact per wave it survived, plus its final
     /// one): without a distinguishing label, a later wave's identically-named
     /// bundle would land at the same destination path as an earlier one.
-    func preserve(_ url: URL?, for point: MutationPoint, in sandbox: URL, label: String? = nil) -> String? {
-        guard let url, let artifactsRoot, FileManager.default.fileExists(atPath: url.path) else { return nil }
+    func preserve(_ url: URL?, for point: MutationPoint, in sandbox: URL, label: String? = nil) async -> String? {
+        guard let url, let artifactStore, FileManager.default.fileExists(atPath: url.path) else { return nil }
 
-        let filename = label.map { "\($0)-\(url.lastPathComponent)" } ?? url.lastPathComponent
-        let relative = point.id.rawValue + "/" + filename
-        let destination = artifactsRoot.appendingPathComponent(relative)
-
+        // Copy rather than move when the bundle lives outside the sandbox:
+        // there it may be a directory the adapter still owns.
+        let move = url.resolvingSymlinksInPath().path.hasPrefix(sandbox.path + "/")
         do {
-            try FileManager.default.createDirectory(
-                at: destination.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try? FileManager.default.removeItem(at: destination)
-
-            // Copy rather than move when the bundle lives outside the sandbox:
-            // there it may be a directory the adapter still owns.
-            if url.resolvingSymlinksInPath().path.hasPrefix(sandbox.path + "/") {
-                try FileManager.default.moveItem(at: url, to: destination)
-            } else {
-                try FileManager.default.copyItem(at: url, to: destination)
-            }
+            return try artifactStore.publish(url, mutationID: point.id.rawValue, label: label, moveSource: move)
         } catch {
+            let diagnosis = "result artifact for \(point.id) was not preserved: \(error)"
+            FileHandle.standardError.write(Data("warning: \(diagnosis)\n".utf8))
+            await operationalIssues.append(
+                OperationalIssue(severity: .warning, kind: .resultArtifactNotPreserved, mutationID: point.id, diagnosis: diagnosis)
+            )
             return nil
         }
-
-        return relative
     }
 }

@@ -127,6 +127,7 @@ public enum ReportReverifier {
         checks.append(resultCountCheck(report))
         checks.append(contentsOf: planChecks(report: report, plan: plan))
         checks.append(contentsOf: resultChecks(report: report, plan: plan))
+        checks.append(baselineConsistencyCheck(report))
         checks.append(integrityCheck(report: report, plan: plan))
         checks.append(scoreCheck(report))
         // Everything above is Tier A; the archive-derived checks follow it.
@@ -155,6 +156,7 @@ public enum ReportReverifier {
             ))
         }
         checks.append(duplicateMutationIDCheck(report))
+        checks.append(baselineConsistencyCheck(report))
         checks.append(classifiedCountCheck(report))
         checks.append(scoreCheck(report))
         return checks
@@ -203,6 +205,41 @@ public enum ReportReverifier {
         )
     }
 
+    /// The baseline record decides whether any mutant verdict may stand:
+    /// `IntegrityChecker` raises `baselineMismatch` exactly when the baseline
+    /// did not pass, and a failed integrity withholds the score. A report whose
+    /// baseline record disagrees with its integrity or score (a failed baseline
+    /// next to a passing integrity or a score; a passing baseline next to a
+    /// baseline violation) was edited or stitched together, whichever side is
+    /// the wrong one. Killed/survived results beside a failed baseline are not
+    /// a contradiction by themselves: a merged report's baseline fails when any
+    /// shard's did, and it keeps the other shards' results.
+    private static func baselineConsistencyCheck(_ report: RunReport) -> ReverificationCheck {
+        let name = "baseline.consistency"
+        let integrity = report.integrity
+        let recordsBaselineViolation = integrity.violations.contains { $0.kind == .baselineMismatch }
+        var problems: [String] = []
+        if report.baseline.passed {
+            if recordsBaselineViolation {
+                problems.append("integrity records a baseline mismatch although the baseline passed")
+            }
+        } else {
+            if integrity.passed { problems.append("integrity passed") }
+            if !recordsBaselineViolation { problems.append("integrity records no baseline mismatch") }
+            if report.score != nil { problems.append("a score is stored") }
+        }
+        if problems.isEmpty {
+            return ReverificationCheck(
+                name: name, status: .pass, detail: "The baseline record agrees with the stored integrity and score."
+            )
+        }
+        let which = report.baseline.passed ? "passed" : "failed"
+        return ReverificationCheck(
+            name: name, status: .fail,
+            detail: "The baseline \(which) but " + problems.joined(separator: "; ") + "."
+        )
+    }
+
     // MARK: - Whole-report checks
 
     private static func resultCountCheck(_ report: RunReport) -> ReverificationCheck {
@@ -231,17 +268,7 @@ public enum ReportReverifier {
             ]
         }
 
-        var checks: [ReverificationCheck] = []
-        if report.planID == plan.planID {
-            checks.append(ReverificationCheck(
-                name: "plan.identity", status: .pass, detail: "planID \(plan.planID) matches the supplied plan."
-            ))
-        } else {
-            checks.append(ReverificationCheck(
-                name: "plan.identity", status: .fail,
-                detail: "The report's planID is \(report.planID) but the supplied plan's is \(plan.planID)."
-            ))
-        }
+        var checks: [ReverificationCheck] = [identityCheck(report: report, plan: plan)]
 
         let violations = IntegrityChecker.validatePlan(plan)
         if violations.isEmpty {
@@ -257,6 +284,47 @@ public enum ReportReverifier {
             ))
         }
         return checks
+    }
+
+    /// `planID` names only the parent plan: every shard and subset carries the
+    /// same one, so it cannot tell a shard's report from the whole plan's. The
+    /// work set (`workUnitID`) and the `configurationHash` (the same work unit
+    /// planned under another configuration) are cross-checked too. A different
+    /// value fails and outranks a legacy report that never recorded one, which
+    /// is `notVerifiable`, never accepted.
+    private static func identityCheck(report: RunReport, plan: MutationPlan) -> ReverificationCheck {
+        func fail(_ detail: String) -> ReverificationCheck {
+            ReverificationCheck(name: "plan.identity", status: .fail, detail: detail)
+        }
+        guard report.planID == plan.planID else {
+            return fail("The report's planID is \(report.planID) but the supplied plan's is \(plan.planID).")
+        }
+        if let reported = report.workUnitID, reported != plan.workUnitID {
+            return fail(
+                "The report covers work unit \(reported) but the supplied plan's is \(plan.workUnitID). "
+                    + "A shard's report binds only to that shard's plan, a merged report only to the whole plan."
+            )
+        }
+        if let reported = report.configurationHash, reported != plan.configurationHash {
+            return fail(
+                "The report ran under configuration \(reported) but the supplied plan was made under "
+                    + "\(plan.configurationHash), so its results are not for this plan's configuration."
+            )
+        }
+        var unrecorded: [String] = []
+        if report.workUnitID == nil { unrecorded.append("workUnitID") }
+        if report.configurationHash == nil { unrecorded.append("configurationHash") }
+        guard unrecorded.isEmpty else {
+            return ReverificationCheck(
+                name: "plan.identity", status: .notVerifiable,
+                detail: "The report predates plan binding (no recorded \(unrecorded.joined(separator: " or "))), "
+                    + "so it cannot be tied to this plan's work set and configuration."
+            )
+        }
+        return ReverificationCheck(
+            name: "plan.identity", status: .pass,
+            detail: "planID \(plan.planID), work unit \(plan.workUnitID) and configuration match the supplied plan."
+        )
     }
 
     private static func integrityCheck(report: RunReport, plan: MutationPlan?) -> ReverificationCheck {

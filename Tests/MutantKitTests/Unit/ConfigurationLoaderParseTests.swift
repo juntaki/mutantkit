@@ -126,6 +126,39 @@ struct ConfigurationLoaderParseTests {
         }
     }
 
+    /// An explicit null on a list/scalar key is a load error, so a starter config must
+    /// never write a key with an empty value (a bare `key:` that nothing is nested under).
+    @Test("The generated template has no uncommented key with an empty or null value")
+    func templateHasNoEmptyValues() throws {
+        let kinds: [ProjectKind] = [.auto, .swiftPackageMacOS, .swiftPackageApple, .xcodeProject, .xcodeWorkspace]
+        for kind in kinds {
+            for (scheme, destination, targets) in [
+                (String?.none, String?.none, [String]()),
+                ("App", "platform=iOS Simulator,name=iPhone 16", ["AppTests"])
+            ] {
+                let template = ConfigurationLoader.template(
+                    for: kind, scheme: scheme, destination: destination, testTargets: targets
+                )
+                let lines = template.split(separator: "\n", omittingEmptySubsequences: false)
+                    .map(String.init)
+                    .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && !$0.trimmingCharacters(in: .whitespaces).hasPrefix("#") }
+                func indent(_ line: String) -> Int { line.prefix { $0 == " " }.count }
+                for (index, line) in lines.enumerated() {
+                    let value = line.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).dropFirst().first
+                        .map { $0.split(separator: "#", omittingEmptySubsequences: false).first.map(String.init) ?? "" }?
+                        .trimmingCharacters(in: .whitespaces)
+                    guard let value, !line.trimmingCharacters(in: .whitespaces).hasPrefix("-") else { continue }
+                    if ["null", "~"].contains(value) {
+                        Issue.record("\(kind): null value in `\(line)`")
+                    } else if value.isEmpty {
+                        let nested = lines.indices.contains(index + 1) && indent(lines[index + 1]) > indent(line)
+                        #expect(nested, "\(kind): empty value in `\(line)`")
+                    }
+                }
+            }
+        }
+    }
+
     /// Caught by `codex review` before this shipped: an unquoted `- **`
     /// (the "no additional narrowing" marker a resolved SwiftPM detection
     /// writes for `sources.include`, see `ConfigurationLoader

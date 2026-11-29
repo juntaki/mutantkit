@@ -6,13 +6,26 @@ import Testing
 
 /// `evidence.keep` and the aggregated archive-write-failure report.
 extension EvidenceArchiveTests {
-    private func makeArchive(_ root: URL, name: String, age: TimeInterval) throws {
+    /// A sealed archive: a real manifest recording `sealedAt` (milliseconds).
+    /// The directory's modification time is set to the opposite order on
+    /// purpose, so a decision made from mtime would be wrong.
+    private func makeArchive(
+        _ root: URL, name: String, sealedAt: Int64?, runID: String? = nil, fixture: Fixture, sealed: Bool = true
+    ) throws {
         let directory = root.appendingPathComponent(name)
         try FileManager.default.createDirectory(
             at: directory.appendingPathComponent(EvidenceArchiveCodec.observationsDirectoryName), withIntermediateDirectories: true
         )
-        try Data("{}".utf8).write(to: directory.appendingPathComponent(EvidenceArchiveCodec.manifestFileName))
-        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -age)], ofItemAtPath: directory.path)
+        if sealed {
+            let manifest = EvidenceArchiveManifest(
+                runID: runID ?? name, planID: fixture.plan.planID, workUnitID: fixture.plan.workUnitID, policy: Self.policy,
+                entries: [], sealedAtMilliseconds: sealedAt
+            )
+            try EvidenceArchiveCodec.encode(manifest).write(to: directory.appendingPathComponent(EvidenceArchiveCodec.manifestFileName))
+        }
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSinceNow: -Double(10000 - (sealedAt ?? 0)))], ofItemAtPath: directory.path
+        )
     }
 
     @Test("keep removes the oldest archives, never the run's own, and nothing that is not an archive")
@@ -20,15 +33,15 @@ extension EvidenceArchiveTests {
         let fixture = try makeFixture()
         defer { fixture.cleanup() }
         let root = fixture.dir.appendingPathComponent("pruned")
-        try makeArchive(root, name: "run-old", age: 300)
-        try makeArchive(root, name: "run-mid", age: 200)
-        try makeArchive(root, name: "run-new", age: 100)
-        // The run's own archive has the oldest timestamp but still counts as the newest.
-        try makeArchive(root, name: "run-current", age: 900)
+        try makeArchive(root, name: "run-old", sealedAt: 1000, fixture: fixture)
+        try makeArchive(root, name: "run-mid", sealedAt: 2000, fixture: fixture)
+        try makeArchive(root, name: "run-new", sealedAt: 3000, fixture: fixture)
+        // The run's own archive has the oldest seal time but still counts as the newest.
+        try makeArchive(root, name: "run-current", sealedAt: 10, fixture: fixture)
         // Not archives: a stray directory, a file with a valid name, an invalid name.
         try FileManager.default.createDirectory(at: root.appendingPathComponent("notes"), withIntermediateDirectories: true)
         try Data("x".utf8).write(to: root.appendingPathComponent("run-file"))
-        try makeArchive(root, name: "not.valid", age: 999)
+        try makeArchive(root, name: "not.valid", sealedAt: 1, fixture: fixture)
 
         let outcome = EvidenceArchivePruner.prune(root: root, keep: 2, current: "run-current")
 
@@ -38,13 +51,107 @@ extension EvidenceArchiveTests {
         #expect(left == ["run-current", "run-new", "notes", "run-file", "not.valid"])
     }
 
+    @Test("keep never prunes an archive that is still recording, even the oldest by every clock")
+    func pruneKeepsActiveArchives() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let root = fixture.dir.appendingPathComponent("pruned")
+        // `run-active` has observations but no manifest yet; its mtime is the oldest.
+        try makeArchive(root, name: "run-active", sealedAt: 0, fixture: fixture, sealed: false)
+        try makeArchive(root, name: "run-sealed-1", sealedAt: 2000, fixture: fixture)
+        try makeArchive(root, name: "run-sealed-2", sealedAt: 3000, fixture: fixture)
+        try makeArchive(root, name: "run-current", sealedAt: 4000, fixture: fixture)
+
+        let outcome = EvidenceArchivePruner.prune(root: root, keep: 1, current: "run-current")
+
+        #expect(outcome.removed == ["run-sealed-1", "run-sealed-2"])
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("run-active").path))
+    }
+
+    @Test("keep decides by recorded seal time, not modification time")
+    func pruneOrdersBySealTime() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let root = fixture.dir.appendingPathComponent("pruned")
+        try makeArchive(root, name: "run-a", sealedAt: 5000, fixture: fixture)
+        try makeArchive(root, name: "run-b", sealedAt: 1000, fixture: fixture)
+        try makeArchive(root, name: "run-c", sealedAt: 3000, fixture: fixture)
+        // No recorded seal time: its age is unknown, so it is kept and not counted.
+        try makeArchive(root, name: "run-legacy", sealedAt: nil, fixture: fixture)
+        try makeArchive(root, name: "run-current", sealedAt: 9000, fixture: fixture)
+        // Make mtime say the opposite: run-b newest.
+        try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: root.appendingPathComponent("run-b").path)
+
+        let outcome = EvidenceArchivePruner.prune(root: root, keep: 3, current: "run-current")
+
+        #expect(outcome.removed == ["run-b"])
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("run-legacy").path))
+    }
+
+    @Test("an archive whose state cannot be determined is kept")
+    func pruneKeepsUndeterminedArchives() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let root = fixture.dir.appendingPathComponent("pruned")
+        try makeArchive(root, name: "run-garbled", sealedAt: 1, fixture: fixture)
+        try Data("{".utf8).write(to: root.appendingPathComponent("run-garbled").appendingPathComponent("manifest.json"))
+        // A manifest that names another run is not this directory's record.
+        try makeArchive(root, name: "run-mismatch", sealedAt: 1, runID: "someone-else", fixture: fixture)
+        try makeArchive(root, name: "run-current", sealedAt: 9000, fixture: fixture)
+
+        let outcome = EvidenceArchivePruner.prune(root: root, keep: 1, current: "run-current")
+
+        #expect(outcome.removed.isEmpty)
+        #expect(outcome.failures.isEmpty)
+    }
+
+    @Test("a root that cannot be listed is reported, not a quiet no-op")
+    func pruneReportsListingFailure() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let file = fixture.dir.appendingPathComponent("not-a-directory")
+        try Data("x".utf8).write(to: file)
+
+        let outcome = EvidenceArchivePruner.prune(root: file, keep: 1, current: "run-a")
+
+        #expect(outcome.removed.isEmpty)
+        #expect(outcome.failures.count == 1)
+    }
+
+    @Test("a sealed archive refuses further records and a second seal, and its manifest stays as sealed")
+    func writeAfterSealIsRefused() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let first = observations(fixture, .survived)
+        try fixture.writer.record(first)
+        let reference = try fixture.writer.seal()
+        let manifest = fixture.writer.directory.appendingPathComponent(EvidenceArchiveCodec.manifestFileName)
+        let sealedBytes = try Data(contentsOf: manifest)
+        let observationsPath = fixture.writer.directory.appendingPathComponent("observations").path
+        let before = try FileManager.default.contentsOfDirectory(atPath: observationsPath)
+
+        #expect(throws: EvidenceArchiveError.self) { try fixture.writer.record(first) }
+        #expect(throws: EvidenceArchiveError.self) { try fixture.writer.seal() }
+        // A second writer for the same run ID is refused too: the manifest on disk is the seal.
+        let other = EvidenceArchiveWriter(
+            evidenceRoot: fixture.dir.appendingPathComponent("evidence"), runID: fixture.writer.runID,
+            plan: fixture.plan, policy: Self.policy
+        )
+        #expect(throws: EvidenceArchiveError.self) { try other.record(first) }
+
+        #expect(try Data(contentsOf: manifest) == sealedBytes)
+        #expect(ContentHash.of(sealedBytes) == reference.manifestHash)
+        let after = try FileManager.default.contentsOfDirectory(atPath: observationsPath)
+        #expect(Set(after) == Set(before))
+    }
+
     @Test("Without keep, or with a keep larger than the archive count, nothing is removed")
     func pruneWithoutPressure() throws {
         let fixture = try makeFixture()
         defer { fixture.cleanup() }
         let root = fixture.dir.appendingPathComponent("pruned")
-        try makeArchive(root, name: "run-a", age: 10)
-        try makeArchive(root, name: "run-b", age: 20)
+        try makeArchive(root, name: "run-a", sealedAt: 10, fixture: fixture)
+        try makeArchive(root, name: "run-b", sealedAt: 20, fixture: fixture)
         #expect(EvidenceArchivePruner.prune(root: root, keep: 5, current: "run-a").removed.isEmpty)
         #expect(EvidenceArchivePruner.prune(root: root, keep: 0, current: "run-a").removed.isEmpty)
     }
@@ -54,7 +161,7 @@ extension EvidenceArchiveTests {
         let fixture = try makeFixture()
         defer { fixture.cleanup() }
         let root = fixture.dir.appendingPathComponent("evidence")
-        try makeArchive(root, name: "run-old", age: 500)
+        try makeArchive(root, name: "run-old", sealedAt: 1, fixture: fixture)
         let observations = observations(fixture, .survived)
         try fixture.writer.record(observations)
         let report = makeReport(plan: fixture.plan, results: [try result(fixture, observations: observations)])

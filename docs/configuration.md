@@ -111,7 +111,7 @@ execution:
   # classified `noCoverage` from that map.
   selectCoveringTests: true
   # Swift packages (macOS) only. How many runs of the one-time per-test
-  # measurement above may be in flight at once; the default is 1. Each extra
+  # measurement above may be in flight at once (1 to 256); the default is 1. Each extra
   # run works on its own clone of the build products, so runs never share
   # coverage output, and the attribution has the same shape as the serial
   # one. Measured on the mutantkit package (3245 tests, 4 workers): 14m53s
@@ -185,9 +185,11 @@ reports: [console, xcode, stryker-json, html]
 # under `.mutantkit/evidence/` and nothing removes it by default (there is no
 # `clean` command; delete directories by hand if you prefer). `keep: N`
 # prunes after a run writes its own archive, leaving the newest N (the run's
-# own included); unset keeps every archive. Pruning removes only directories
-# that look like archives, and a report whose archive was pruned goes back to
-# Tier A. If archive writes fail, the run reports one operational issue with a
+# own included); unset keeps every archive. Pruning counts and removes only
+# sealed archives (those with a readable manifest), ordered by the seal time the
+# manifest records; an archive still being written, abandoned, or from before
+# seal times were recorded is always kept, so more than N directories can
+# remain. A report whose archive was pruned goes back to Tier A. If archive writes fail, the run reports one operational issue with a
 # count and warns on stderr once.
 # evidence:
 #   archive: true
@@ -214,6 +216,13 @@ cannot be interpreted.** `MUTANTKIT_WORKERS=abc` or an unrecognized
 falling back to the config file's or the built-in default — the same
 "fail loud, not quiet" contract a malformed `mutantkit.yml` itself
 already gets.
+
+**An explicit `null` on a list or scalar key is an error.** `exclude:` with
+every entry commented out, `parallel: ~` or `reports:` left empty is YAML
+`null`, and the loader rejects it instead of quietly using the default: omit
+the key to get the default. Only keys documented as optional (such as
+`project.scheme` or `execution.budget.maxMutants`) accept `null`, meaning "unset";
+a whole section left empty (`execution:`) still means its defaults.
 
 ## Configuration versioning
 

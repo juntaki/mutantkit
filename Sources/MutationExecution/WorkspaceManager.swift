@@ -192,38 +192,6 @@ public actor WorkspaceManager {
         self.scratchRoot = scratchRoot.resolvingSymlinksInPath().standardizedFileURL
         stagingRoot = self.scratchRoot
             .appendingPathComponent("\(Self.stagingDirectoryPrefix)\(UUID().uuidString)", isDirectory: true)
-
-        // Best-effort, and unconditional: this runs whether or not the
-        // caller ends up using `Configuration.execution.sharedModuleCache`
-        // at all, so every process that ever constructs a `WorkspaceManager`
-        // against a given scratch root -- `mutantkit run`, `reproduce`,
-        // `dry-run`, `SchemataChunkBuildProbe` alike -- starts from a
-        // provably empty shared module cache rather than one a previous
-        // invocation (possibly under a different toolchain) left behind.
-        // This is what keeps "the shared cache is stale from a prior run,
-        // or was built by a compiler version that no longer matches"
-        // outside this feature's own correctness surface entirely: there is
-        // no cross-invocation reuse to reason about, because nothing is
-        // *meant* to survive between invocations. "Best-effort" above is
-        // literal, not decorative: `try?` swallows the removal's own error
-        // rather than surfacing or logging it, so a failed wipe (permission
-        // denied, a file busy from something else touching the same path)
-        // is silently ignored, not merely unlikely. The directory is left
-        // absent afterwards -- `-Xswiftc -module-cache-path` creates it
-        // lazily on first use (confirmed empirically), so there is
-        // nothing useful to recreate here.
-        //
-        // This wipe is also unconditional in a second sense worth flagging
-        // here, not just at `sharedModuleCache`'s own doc comment: it is
-        // keyed on `scratchRoot` alone, which is stable (`<projectRoot>/
-        // .mutantkit`) rather than per-run, and it races a concurrent
-        // `WorkspaceManager` construction against the *same* project from a
-        // *different* destination's run -- see
-        // `ExecutionSettings.sharedModuleCache`'s doc comment for the full
-        // shape of that limitation.
-        try? FileManager.default.removeItem(
-            at: self.scratchRoot.appendingPathComponent(Self.moduleCacheDirectoryName, isDirectory: true)
-        )
     }
 
     /// The staged copy of the inputs belongs to this manager and goes with it.
@@ -262,31 +230,18 @@ public actor WorkspaceManager {
         "sbx_" + ContentHash.shortDigest(of: id, length: 20)
     }
 
-    /// Fixed name for the shared, run-scoped Clang/Swift module cache
-    /// directory every sandbox under one scratch root may point its build
-    /// at -- see `Configuration.execution.sharedModuleCache`. A literal
-    /// constant, not a hashed digest like `directoryName(for:)` above: there
-    /// is at most one of these per scratch root, so nothing about it needs
-    /// to be unique or unguessable, and a stable, greppable name makes it
-    /// easy to find on disk while debugging. Dot-prefixed so it reads
-    /// unmistakably as this manager's own infrastructure, never mistaken
-    /// for a mutant sandbox (`sbx_...`) or a products clone (`prd_...`).
-    public static let moduleCacheDirectoryName = ".module-cache"
+    /// Name prefix of every shared Clang/Swift module cache directory under a
+    /// scratch root (`Configuration.execution.sharedModuleCache`). The
+    /// directories themselves are owned by `SharedModuleCacheNamespace`, which
+    /// is the only writer and the only deleter; this type owns no cache.
+    /// Dot-prefixed so it never reads as a mutant sandbox (`sbx_...`) or a
+    /// products clone (`prd_...`).
+    public static let moduleCacheDirectoryPrefix = ".module-cache"
 
-    /// `moduleCacheDirectoryName` above, namespaced by a real toolchain
-    /// fingerprint (see `SharedModuleCacheFingerprint`) -- the real,
-    /// on-disk directory name `moduleCachePath(underScratchRoot:fingerprint:)`
-    /// resolves to. A second, independent layer of protection on top of
-    /// `init`'s own wipe-at-construction of the plain, unnamespaced
-    /// directory above: that wipe is `try?`-guarded best-effort and only
-    /// ever runs once, so it cannot by itself guarantee a toolchain change
-    /// (mid-session, or between two invocations that reuse a path) can
-    /// never collide with an old cache's own contents -- namespacing by
-    /// fingerprint makes that guarantee structural instead. The plain
-    /// directory name is still wiped, unchanged, purely for backward-
-    /// compatible cleanup of a cache directory an older, pre-fingerprint
-    /// version of this tool may have left behind; nothing writes there
-    /// going forward.
+    /// `moduleCacheDirectoryPrefix` namespaced by a real toolchain
+    /// fingerprint (see `SharedModuleCacheFingerprint`): the family every
+    /// run-private cache directory of that toolchain lives under
+    /// (`<family>-<runToken>/g<generation>`, see `SharedModuleCacheNamespace`).
     ///
     /// `fingerprint` is a short digest a caller already computed (see
     /// `SharedModuleCacheFingerprint.digest`), never re-derived here: this
@@ -294,11 +249,12 @@ public actor WorkspaceManager {
     /// call from a pure, synchronous, sandbox-path-only context as
     /// `directoryName(for:)`/`productsCloneDirectoryName(for:)` above.
     public static func moduleCacheDirectoryName(forFingerprint fingerprint: String) -> String {
-        ".module-cache-" + fingerprint
+        moduleCacheDirectoryPrefix + "-" + fingerprint
     }
 
-    /// Where the fingerprint-namespaced shared module cache lives under
-    /// `scratchRoot`.
+    /// The fingerprint family's directory name under `scratchRoot`; the
+    /// run-private directory a build actually uses is below it, from
+    /// `SharedModuleCacheNamespace.moduleCachePath(scratchRoot:workingDirectory:)`.
     ///
     /// The scratch root is always given, never guessed from a sandbox path:
     /// a workspace can sit several components inside its container (see

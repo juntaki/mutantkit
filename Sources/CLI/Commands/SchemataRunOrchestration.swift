@@ -262,7 +262,7 @@ enum SchemataRunOrchestration {
         // planned per target and only declares it in its own. Such files run isolated, per mutation.
         if inputs.invocation.kind == .xcodeProject || inputs.invocation.kind == .xcodeWorkspace {
             let mutatedFiles = Set(inputs.plan.mutations.map(\.file))
-            for (file, infos) in targetInfo where mutatedFiles.contains(file) && Set(infos.map(\.target)).count > 1 {
+            for (file, infos) in targetInfo where mutatedFiles.contains(file) && Set(infos.map { "\($0.projectIdentity)\u{0}\($0.target)" }).count > 1 {
                 targetInfo[file] = nil
                 filesOutsideBuild[file] = "the file is compiled by several targets that one scheme build compiles together"
             }

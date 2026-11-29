@@ -20,6 +20,10 @@ public enum ShardingError: Error, Equatable, CustomStringConvertible {
     /// Shards executed under different as-configured settings (timeouts,
     /// verification policy, ...), so their verdicts are not comparable.
     case runtimeConfigurationMismatch(String, String)
+    /// Shards recorded different requested execution strategies.
+    /// `reportIndexes` are the positions of the reports that differ from the
+    /// first report that recorded one.
+    case executionShapeMismatch(field: String, reportIndexes: [Int])
 
     public var description: String {
         switch self {
@@ -52,6 +56,9 @@ public enum ShardingError: Error, Equatable, CustomStringConvertible {
             "Shards were produced by different execution implementations (\(a) and \(b))."
         case let .runtimeConfigurationMismatch(a, b):
             "Shards ran under different execution settings (\(a) and \(b)); their verdicts are not comparable."
+        case let .executionShapeMismatch(field, indexes):
+            "Shards were executed differently: report(s) at position \(indexes.map(String.init).joined(separator: ", ")) " +
+                "disagree with the first recording report on \(field), so their results are not one run's."
         }
     }
 }
@@ -189,6 +196,7 @@ public enum PlanSharding {
         }
 
         try validateShardIdentity(reports: reports, plan: plan)
+        let execution = try mergedExecutionShape(of: reports)
 
         // Deduplicated by `MutationID`, not by `ResultLedger`'s own
         // `PlannedMutationRef` key: each shard's `MutationPlan.workUnitID`
@@ -238,6 +246,8 @@ public enum PlanSharding {
             baseline: baseline,
             ledger: ledger,
             integrity: integrity,
+            batchExecution: execution.batch,
+            executionStrategy: execution.strategy,
             operationalIssues: reports.flatMap(\.operationalIssues)
         )
     }

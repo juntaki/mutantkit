@@ -283,23 +283,22 @@ public enum QualityGate {
         return violations
     }
 
-    /// How one configured regression axis relates the current run to the
-    /// baseline. (A baseline whose scope shares nothing with the current run
-    /// is `.baselineIncompatible` for every axis at once and is reported
-    /// before any axis is looked at.) Explicit so "could not compare" can never be spelled as
-    /// "no drop": every case either yields a number or a violation.
-    enum AxisComparison: Equatable {
-        case comparable(current: Double, prior: Double)
-        case unavailable(String)
-    }
-
-    /// Both scores compared against their own counterpart in the baseline,
-    /// with the baseline narrowed to the mutated files the two reports share (scope evidence taken
-    /// from the reports' own results, not from the caller or a shell
-    /// heuristic; plan IDs are deliberately not compared, so a baseline from
-    /// an earlier commit stays usable). Identical scopes — the normal case —
-    /// reduce to the whole-report score. A regression policy that cannot be
-    /// answered is a violation, never a pass.
+    /// Both scores compared against their own counterpart in the baseline, twice:
+    ///
+    /// 1. On the shared set: the mutants (by `MutationID`) present in both
+    ///    reports, on both sides. Added or removed mutants cannot move this
+    ///    number, so a run that adds many easily-killed mutants cannot hide a
+    ///    drop on what the baseline also measured.
+    /// 2. Current in full against the baseline narrowed to the mutated files
+    ///    both reports share, so a weak addition (a new file, or new mutants
+    ///    in a shared file) still lowers the score instead of being ignored.
+    ///
+    /// Each configured axis must stay within `maximumDrop` on both. Scope
+    /// evidence comes from the reports' own results, not from the caller or a
+    /// shell heuristic; plan IDs are deliberately not compared, so a baseline
+    /// from an earlier commit stays usable. Identical scopes — the normal
+    /// case — reduce both to the whole-report score. A regression policy that
+    /// cannot be answered is a violation, never a pass.
     private static func regressionViolations(
         report: RunReport,
         baseline: RunReport,
@@ -307,53 +306,65 @@ public enum QualityGate {
     ) -> [QualityGateViolation] {
         let currentFiles = Set(report.results.map(\.point.file))
         let baselineFiles = Set(baseline.results.map(\.point.file))
-        let common = currentFiles.intersection(baselineFiles)
-        // The current report counts in full, so a weak new file lowers the
-        // score instead of being ignored. As with any whole-report score, a
-        // strong new file can dilute a regression in an existing one; that
-        // limit predates this comparison. Only the baseline is narrowed, to
-        // the files the current run also mutated.
-        let currentScore = MutationScore.tally(report.results.map(\.outcome))
-        let baselineScore = MutationScore.tally(baseline.results.filter { common.contains($0.point.file) }.map(\.outcome))
+        let commonFiles = currentFiles.intersection(baselineFiles)
+        let currentIDs = Set(report.results.map(\.id))
+        let baselineIDs = Set(baseline.results.map(\.id))
+        let sharedIDs = currentIDs.intersection(baselineIDs)
+
+        if !currentIDs.isEmpty, !baselineIDs.isEmpty, commonFiles.isEmpty || sharedIDs.isEmpty {
+            return [QualityGateViolation(
+                kind: .baselineIncompatible,
+                detail: "Regression checks cannot be answered: current and baseline reports mutated no file or mutant in common."
+            )]
+        }
+
+        let sharedCurrent = MutationScore.tally(report.results.filter { sharedIDs.contains($0.id) }.map(\.outcome))
+        let sharedBaseline = MutationScore.tally(baseline.results.filter { sharedIDs.contains($0.id) }.map(\.outcome))
+        let fullCurrent = MutationScore.tally(report.results.map(\.outcome))
+        let fileBaseline = MutationScore.tally(baseline.results.filter { commonFiles.contains($0.point.file) }.map(\.outcome))
+        let added = currentIDs.count - sharedIDs.count
+        let removed = baselineIDs.count - sharedIDs.count
+        let setNote = "\(sharedIDs.count) shared, \(added) added, \(removed) removed mutant(s)"
 
         let axes: [(label: String, value: KeyPath<MutationScore, Double?>)] = [
             ("Tested", \.tested),
             ("Effective", \.effective)
         ]
 
-        if !currentFiles.isEmpty, !baselineFiles.isEmpty, common.isEmpty {
-            return [QualityGateViolation(
-                kind: .baselineIncompatible,
-                detail: "Regression checks cannot be answered: current and baseline reports mutated no file in common."
-            )]
-        }
-
         return axes.flatMap { axis -> [QualityGateViolation] in
-            let comparison: AxisComparison
-            if let current = currentScore[keyPath: axis.value],
-               let prior = baselineScore[keyPath: axis.value] {
-                comparison = .comparable(current: current, prior: prior)
-            } else {
-                comparison = .unavailable("no denominator in the current report, the baseline, or both")
-            }
-            switch comparison {
-            case let .unavailable(reason):
+            guard let current = sharedCurrent[keyPath: axis.value],
+                  let prior = sharedBaseline[keyPath: axis.value],
+                  let fullNow = fullCurrent[keyPath: axis.value],
+                  let fullPrior = fileBaseline[keyPath: axis.value] else {
                 return [QualityGateViolation(
                     kind: .regressionUnavailable,
-                    detail: "\(axis.label) regression check cannot be answered: \(reason)."
-                )]
-            case let .comparable(current, prior):
-                let drop = prior - current
-                guard drop > maximumDrop else { return [] }
-                return [QualityGateViolation(
-                    kind: .scoreRegression,
-                    detail: String(
-                        format: "%@ Mutation Score dropped %.2f%% versus baseline (%.2f%% -> %.2f%%); configured maximum drop is %.2f%%.",
-                        axis.label, drop * 100, prior * 100, current * 100, maximumDrop * 100
-                    )
+                    detail: "\(axis.label) regression check cannot be answered: "
+                        + "no denominator in the current report, the baseline, or the mutants they share."
                 )]
             }
+            var found: [QualityGateViolation] = []
+            if prior - current > maximumDrop {
+                found.append(drop(axis.label, scope: "on mutants present in both reports (\(setNote))",
+                                  prior: prior, current: current, maximumDrop: maximumDrop))
+            }
+            if fullPrior - fullNow > maximumDrop {
+                found.append(drop(axis.label, scope: "including added mutants (\(setNote))",
+                                  prior: fullPrior, current: fullNow, maximumDrop: maximumDrop))
+            }
+            return found
         }
+    }
+
+    private static func drop(
+        _ label: String, scope: String, prior: Double, current: Double, maximumDrop: Double
+    ) -> QualityGateViolation {
+        QualityGateViolation(
+            kind: .scoreRegression,
+            detail: String(
+                format: "%@ Mutation Score dropped %.2f%% versus baseline %@ (%.2f%% -> %.2f%%); configured maximum drop is %.2f%%.",
+                label, (prior - current) * 100, scope, prior * 100, current * 100, maximumDrop * 100
+            )
+        )
     }
 
     /// Survivors present now and absent from the baseline. Compared by

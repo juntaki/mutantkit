@@ -52,7 +52,7 @@ each carry their own `schemaVersion` — see
 | `result` | 2 | `report.json` (written by `mutantkit run`), a.k.a. `RunReport` | object |
 | `schemataPlan` | 2 | The schemata-mode execution plan (`SchemataPlan`), internal to schemata execution | object |
 | `agentEvidenceReport` | 1 | `mutantkit inspect --json` (`AgentEvidenceReport`) | object |
-| `runHistoryRecord` | 1 | `mutantkit history --json` (`RunHistoryRecord`) | **bare array**, per-element `schemaVersion` |
+| `runHistoryRecord` | 2 | `mutantkit history --json` (`RunHistoryRecord`; v2 adds `runID`, `workUnitID` and `scope`: `whole`, `diff`, `partial` or `unknown`) | **bare array**, per-element `schemaVersion`; a record written before v2 is still listed with `scope: "unknown"` |
 | `operatorCatalogEntry` | 2 | `mutantkit operator-catalog --json` (`OperatorCatalogEntry`) | **bare array** with no operator ID given (per-element `schemaVersion`); a single **object** when an operator ID is given |
 | `qualityGateResult` | 1 | `mutantkit gate --json` (`QualityGateResult`) | object |
 | `buildDiagnosis` | 1 | `mutantkit doctor --json` (`BuildDiagnosis`) | object |
@@ -70,7 +70,11 @@ each carry their own `schemaVersion` — see
 `trustworthy` is fail-closed: `true` only when the stored `integrity.passed` is
 true, no check failed, and every required check (`report.results`,
 `plan.identity`, `plan.mutationIDs`, `result.identity`, `result.provenance`,
-`integrity.recompute`, `score.recompute`) was verifiable and passed. The new
+`baseline.consistency`, `integrity.recompute`, `score.recompute`) was
+verifiable and passed. `baseline.consistency` refuses a report whose baseline
+record contradicts it: a failed baseline with a passing integrity, no
+`baselineMismatch` violation or a stored score, or a passing baseline with a
+`baselineMismatch` violation. The new
 `trustStatus` says which case applies: `trustworthy`, `mismatch` (a check
 failed, or the stored integrity did not pass; exit code `2`) or
 `notFullyVerified` (nothing failed but a required check could not be verified,
@@ -81,7 +85,11 @@ checks are not verifiable and a clean report is `notFullyVerified`, never
 `trustworthy`. A mismatch outranks `notFullyVerified`. A report whose results were verified by an
 older verifier version than the current one is also `notFullyVerified` (exit
 code `5`), even with `--plan`: `result.provenance` is then not verifiable,
-because a report cannot be re-judged without its observations. The required
+because a report cannot be re-judged without its observations. `plan.identity`
+also compares the report's `workUnitID` and `configurationHash` with the plan's:
+a shard's report fails against the whole plan (or another shard), a report run
+under another configuration of the same work unit fails, and a report that never
+recorded either is `notFullyVerified`, never accepted. The required
 checks are not relaxed for it; `trust` prints "report was produced by an older
 verifier" with the versions and says to re-run for a verifiable report.
 `trustworthy` therefore means "every required check re-verified". That is a

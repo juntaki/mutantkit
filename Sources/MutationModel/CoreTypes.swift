@@ -186,7 +186,7 @@ public enum SchemaVersion {
     /// that only understands `AgentEvidenceReport` v1 must not be misled by
     /// a version bump that actually belongs to `RunHistoryRecord`.
     public static let agentEvidenceReport = 1
-    public static let runHistoryRecord = 1
+    public static let runHistoryRecord = 2
     public static let operatorCatalogEntry = 2
     public static let qualityGateResult = 1
     public static let buildDiagnosis = 1

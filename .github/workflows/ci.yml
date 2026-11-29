@@ -80,6 +80,12 @@ jobs:
         run: swiftlint lint --strict --config .swiftlint.yml Sources Tests
       - name: SwiftFormat (check only)
         run: swiftformat --lint --config .swiftformat .
+      # Release-path verifier regression guard: release.yml only runs on a tag,
+      # so a broken Scripts/verify-release-package.sh would otherwise surface at
+      # release time. The selftest needs macOS clang/libtool/lipo (hence this
+      # job rather than the ubuntu `matrix` job) and takes seconds.
+      - name: verify-release-package selftest
+        run: Scripts/verify-release-package-selftest.sh
 
   # Cognitive-complexity gate. SwiftLint caps `cyclomatic_complexity`
   # (error: 25, see .swiftlint.yml) but ships no cognitive-complexity rule

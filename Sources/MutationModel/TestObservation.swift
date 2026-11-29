@@ -120,6 +120,11 @@ public struct TestRunResult: Codable, Sendable {
     /// when the whole selection ran as one invocation. It is the witness the verifier and any
     /// confirmation must re-check, and the only test a verified detection may credit.
     public let witnessTest: String?
+    /// The selected tests a scheduling wrapper ran to completion, in the order it ran them, before the
+    /// run this result describes (the witness, or the budget expiry); every selected test when all
+    /// passed. `nil` when the selection ran as one invocation. Optional so a record written before it
+    /// existed still decodes.
+    public let precedingAttempts: [TestAttemptEvidence]?
     /// Present only when `status == .crashed` was inferred from a fixed diagnostic line the test
     /// runner itself printed, because the structured outputs (exit status, xunit) could not record the
     /// crash. It is an observation, never a verdict: a crash that carries it must be independently
@@ -153,6 +158,7 @@ public struct TestRunResult: Codable, Sendable {
         timeoutOrigin: TimeoutOrigin? = nil,
         timeoutLimitSeconds: Double? = nil,
         witnessTest: String? = nil,
+        precedingAttempts: [TestAttemptEvidence]? = nil,
         crashProvenance: CrashProvenance? = nil,
         cleanupVerified: Bool,
         cleanupDiagnosis: String? = nil
@@ -168,6 +174,7 @@ public struct TestRunResult: Codable, Sendable {
         self.timeoutOrigin = timeoutOrigin
         self.timeoutLimitSeconds = timeoutLimitSeconds
         self.witnessTest = witnessTest
+        self.precedingAttempts = precedingAttempts
     }
 
     /// This result with the limit its timed-out process ran under recorded. A no-op unless the result is a
@@ -178,16 +185,17 @@ public struct TestRunResult: Codable, Sendable {
         return TestRunResult(
             status: status, summary: summary, command: command, resultArtifactPath: resultArtifactPath,
             diagnosis: diagnosis, timeoutOrigin: timeoutOrigin, timeoutLimitSeconds: seconds, witnessTest: witnessTest,
+            precedingAttempts: precedingAttempts,
             crashProvenance: crashProvenance, cleanupVerified: cleanupVerified, cleanupDiagnosis: cleanupDiagnosis
         )
     }
 
-    /// This result, attributed to the one selected test that produced it.
-    public func witnessed(by onlyTestingArgument: String) -> TestRunResult {
+    /// This result, attributed to the one selected test that produced it, after `attempts` earlier tests.
+    public func witnessed(by onlyTestingArgument: String, after attempts: [TestAttemptEvidence]? = nil) -> TestRunResult {
         TestRunResult(
             status: status, summary: summary, command: command, resultArtifactPath: resultArtifactPath,
             diagnosis: diagnosis, timeoutOrigin: timeoutOrigin, timeoutLimitSeconds: timeoutLimitSeconds,
-            witnessTest: onlyTestingArgument,
+            witnessTest: onlyTestingArgument, precedingAttempts: attempts,
             crashProvenance: crashProvenance, cleanupVerified: cleanupVerified, cleanupDiagnosis: cleanupDiagnosis
         )
     }

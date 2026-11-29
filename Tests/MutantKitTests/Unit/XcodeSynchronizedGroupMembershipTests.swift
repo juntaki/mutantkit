@@ -90,7 +90,7 @@ struct XcodeImplicitDependencyTests {
         let memberships = try XcodeTargetResolver.parseTargetMemberships(
             pbxprojData: Data(pbxproj.utf8), pbxprojPath: "App.xcodeproj/project.pbxproj"
         )
-        let byName = Dictionary(uniqueKeysWithValues: memberships.map { ($0.name, $0.dependencies) })
+        let byName = Dictionary(uniqueKeysWithValues: memberships.map { ($0.name, $0.linkedDependencies) })
         #expect(byName["LibTests"] == ["Lib"], "\(byName)")
         #expect(byName["Lib"] == [])
     }

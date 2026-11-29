@@ -4,56 +4,41 @@ import MutationExecution
 public extension SimulatorPool {
     // MARK: - Worker-pool cloning
 
-    /// Every MutantKit-created clone's name carries this prefix, so a later
-    /// run can find exactly the clones this tool created and nothing else,
-    /// regardless of what a developer has named their own simulators.
-    /// `simctl clone`'s new-name argument accepts any string; nothing about
-    /// this prefix is special to CoreSimulator, it is purely a convention
-    /// this type imposes and later greps for.
-    ///
-    /// Every clone's name also embeds the PID of the process that created
-    /// it (`ownedCloneLabel(_:)`), so `cleanupOrphanClones()` can tell a
-    /// clone that belongs to a *currently running* MutantKit process (do
-    /// not touch — it may still be mid-test) apart from one whose owning
-    /// process is confirmed dead (safe to sweep). Without this, a global
-    /// sweep by name prefix alone could delete a concurrently-running run's
-    /// live devices — see `parseOwnerPID(fromCloneName:)`.
+    /// Prefix of every clone name this tool creates. A naming convention only: it
+    /// is never evidence of ownership. A device is ours only if `SimulatorCloneLedger`
+    /// recorded its creation (exact unique name, and UDID once verified).
     static let clonePrefix = "mutantkit-clone-"
 
-    /// Builds the full label passed to `cloneDevice(from:label:)`, embedding
-    /// this process's PID ahead of the caller-supplied, human-readable
-    /// suffix. Format: `<pid>-<suffix>`. Parsed back by
-    /// `parseOwnerPID(fromCloneName:)`.
-    private static func ownedCloneLabel(_ suffix: String) -> String {
-        "\(ProcessInfo.processInfo.processIdentifier)-\(suffix)"
-    }
+    /// How long an unbound record (clone intent, device never seen) is kept before recovery
+    /// concludes the clone was never created: `simctl clone` can outlive a killed client.
+    static let unboundRecordGraceSeconds: TimeInterval = 600
 
-    /// Recovers the owning process's PID from a clone's full device name
-    /// (`clonePrefix` + `ownedCloneLabel(_:)`'s output), if the name is
-    /// shaped as this pool itself would have produced it. A clone name that
-    /// does not parse (e.g. hand-created, or from a version of this tool
-    /// predating PID-embedding) is treated as ownerless — `cleanupOrphanClones`
-    /// still sweeps it, matching this method's only caller's own fallback.
-    internal static func parseOwnerPID(fromCloneName name: String) -> Int32? {
-        guard name.hasPrefix(clonePrefix) else { return nil }
-        let remainder = name.dropFirst(clonePrefix.count)
-        guard let dashIndex = remainder.firstIndex(of: "-") else { return nil }
-        return Int32(remainder[remainder.startIndex ..< dashIndex])
-    }
+    /// What `recoverAbandonedClones()` did.
+    struct CloneRecoveryReport: Sendable, Equatable {
+        /// UDIDs of abandoned clones that were deleted.
+        public var deleted: [String] = []
+        /// Anything left undone, with the reason; the records are kept for a later run.
+        public var failures: [String] = []
+        /// Records of clones whose device has not appeared yet and are too recent to give
+        /// up on (the service may still be creating them); kept for a later run.
+        public var pending: [String] = []
 
-    /// `kill(pid, 0) == 0` means alive and signalable; `errno == EPERM` means
-    /// alive but owned by another user, e.g. root. Used only for clone-owner
-    /// liveness; `RunIsolationLock` no longer guesses liveness from PIDs (the
-    /// kernel-held `flock` is its ownership).
-    private static func processIsAlive(_ pid: Int32) -> Bool {
-        if kill(pid, 0) == 0 { return true }
-        return errno == EPERM
+        public init() {}
     }
 
     enum SimulatorCloneError: Error, CustomStringConvertible, Sendable {
         case cloneFailed(source: String, detail: String)
         case cloneNotFound(udid: String)
         case bootFailed(udid: String, detail: String)
+        /// The ownership record could not be opened or written; no clone was attempted
+        /// (or, after creation, it was removed by its recorded name).
+        case ownershipUnavailable(detail: String)
+        /// `simctl clone` reported a UDID whose device does not carry the unique name
+        /// this clone was registered under, so it is not proven ours and is left alone.
+        case cloneIdentityMismatch(udid: String, expectedName: String)
+        /// A failed provision could not fully undo itself. The undeleted clones stay in
+        /// the ownership ledger and are removed by the next `recoverAbandonedClones()`.
+        case rollbackIncomplete(cause: String, undeleted: [String], baseRestored: Bool)
 
         public var description: String {
             switch self {
@@ -63,6 +48,13 @@ public extension SimulatorPool {
                 "simctl clone reported UDID \(udid), but it does not appear in `simctl list` afterward."
             case let .bootFailed(udid, detail):
                 "Clone \(udid) could not be booted: \(detail)"
+            case let .ownershipUnavailable(detail):
+                "Could not record simulator clone ownership: \(detail)"
+            case let .cloneIdentityMismatch(udid, expectedName):
+                "simctl clone reported UDID \(udid), but that device is not named \(expectedName); left untouched."
+            case let .rollbackIncomplete(cause, undeleted, baseRestored):
+                "\(cause); rollback incomplete (undeleted clones: \(undeleted.isEmpty ? "none" : undeleted.joined(separator: ", ")), "
+                    + "base \(baseRestored ? "restored" : "NOT restored"))"
             }
         }
     }
@@ -77,7 +69,16 @@ public extension SimulatorPool {
     /// cloning and booting are kept as separate steps for the same reason
     /// leasing and booting already are (see this type's own doc comment).
     func cloneDevice(from source: SimulatorDevice, label: String) async throws -> SimulatorDevice {
-        let name = "\(Self.clonePrefix)\(label)"
+        let ledger = try openedCloneLedger()
+        let name = ledger.nextName(prefix: Self.clonePrefix, label: label)
+        // Durable before the clone exists: whatever happens next (cancellation, lost or
+        // truncated stdout, a crash), the unique name identifies the device as ours.
+        do {
+            try ledger.register(name: name, sourceUDID: source.udid)
+        } catch {
+            throw SimulatorCloneError.ownershipUnavailable(detail: "\(error)")
+        }
+
         let result: ProcessResult
         do {
             result = try await runProcess(
@@ -85,66 +86,132 @@ public extension SimulatorPool {
                 workingDirectory, timeoutSeconds
             )
         } catch is CancellationError {
+            // The client was killed; the service may still finish the clone.
+            _ = await reclaimUncancelled(name: name, in: ledger)
             throw CancellationError()
         } catch {
+            _ = await reclaimUncancelled(name: name, in: ledger)
             throw SimulatorCloneError.cloneFailed(source: source.udid, detail: "\(error)")
         }
 
         guard result.succeededWithCompleteOutput else {
+            // Only a clean, complete non-zero exit proves nothing was created.
+            let definitive = !result.timedOut && result.terminatingSignal == nil && result.outputComplete
+            let reclaimed = await reclaimUncancelled(name: name, in: ledger, absentMeansGone: definitive)
             throw SimulatorCloneError.cloneFailed(
                 source: source.udid,
                 detail: OutputRedactor.redactAndTruncate(result.combinedOutput, limit: 400)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
+                    + (reclaimed ? "" : " (a clone named \(name) may remain; recorded for recovery)")
             )
         }
 
-        let newUDID = String(decoding: result.standardOutput, as: UTF8.self)
+        let reported = String(decoding: result.standardOutput, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Force a fresh `simctl list` — the clone did not exist at the
-        // last load, and a stale cache would report it missing forever.
-        //
-        // The clone exists on disk from here on, but no caller has its UDID yet
-        // (the worker-pool rollback only knows clones this method returned). So
-        // any failure below deletes it before rethrowing, or it would leak.
+        // Force a fresh `simctl list` — the clone did not exist at the last load.
+        // The reported UDID is trusted only once the catalog shows a device with that
+        // UDID *and* the unique name registered above. If the catalog is unavailable
+        // the clone stays recorded by name (recovered next run); an unverified string
+        // is never deleted.
         invalidate()
         do {
             try await loadIfNeeded()
         } catch {
-            await deleteUncancelled(udid: newUDID)
+            if error is CancellationError { _ = await reclaimUncancelled(name: name, in: ledger) }
             throw error
         }
 
-        guard let device = devices.first(where: { $0.udid == newUDID }) else {
-            await deleteUncancelled(udid: newUDID)
-            throw SimulatorCloneError.cloneNotFound(udid: newUDID)
+        guard let device = devices.first(where: { $0.udid == reported && $0.name == name }) else {
+            let udidExists = devices.contains { $0.udid == reported }
+            _ = await reclaimUncancelled(name: name, in: ledger)
+            throw udidExists
+                ? SimulatorCloneError.cloneIdentityMismatch(udid: reported, expectedName: name)
+                : SimulatorCloneError.cloneNotFound(udid: reported)
+        }
+        do {
+            try ledger.bind(name: name, udid: device.udid)
+        } catch {
+            _ = await reclaimUncancelled(name: name, in: ledger)
+            throw SimulatorCloneError.ownershipUnavailable(detail: "\(error)")
         }
         return device
     }
 
-    /// Boots `udid` again (up to three attempts) without consulting the catalog.
-    func restoreBase(udid: String) async {
-        for attempt in 0 ..< 3 {
-            if attempt > 0 { try? await Task.sleep(for: .seconds(2)) }
-            if (try? await attemptBoot(udid: udid, bootTimeoutSeconds: 90)) != nil { return }
+    internal func openedCloneLedger() throws -> SimulatorCloneLedger {
+        if let cloneLedger { return cloneLedger }
+        do {
+            let opened = try SimulatorCloneLedger.open(directory: cloneLedgerDirectory)
+            cloneLedger = opened
+            return opened
+        } catch {
+            throw SimulatorCloneError.ownershipUnavailable(detail: "\(error)")
         }
     }
 
-    /// Rollback delete that still runs when the calling task is cancelled: the
-    /// work is an unstructured `Task` (it does not inherit the cancellation), so
-    /// the process supervisor does not kill `simctl delete` on arrival and leak
-    /// the device. Failures are ignored — this only ever runs on an error path.
-    func deleteUncancelled(udid: String) async {
-        await Task { try? await self.deleteDevice(udid: udid) }.value
+    /// Ends this pool's ownership session: its lock is released at once (not at some later
+    /// deallocation), and a session with no clone records leaves no files behind. Clones
+    /// still recorded become recoverable by the next run's `recoverAbandonedClones()`.
+    func endCloneSession() {
+        cloneLedger = nil
     }
 
-    /// Deletes a device via `simctl delete`. The caller is responsible for
-    /// only ever passing a UDID this pool itself created (`cloneDevice`) —
-    /// this method has no way to verify that and does not try to; see
-    /// `releaseWorkerPool`/`cleanupOrphanClones`, the two call sites that
-    /// actually enforce the `clonePrefix` naming convention before ever
-    /// reaching here.
-    func deleteDevice(udid: String) async throws {
+    /// Removes whatever device carries the registered unique `name` (and then its
+    /// record), running even when the calling task is cancelled. `false` = could not
+    /// confirm (catalog or delete failed): the record is kept so recovery finds it.
+    ///
+    /// No device found only retires the record when `absentMeansGone`: after a killed or
+    /// timed-out `simctl clone` the service may still register the clone a moment later, so
+    /// the record stays and recovery drops it once the device is confirmed absent.
+    internal func reclaimUncancelled(
+        name: String, in ledger: SimulatorCloneLedger, absentMeansGone: Bool = false
+    ) async -> Bool {
+        await Task { await self.reclaim(name: name, in: ledger, absentMeansGone: absentMeansGone) }.value
+    }
+
+    private func reclaim(name: String, in ledger: SimulatorCloneLedger, absentMeansGone: Bool) async -> Bool {
+        invalidate()
+        do { try await loadIfNeeded() } catch { return false }
+        let matches = devices.filter { $0.name == name }
+        if matches.isEmpty, !absentMeansGone { return false }
+        for device in matches {
+            do { try await deleteDevice(udid: device.udid) } catch { return false }
+        }
+        do { try ledger.remove(name: name) } catch { return false }
+        return true
+    }
+
+    /// Boots `udid` again (up to three attempts) without consulting the catalog.
+    /// `false` = it could not be booted.
+    internal func restoreBase(udid: String) async -> Bool {
+        for attempt in 0 ..< 3 {
+            if attempt > 0 { try? await Task.sleep(for: .seconds(2)) }
+            if (try? await attemptBoot(udid: udid, bootTimeoutSeconds: 90)) != nil { return true }
+        }
+        return false
+    }
+
+    /// Deletes a device this pool's ledger proves it created, and its record.
+    /// Rollback uses `deleteUncancelled`, which runs even when the caller is cancelled.
+    internal func deleteOwnedClone(udid: String) async throws {
+        guard let ledger = cloneLedger, let record = ledger.all.first(where: { $0.udid == udid }) else {
+            throw SimulatorPoolError.notOwnedClone(udid: udid)
+        }
+        try await deleteDevice(udid: udid)
+        // A record that outlives its device is dropped by the next recovery.
+        try? ledger.remove(name: record.name)
+    }
+
+    /// `deleteOwnedClone` as an unstructured `Task`, so the process supervisor does not
+    /// kill `simctl delete` on a cancelled caller and leak the device. `false` = not deleted.
+    internal func deleteUncancelled(udid: String) async -> Bool {
+        await Task { (try? await self.deleteOwnedClone(udid: udid)) != nil }.value
+    }
+
+    /// Raw `simctl delete`. It cannot tell whose device this is: every caller
+    /// (`deleteOwnedClone`, `reclaim`, `recoverAbandonedClones`) must already hold
+    /// ledger proof of creation. Not part of the public surface.
+    internal func deleteDevice(udid: String) async throws {
         guard !leased.contains(udid) else {
             throw SimulatorPoolError.deviceIsLeased(udid: udid)
         }
@@ -206,7 +273,7 @@ public extension SimulatorPool {
     /// reporting it" requirement this feature is held to. Every clone
     /// already created before the failure is deleted before the error
     /// propagates, so a failed provision leaves no orphaned clones behind
-    /// for `cleanupOrphanClones` to find on some later, unrelated run. If
+    /// for `recoverAbandonedClones` to find on some later, unrelated run. If
     /// `base` itself had to be shut down to make cloning possible, this
     /// method always attempts to reboot it before returning or throwing —
     /// a caller must never be left with a `base` this method quietly put
@@ -247,7 +314,7 @@ public extension SimulatorPool {
                 }
             }
             for index in 1 ..< count {
-                let clone = try await cloneDevice(from: base, label: Self.ownedCloneLabel("worker\(index)-\(UUID().uuidString.prefix(8))"))
+                let clone = try await cloneDevice(from: base, label: "worker\(index)")
                 // Recorded *before* `prepare`, not after: a boot failure
                 // must still roll this clone back. Appending only on
                 // success left a booted-but-failed clone permanently
@@ -263,42 +330,45 @@ public extension SimulatorPool {
         } catch {
             // The rollback runs uncancelled (see `deleteUncancelled`): a cancelled
             // provision must still reboot `base` and delete its clones.
+            var baseRestored = true
             if wasBaseBooted {
                 // By UDID, with no catalog reload: if `simctl list` is what failed,
                 // `prepare` would fail the same way and leave `base` shut down.
-                await Task { await self.restoreBase(udid: base.udid) }.value
+                baseRestored = await Task { await self.restoreBase(udid: base.udid) }.value
             }
-            // Roll back every clone this call itself created — never
-            // `base`, and never a clone some other, unrelated call created
-            // (provisioned only ever contains this call's own additions
-            // past index 0).
-            for created in provisioned.dropFirst() {
-                await deleteUncancelled(udid: created.udid)
+            // Only this call's own clones (past index 0), each proven by the ledger.
+            var undeleted: [String] = []
+            for created in provisioned.dropFirst() where !(await deleteUncancelled(udid: created.udid)) {
+                undeleted.append(created.udid)
             }
-            throw error
+            if undeleted.isEmpty, baseRestored { throw error }
+            if error is CancellationError {
+                // Cancellation stays cancellation; the leftovers are still in the ledger.
+                FileHandle.standardError.write(Data(
+                    ("warning: cancelled simulator provisioning left clone(s) \(undeleted) / base restored: "
+                        + "\(baseRestored); the next run removes the clones\n").utf8
+                ))
+                throw error
+            }
+            throw SimulatorCloneError.rollbackIncomplete(
+                cause: "\(error)", undeleted: undeleted, baseRestored: baseRestored
+            )
         }
 
         return provisioned
     }
 
-    /// Deletes every clone `provisionWorkerPool` created — every element
-    /// of `devices` except `base` itself, which this method never deletes
-    /// regardless of what is passed. Best-effort per device: one failed
-    /// deletion is recorded and every other deletion still proceeds,
-    /// rather than aborting the whole cleanup — an orphaned clone
-    /// `cleanupOrphanClones` will find on the next run is a far cheaper
-    /// failure mode than leaving nine other clones undeleted because the
-    /// tenth failed.
+    /// Deletes every clone of `devices` this pool's ledger proves it created — never
+    /// `base`, and never a device it cannot prove (those are reported as failures, not
+    /// deleted). Best-effort per device: one failure does not stop the rest.
     ///
-    /// Returns the UDIDs that failed to delete, for the caller to log —
-    /// never thrown, since cleanup failing is not this run's own result to
-    /// fail on.
+    /// Returns the UDIDs that were not deleted, for the caller to log.
     @discardableResult
     func releaseWorkerPool(_ devices: [SimulatorDevice], base: SimulatorDevice) async -> [String] {
         var failures: [String] = []
         for device in devices where device.udid != base.udid {
             do {
-                try await deleteDevice(udid: device.udid)
+                try await deleteOwnedClone(udid: device.udid)
             } catch {
                 failures.append(device.udid)
             }
@@ -306,58 +376,46 @@ public extension SimulatorPool {
         return failures
     }
 
-    /// Finds and deletes every simulator already on this machine whose
-    /// name carries `clonePrefix` **and** whose embedded owning PID
-    /// (`parseOwnerPID(fromCloneName:)`) is confirmed dead — orphans left
-    /// behind by a process that was killed before `releaseWorkerPool` ever
-    /// ran (a crash, a `SIGKILL`, a forced quit).
+    /// Deletes the clones of sessions whose owning process is gone (crash, `SIGKILL`,
+    /// forced quit) — and only those: each session's clones are listed in its ledger, its
+    /// owner is dead because the kernel released its lock, and a record deletes a device
+    /// only if the fresh `simctl list` shows that exact unique name (and the recorded UDID).
+    /// A device matching no record is never touched, whatever it is called. If the
+    /// catalog cannot be read nothing is deleted and every record is kept.
     ///
-    /// Deliberately does **not** delete a clone whose owning PID is still
-    /// alive: that clone belongs to a concurrently-running MutantKit
-    /// process (a different project, or the same project on a different
-    /// destination) that may still be mid-test against it. Without this
-    /// check, a global sweep by name prefix alone could delete another
-    /// live run's devices out from under it — found by adversarial review
-    /// of this exact method before it shipped. A clone name that does not
-    /// parse as this pool's own PID-embedding format (e.g. hand-created,
-    /// or produced by a version of this tool that predates PID-embedding)
-    /// is still swept, since there is no owner to check aliveness against.
-    ///
-    /// Intended to be called once, early, by any entry point that is about
-    /// to provision a fresh worker pool — so a machine that has
-    /// accumulated orphaned clones across several interrupted runs is
-    /// swept clean before adding more, rather than accumulating them
-    /// indefinitely. Safe to call even when nothing needs cleaning: an
-    /// empty match list does nothing.
-    ///
-    /// Matches on name only (plus the PID-liveness check above), the same
-    /// pragmatic, not-symbol-resolved convention this codebase already uses
-    /// elsewhere (`OperatorExclusions`' builder-property-name matching,
-    /// `LifecycleSuperCallRemovalOperator`'s method-name denylist) — a
-    /// developer's own simulator named with this exact prefix by
-    /// coincidence is an accepted, vanishingly unlikely false positive, not
-    /// a risk this type tries to eliminate further.
+    /// Clones from before ledgers existed carry no proof and are not swept.
     @discardableResult
-    func cleanupOrphanClones() async -> [String] {
-        invalidate()
-        try? await loadIfNeeded()
+    func recoverAbandonedClones() async -> CloneRecoveryReport {
+        var report = CloneRecoveryReport()
+        let (sessions, unreadable) = SimulatorCloneLedger.claimAbandoned(in: cloneLedgerDirectory)
+        report.failures += unreadable
+        guard sessions.contains(where: { !$0.all.isEmpty }) else { return report }
 
-        let candidates = devices.filter { $0.name.hasPrefix(Self.clonePrefix) }
-        let orphans = candidates.filter { candidate in
-            guard let ownerPID = Self.parseOwnerPID(fromCloneName: candidate.name) else {
-                // Unparseable name: no owner to check, treat as an orphan.
-                return true
-            }
-            return !Self.processIsAlive(ownerPID)
+        invalidate()
+        do {
+            try await loadIfNeeded()
+        } catch {
+            report.failures.append("simulator catalog unavailable, abandoned clones kept for a later run: \(error)")
+            return report
         }
-        var failures: [String] = []
-        for orphan in orphans {
-            do {
-                try await deleteDevice(udid: orphan.udid)
-            } catch {
-                failures.append(orphan.udid)
+
+        for session in sessions {
+            for record in session.all {
+                let present = devices.filter { $0.name == record.name && (record.udid == nil || $0.udid == record.udid) }
+                if present.isEmpty, record.udid == nil,
+                   Date().timeIntervalSince(record.createdAt) < Self.unboundRecordGraceSeconds {
+                    report.pending.append(record.name)
+                    continue
+                }
+                do {
+                    for device in present { try await deleteDevice(udid: device.udid) }
+                    try session.remove(name: record.name)
+                    report.deleted += present.map(\.udid)
+                } catch {
+                    report.failures.append("\(record.name): \(error)")
+                }
             }
         }
-        return failures
+        return report
     }
 }

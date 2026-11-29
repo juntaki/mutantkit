@@ -105,7 +105,8 @@ struct SchemataMutationRunnerTimeoutEvidenceTests {
         maxVerifiedTimeoutsPerChunk: Int = 3, evidenceArchive: EvidenceArchiveWriter? = nil
     ) async throws -> SchemataMutationRunner.Outcome {
         let runner = SchemataMutationRunner(
-            planID: "plan-1", workUnitID: "wu-1", programs: programs, points: pointsByID,
+            planID: evidenceArchive?.planID ?? "plan-1", workUnitID: evidenceArchive?.workUnitID ?? "wu-1",
+            programs: programs, points: pointsByID,
             originalSources: [relativePath: Data(source.utf8)],
             build: adapter, test: adapter,
             workspaces: try WorkspaceManager(

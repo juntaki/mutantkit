@@ -269,7 +269,7 @@ public struct ExecutionSettings: Codable, Sendable, Hashable {
     /// base device and the run's own `.mutantkit` sandboxes already use —
     /// real pressure a disk-exhaustion incident during that same
     /// benchmarking actually hit. `releaseWorkerPool` deletes every clone
-    /// it created once a run ends (and `cleanupOrphanClones` sweeps any a
+    /// it created once a run ends (and `recoverAbandonedClones` sweeps any a
     /// killed prior run left behind, on the next run that provisions a
     /// pool), so this cost does not accumulate run-over-run on its own —
     /// but `~/Library/Developer/CoreSimulator/Devices` (every simulator's
@@ -314,28 +314,23 @@ public struct ExecutionSettings: Codable, Sendable, Hashable {
     /// shared-locked and waits for the owner) -- concurrent access to a
     /// shared module cache is a case Clang's own module system is designed
     /// to make safe, not an assumption this flag rests on unverified.
-    /// `WorkspaceManager.init` wipes any pre-existing cache at this
-    /// directory before every process that touches this scratch root runs
-    /// a single build, so a cache from a previous invocation -- built by a
-    /// possibly different toolchain -- is never reused stale; see that
-    /// type's own doc comment.
+    /// The directory is private to one run: each `mutantkit` process creates
+    /// its own, named by a real toolchain fingerprint plus a per-run token
+    /// (`<scratch>/.module-cache-<fingerprint>-<run>/g<generation>`), so no
+    /// cache is ever reused across invocations (a cache built by a different
+    /// toolchain can never be read) and a concurrent invocation -- another
+    /// destination of the same project included -- never shares, resets or
+    /// deletes it. The run holds an OS lock on its directory while alive; a
+    /// later run removes directories whose owner has exited and never one
+    /// whose owner is alive. See `SharedModuleCacheNamespace`.
     ///
-    /// The directory itself is now namespaced by a real toolchain
-    /// fingerprint -- see
-    /// `SharedModuleCacheFingerprint`/`SharedModuleCacheNamespace` -- as a
-    /// second, independent layer on top of the wipe above. That wipe is
-    /// `try?`-guarded best-effort (a permission-denied or file-busy removal
-    /// is silently swallowed, not surfaced) and only ever runs once, at
-    /// construction; namespacing by fingerprint means a toolchain change
-    /// can never collide with an old cache's own contents even when that
-    /// wipe silently fails, because a different toolchain resolves to a
-    /// different directory outright -- there is no shared name left for a
-    /// stale entry to survive under. A build whose shared cache directory
-    /// fails for cache-implicated reasons (evidence-based, not a blanket
-    /// retry -- see `SwiftPackageMacOSAdapter
-    /// .isLikelySharedModuleCacheCorruption`) also gets one automatic
-    /// delete-and-retry against a fresh, empty cache before the build is
-    /// reported as a real failure.
+    /// A build whose cache directory fails for cache-implicated reasons
+    /// (evidence-based, not a blanket retry -- see `SwiftPackageMacOSAdapter
+    /// .isLikelySharedModuleCacheCorruption`) gets one automatic retry
+    /// against the next, empty generation directory; the failed generation
+    /// is left in place (other in-process builds may still read it) and
+    /// removed with the rest of the run's directory by a later run. When no
+    /// generation is left the original failure is reported.
     ///
     /// Isolated-backend, `SwiftPackageMacOSAdapter` only for now
     /// (`buildBaseline`/`buildMutant`, never `buildSchemataChunk`): the
@@ -345,45 +340,6 @@ public struct ExecutionSettings: Codable, Sendable, Hashable {
     /// byte-identical between a private-cache and an external-cache build
     /// of the same source at equal-length paths, now pinned as
     /// `SharedModuleCacheActivationEvidenceTests`.
-    ///
-    /// **Known limitation: not safe across concurrent runs on the same
-    /// project with different destinations -- unchanged by the fingerprint
-    /// namespacing above.** `WorkspaceManager.init`'s wipe is unconditional
-    /// and keyed only on `scratchRoot` (`<projectRoot>/.mutantkit`, stable
-    /// across runs, not per-run), while `RunIsolationLock` is keyed on
-    /// `(projectRoot, destination)`, not on the module-cache path itself.
-    /// Two concurrent `mutantkit run` invocations against the *same*
-    /// project but *different* destinations therefore do not contend for
-    /// the same lock, and the second one's constructor can wipe this cache
-    /// out from under the first one's in-flight build. Namespacing by
-    /// toolchain fingerprint does not fix this: both processes share the
-    /// identical toolchain and therefore resolve the identical
-    /// fingerprinted directory, and `SharedModuleCacheNamespace`'s own
-    /// once-per-scratch-root reset is tracked in-process, so a *second*
-    /// process's first resolution still cannot see the *first* process's
-    /// already-completed reset and can still race it -- this closes the
-    /// toolchain-*version* collision, not the concurrent-process one,
-    /// which would need a cross-process lock (like `RunIsolationLock`
-    /// itself) keyed on the cache path to fix. Do not enable this flag for
-    /// a CI setup that runs multiple concurrent destinations against one
-    /// project/scratch root; it is safe for the common case of one
-    /// destination per project run.
-    ///
-    /// One half of that missing cross-process lock now exists:
-    /// `SharedModuleCacheNamespace.forceRemove(_:)` -- the corruption-
-    /// recovery delete `SwiftPackageMacOSAdapter.buildWithSharedCacheRecovery`
-    /// falls back to -- refuses to delete a cache path unless this process
-    /// itself won the exact `RunIsolationLock`-keyed-on-the-cache-path claim
-    /// this paragraph originally called for, so a *second* concurrent
-    /// process's corruption-recovery retry can no longer delete a directory
-    /// the *first* process's build is still actively using. The reset-at-
-    /// first-resolution race described above is a different code path
-    /// (`WorkspaceManager.init`'s own wipe, and `SharedModuleCacheNamespace
-    /// .moduleCachePath(scratchRoot:workingDirectory:)`'s once-per-scratch-
-    /// root reset) and is not covered by that claim -- both still run
-    /// unconditionally on first use, regardless of whether the claim was
-    /// won -- so the limitation above still holds for that path, and the
-    /// same guidance (one destination per project run) still applies.
     public var sharedModuleCache: Bool
     /// Builds a one-time index, per `WorkspaceManager` instance (so once
     /// per run, not once per sandbox), of which directories under
@@ -551,27 +507,27 @@ public struct ExecutionSettings: Codable, Sendable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        profile = try container.decodeIfPresent(ExecutionProfile.self, forKey: .profile) ?? .reference
-        strategy = try container.decodeIfPresent(ExecutionMode.self, forKey: .strategy) ?? .isolated
+        profile = try container.decodeNonNullIfPresent(ExecutionProfile.self, forKey: .profile) ?? .reference
+        strategy = try container.decodeNonNullIfPresent(ExecutionMode.self, forKey: .strategy) ?? .isolated
         // Absent, null and the literal `auto` mean "choose for me"; any other
         // value that is not an integer is a user error, not a request for auto.
         workers = try Self.decodeWorkers(container)
         budget = try container.decodeIfPresent(BudgetSettings.self, forKey: .budget) ?? BudgetSettings()
         diffBase = try container.decodeIfPresent(String.self, forKey: .diffBase)
-        measureCoverage = try container.decodeIfPresent(Bool.self, forKey: .measureCoverage) ?? false
-        retestKilledMutants = try container.decodeIfPresent(Bool.self, forKey: .retestKilledMutants) ?? false
-        confirmCrashKills = try container.decodeIfPresent(Bool.self, forKey: .confirmCrashKills) ?? true
-        confirmTimedOutMutants = try container.decodeIfPresent(Bool.self, forKey: .confirmTimedOutMutants) ?? true
-        selectCoveringTests = try container.decodeIfPresent(Bool.self, forKey: .selectCoveringTests) ?? false
-        incrementalBuild = try container.decodeIfPresent(Bool.self, forKey: .incrementalBuild) ?? false
-        earlyAbortSelectedTests = try container.decodeIfPresent(Bool.self, forKey: .earlyAbortSelectedTests) ?? false
+        measureCoverage = try container.decodeNonNullIfPresent(Bool.self, forKey: .measureCoverage) ?? false
+        retestKilledMutants = try container.decodeNonNullIfPresent(Bool.self, forKey: .retestKilledMutants) ?? false
+        confirmCrashKills = try container.decodeNonNullIfPresent(Bool.self, forKey: .confirmCrashKills) ?? true
+        confirmTimedOutMutants = try container.decodeNonNullIfPresent(Bool.self, forKey: .confirmTimedOutMutants) ?? true
+        selectCoveringTests = try container.decodeNonNullIfPresent(Bool.self, forKey: .selectCoveringTests) ?? false
+        incrementalBuild = try container.decodeNonNullIfPresent(Bool.self, forKey: .incrementalBuild) ?? false
+        earlyAbortSelectedTests = try container.decodeNonNullIfPresent(Bool.self, forKey: .earlyAbortSelectedTests) ?? false
         testBatchSize = try container.decodeIfPresent(Int.self, forKey: .testBatchSize)
-        noOpCanarySampleRate = try container.decodeIfPresent(Double.self, forKey: .noOpCanarySampleRate) ?? 0
-        simulatorPool = try container.decodeIfPresent(Bool.self, forKey: .simulatorPool) ?? false
-        sharedModuleCache = try container.decodeIfPresent(Bool.self, forKey: .sharedModuleCache) ?? false
-        cleanSubtreeCloning = try container.decodeIfPresent(Bool.self, forKey: .cleanSubtreeCloning) ?? false
-        profileCoverageSkip = try container.decodeIfPresent(Bool.self, forKey: .profileCoverageSkip) ?? false
-        coverageGranularity = try container.decodeIfPresent(CoverageGranularity.self, forKey: .coverageGranularity) ?? .test
+        noOpCanarySampleRate = try container.decodeNonNullIfPresent(Double.self, forKey: .noOpCanarySampleRate) ?? 0
+        simulatorPool = try container.decodeNonNullIfPresent(Bool.self, forKey: .simulatorPool) ?? false
+        sharedModuleCache = try container.decodeNonNullIfPresent(Bool.self, forKey: .sharedModuleCache) ?? false
+        cleanSubtreeCloning = try container.decodeNonNullIfPresent(Bool.self, forKey: .cleanSubtreeCloning) ?? false
+        profileCoverageSkip = try container.decodeNonNullIfPresent(Bool.self, forKey: .profileCoverageSkip) ?? false
+        coverageGranularity = try container.decodeNonNullIfPresent(CoverageGranularity.self, forKey: .coverageGranularity) ?? .test
         coverageWorkers = try container.decodeIfPresent(Int.self, forKey: .coverageWorkers)
     }
 

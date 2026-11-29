@@ -143,26 +143,21 @@ public enum AppleAdapterFactory {
             let configured = configuration.project.destination
             let requested = configured ?? DestinationResolver.defaultDestination(for: kind)
             let pool = SimulatorPool(workingDirectory: directory)
-            // Only a configured scheme can be asked what it supports; an unresolved
-            // one leaves the destination unchecked against the scheme.
             var schemeDestinations: SchemeDestinations?
-            if DestinationResolver.isSimulatorDestination(requested), let scheme = configuration.project.scheme {
-                schemeDestinations = await SchemeDestinations.load(
-                    scheme: scheme, projectArguments: projectArguments(for: detection), in: directory
+            if DestinationResolver.isSimulatorDestination(requested) {
+                schemeDestinations = try await SchemeDestinations.probe(
+                    configuredScheme: configuration.project.scheme,
+                    shape: XcodeInvocationShape(
+                        kind: kind, container: detection.projectFile, projectRoot: directory,
+                        configuredDerivedDataPath: configuration.project.derivedDataPath
+                    ),
+                    extraArguments: configuration.tests.extraArguments,
+                    in: directory
                 )
             }
             return try await DestinationResolver.resolve(
                 requested, using: pool, schemeDestinations: schemeDestinations, isBuiltInDefault: configured == nil
             )
-        }
-    }
-
-    private static func projectArguments(for detection: ProjectDetection) -> [String] {
-        guard let file = detection.projectFile else { return [] }
-        switch detection.kind {
-        case .xcodeWorkspace: return ["-workspace", file.path]
-        case .xcodeProject: return ["-project", file.path]
-        default: return []
         }
     }
 

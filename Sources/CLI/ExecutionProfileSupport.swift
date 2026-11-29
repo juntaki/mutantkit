@@ -81,7 +81,7 @@ enum ExecutionProfileSupport {
         // adapter").
         let perTestCoverageAdapterCapable = resolution.adapter.test is any CoverageMeasuring
             && resolution.adapter.test is any TestSelecting
-        let testAdapterBatchTestable = resolution.adapter.test is any BatchTestable
+        let testAdapterBatchTestable = testAdapterCapability((any BatchTestable).self, for: resolution.adapter.test) != nil
 
         return ProjectExecutionCharacteristics(
             schemataEligibleMutationCount: eligibleCount,

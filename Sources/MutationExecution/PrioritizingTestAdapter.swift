@@ -64,7 +64,8 @@ public struct PrioritizingTestAdapter: TestSelecting, TestAdapterWrapping, Senda
     /// two can never disagree.
     public static func wouldWrap(_ settings: Configuration, base: any TestAdapter) -> Bool {
         guard settings.execution.selectCoveringTests, settings.execution.earlyAbortSelectedTests else { return false }
-        return !(settings.execution.testBatchSize != nil && base is any BatchTestable)
+        // Wrapper-aware, like the runner's own `batchableTest`: the two must agree on what is batchable.
+        return !(settings.execution.testBatchSize != nil && testAdapterCapability((any BatchTestable).self, for: base) != nil)
     }
 
     public func runBaseline(
@@ -135,6 +136,8 @@ public struct PrioritizingTestAdapter: TestSelecting, TestAdapterWrapping, Senda
         let startedAt = clock.now
         var accumulated = AccumulatedSummary()
         var lastResult: TestRunResult?
+        // Every test that ran so far, in the order it ran: the evidence of what this selection did.
+        var attempts: [TestAttemptEvidence] = []
 
         for (index, test) in ordered.enumerated() {
             let remaining = timeoutSeconds - startedAt.duration(to: clock.now).secondsValue
@@ -149,7 +152,7 @@ public struct PrioritizingTestAdapter: TestSelecting, TestAdapterWrapping, Senda
                     )
                 }
                 let why = "Selected-test execution exhausted the mutant timeout before all covering tests ran."
-                return Self.budgetExpiry(after: lastResult, why)
+                return Self.budgetExpiry(after: lastResult, why, attempts: attempts)
             }
 
             let result = try await runOne(remaining: remaining, fullLimit: timeoutSeconds, afterEarlierTests: index > 0) {
@@ -158,6 +161,10 @@ public struct PrioritizingTestAdapter: TestSelecting, TestAdapterWrapping, Senda
                 ).recordingTimeoutLimit($0)
             }
             lastResult = result
+            let attempt = TestAttemptEvidence(
+                selectedTests: [test.onlyTestingArgument], status: result.status.rawValue, summary: result.summary,
+                command: result.command, resultArtifact: nil, waveIndex: nil
+            )
             // An unverified cleanup ends the sequence here and is returned
             // as-is, never folded into an aggregate that could read as a
             // clean pass.
@@ -170,8 +177,9 @@ public struct PrioritizingTestAdapter: TestSelecting, TestAdapterWrapping, Senda
             // changing the verdict. The run is only an observation: the caller learns
             // from `witnessTest` once the verifier has accepted the outcome, never here.
             if result.status != .passed {
-                return result.witnessed(by: test.onlyTestingArgument)
+                return result.witnessed(by: test.onlyTestingArgument, after: attempts)
             }
+            attempts.append(attempt)
         }
 
         guard let lastResult else {
@@ -189,6 +197,7 @@ public struct PrioritizingTestAdapter: TestSelecting, TestAdapterWrapping, Senda
             command: lastResult.command,
             resultArtifactPath: lastResult.resultArtifactPath,
             diagnosis: "All \(ordered.count) covering test(s) passed; selected tests were executed in historical kill-priority order with early abort enabled.",
+            precedingAttempts: attempts,
             cleanupVerified: lastResult.cleanupVerified, cleanupDiagnosis: lastResult.cleanupDiagnosis
         )
     }
@@ -196,10 +205,10 @@ public struct PrioritizingTestAdapter: TestSelecting, TestAdapterWrapping, Senda
 
 private extension PrioritizingTestAdapter {
     /// A `.timedOut` that no process produced: the wrapper's cumulative budget ran out.
-    static func budgetExpiry(after result: TestRunResult, _ diagnosis: String) -> TestRunResult {
+    static func budgetExpiry(after result: TestRunResult, _ diagnosis: String, attempts: [TestAttemptEvidence]) -> TestRunResult {
         TestRunResult(
             status: .timedOut, summary: nil, command: result.command, resultArtifactPath: result.resultArtifactPath,
-            diagnosis: diagnosis, timeoutOrigin: .schedulingBudget,
+            diagnosis: diagnosis, timeoutOrigin: .schedulingBudget, precedingAttempts: attempts,
             cleanupVerified: result.cleanupVerified, cleanupDiagnosis: result.cleanupDiagnosis
         )
     }
@@ -236,21 +245,41 @@ private struct AccumulatedSummary {
 /// mutants. A test that has killed more mutants is tried earlier next time.
 /// Ties fall back to the stable `-only-testing:` identifier, so plans remain
 /// reproducible even when the history file is absent or newly created.
+///
+/// The file is a versioned snapshot. A snapshot that cannot be read, decoded
+/// or has a version this build does not know is ignored as a whole (never
+/// half-read) and reported as an issue. Writers on the same file are serialized
+/// by an advisory lock and merge: each persist re-reads the file and adds only
+/// this instance's not-yet-persisted detections, then replaces the file atomically.
+/// Failures are collected for `takeIssues()`; they never affect ordering or score.
 public actor TestPriorityStore {
+    static let snapshotVersion = 1
+
     private struct Snapshot: Codable {
+        var version: Int
         var detections: [String: Int]
     }
 
+    private struct VersionProbe: Decodable {
+        var version: Int?
+    }
+
     private let url: URL
-    private var detections: [String: Int]
+    private var detections: [String: Int] = [:]
+    /// Detections recorded by this instance that are not yet in the file.
+    private var unpersisted: [String: Int] = [:]
+    private var issues: [OperationalIssue] = []
+    private var reported: Set<String> = []
 
     public init(url: URL) {
         self.url = url
-        if let data = try? Data(contentsOf: url),
-           let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data) {
-            detections = snapshot.detections
-        } else {
-            detections = [:]
+        switch Self.read(url) {
+        case let .snapshot(loaded): detections = loaded
+        case .absent: break
+        case let .ignored(reason, _):
+            let diagnosis = "Priority history at \(url.path) was ignored: \(reason)."
+            reported.insert("\(OperationalIssue.Kind.priorityHistoryIgnored.rawValue)|\(diagnosis)")
+            issues.append(OperationalIssue(severity: .warning, kind: .priorityHistoryIgnored, mutationID: nil, diagnosis: diagnosis))
         }
     }
 
@@ -265,17 +294,84 @@ public actor TestPriorityStore {
 
     public func recordDetection(by test: TestIdentifier) {
         detections[test.onlyTestingArgument, default: 0] += 1
+        unpersisted[test.onlyTestingArgument, default: 0] += 1
         persist()
     }
 
+    /// Issues raised since the last call (load or persistence problems), for the run's operational log.
+    public func takeIssues() -> [OperationalIssue] {
+        defer { issues = [] }
+        return issues
+    }
+
+    private enum ReadOutcome {
+        case absent
+        case snapshot([String: Int])
+        /// `replaceable`: the file is only malformed or unversioned. An unreadable file or one from a
+        /// newer version is never overwritten.
+        case ignored(String, replaceable: Bool)
+    }
+
+    /// One issue per distinct kind and text: a failure that repeats on every detection is reported once.
+    private func report(_ kind: OperationalIssue.Kind, _ diagnosis: String) {
+        guard reported.insert("\(kind.rawValue)|\(diagnosis)").inserted else { return }
+        issues.append(OperationalIssue(severity: .warning, kind: kind, mutationID: nil, diagnosis: diagnosis))
+    }
+
+    private static func read(_ url: URL) -> ReadOutcome {
+        guard FileManager.default.fileExists(atPath: url.path) else { return .absent }
+        let data: Data
+        do { data = try Data(contentsOf: url) } catch {
+            return .ignored("unreadable (\(error.localizedDescription))", replaceable: false)
+        }
+        let version = (try? JSONDecoder().decode(VersionProbe.self, from: data))?.version
+        guard let version else { return .ignored("no readable version", replaceable: true) }
+        guard version == snapshotVersion else {
+            return .ignored("unsupported version \(version)", replaceable: version < snapshotVersion)
+        }
+        guard let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data),
+              !snapshot.detections.values.contains(where: { $0 < 0 })
+        else { return .ignored("invalid version \(version) contents", replaceable: true) }
+        return .snapshot(snapshot.detections)
+    }
+
     private func persist() {
-        let snapshot = Snapshot(detections: detections)
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        try? FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try? data.write(to: url, options: .atomic)
+        let directory = url.deletingLastPathComponent()
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let lockPath = url.path + ".lock"
+            let fd = Darwin.open(lockPath, O_RDWR | O_CREAT | O_CLOEXEC, S_IRUSR | S_IWUSR)
+            guard fd >= 0 else { throw PersistError("cannot open lock \(lockPath): \(String(cString: strerror(errno)))") }
+            defer { Darwin.close(fd) } // closing drops the flock
+            var locked = flock(fd, LOCK_EX)
+            while locked != 0, errno == EINTR { locked = flock(fd, LOCK_EX) }
+            guard locked == 0 else { throw PersistError("cannot lock \(lockPath): \(String(cString: strerror(errno)))") }
+
+            var merged: [String: Int] = [:]
+            switch Self.read(url) {
+            case let .snapshot(onDisk): merged = onDisk
+            case .absent: break
+            case let .ignored(reason, replaceable):
+                // A malformed or unversioned file is replaced, never merged half-way. One that may hold
+                // someone else's data (unreadable, or a newer version) is left alone.
+                report(.priorityHistoryIgnored, "Priority history at \(url.path) was ignored: \(reason).")
+                guard replaceable else { throw PersistError("existing history was left untouched (\(reason))") }
+            }
+            for (key, count) in unpersisted { merged[key, default: 0] += count }
+            let data = try JSONEncoder().encode(Snapshot(version: Self.snapshotVersion, detections: merged))
+            try data.write(to: url, options: .atomic)
+            // In-run order stays this run's own view (start file + own kills), so it does not drift
+            // with when another process happened to write.
+            unpersisted = [:]
+        } catch {
+            let reason = (error as? PersistError)?.message ?? error.localizedDescription
+            report(.priorityHistoryWriteFailed, "Priority history at \(url.path) could not be written: \(reason).")
+        }
+    }
+
+    private struct PersistError: Error {
+        let message: String
+        init(_ message: String) { self.message = message }
     }
 }
 

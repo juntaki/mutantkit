@@ -77,7 +77,9 @@ public enum RunIsolationLockError: Error, CustomStringConvertible {
 /// reclamation, no PID-liveness guess and no unlink of a lock that may be live.
 /// The JSON in the file is diagnostic only: it explains who holds the lock and
 /// is rewritten by every new owner, so truncated or stale content can never
-/// make a lock unsafe or permanently stuck. The file is never deleted.
+/// make a lock unsafe or permanently stuck. The file is never deleted by a run that may still
+/// be contended; only an owner that holds it and proves no run can lock it again (a
+/// swept, uniquely named cache directory) removes it.
 public final class RunIsolationLock: @unchecked Sendable {
     private let url: URL
     private var fd: Int32

@@ -56,7 +56,7 @@ extension RunCommand {
             print("Evidence archives: removed \(outcome.removed.count) older than the newest \(keep) (evidence.keep)")
         }
         for failure in outcome.failures {
-            FileHandle.standardError.write(Data("warning: could not remove an old evidence archive: \(failure)\n".utf8))
+            FileHandle.standardError.write(Data("warning: evidence archive retention: \(failure)\n".utf8))
         }
     }
 }

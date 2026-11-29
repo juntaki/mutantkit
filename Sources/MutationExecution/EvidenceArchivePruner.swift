@@ -1,13 +1,21 @@
 import Foundation
 import MutationModel
 
-/// Applies `evidence.keep`: removes the oldest evidence archives so that only
-/// the newest `keep` remain, the run that just wrote its own included.
+/// Applies `evidence.keep`: removes the oldest sealed evidence archives so
+/// that only the newest `keep` remain, the run that just sealed its own
+/// included.
 ///
-/// Only a plain (non-symlink) directory with a valid run ID for a name that
-/// holds a `manifest.json` or an `observations/` directory is ever removed;
-/// anything else under the evidence root is left alone. Removing an archive
-/// makes the report that referenced it fall back to Tier A.
+/// The decision comes from recorded state only. An archive is sealed when its
+/// `manifest.json` decodes and names the directory's run ID; its age is the
+/// seal time recorded in that manifest. Never the file system's modification
+/// times: a manifest without a recorded seal time (written before it existed)
+/// has no known age, so it is kept like any other undetermined archive.
+///
+/// Anything else is kept and not counted against `keep`: an archive without a
+/// manifest (still recording, or abandoned: retention cannot tell which), one
+/// whose manifest cannot be read, a symlink, a non-directory, or a name that is
+/// not a run ID. Removing an archive makes the report that referenced it fall
+/// back to Tier A.
 public enum EvidenceArchivePruner {
     public struct Outcome: Sendable, Equatable {
         public let removed: [String]
@@ -17,26 +25,34 @@ public enum EvidenceArchivePruner {
     @discardableResult
     public static func prune(root: URL, keep: Int, current: String) -> Outcome {
         let fileManager = FileManager.default
-        guard keep >= 1, let names = try? fileManager.contentsOfDirectory(atPath: root.path) else {
-            return Outcome(removed: [], failures: [])
+        guard keep >= 1 else { return Outcome(removed: [], failures: []) }
+        let names: [String]
+        do {
+            names = try fileManager.contentsOfDirectory(atPath: root.path)
+        } catch {
+            // A root that does not exist holds no archives; any other failure
+            // means the archives could not be enumerated, which is reported.
+            if (error as NSError).code == NSFileReadNoSuchFileError { return Outcome(removed: [], failures: []) }
+            return Outcome(removed: [], failures: ["\(root.lastPathComponent): could not list evidence archives: \(error.localizedDescription)"])
         }
-        var archives: [(name: String, modified: Date)] = []
+        var sealed: [(name: String, sealedAt: Int64)] = []
         for name in names where EvidenceArchiveCodec.isValidRunID(name) {
             let url = root.appendingPathComponent(name)
             guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
                   attributes[.type] as? FileAttributeType == .typeDirectory,
-                  looksLikeArchive(url)
+                  let manifest = sealedManifest(in: url), manifest.runID == name,
+                  let sealedAt = manifest.sealedAtMilliseconds
             else { continue }
-            archives.append((name, (attributes[.modificationDate] as? Date) ?? .distantPast))
+            sealed.append((name, sealedAt))
         }
         // The run's own archive always counts as the newest.
-        archives.sort { lhs, rhs in
+        sealed.sort { lhs, rhs in
             if lhs.name == current || rhs.name == current { return lhs.name == current }
-            return lhs.modified != rhs.modified ? lhs.modified > rhs.modified : lhs.name > rhs.name
+            return lhs.sealedAt != rhs.sealedAt ? lhs.sealedAt > rhs.sealedAt : lhs.name > rhs.name
         }
         var removed: [String] = []
         var failures: [String] = []
-        for archive in archives.dropFirst(keep) {
+        for archive in sealed.dropFirst(keep) {
             do {
                 try fileManager.removeItem(at: root.appendingPathComponent(archive.name))
                 removed.append(archive.name)
@@ -47,9 +63,9 @@ public enum EvidenceArchivePruner {
         return Outcome(removed: removed.sorted(), failures: failures.sorted())
     }
 
-    private static func looksLikeArchive(_ directory: URL) -> Bool {
-        [EvidenceArchiveCodec.manifestFileName, EvidenceArchiveCodec.observationsDirectoryName].contains { name in
-            FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path)
-        }
+    private static func sealedManifest(in directory: URL) -> EvidenceArchiveManifest? {
+        let url = directory.appendingPathComponent(EvidenceArchiveCodec.manifestFileName)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? EvidenceArchiveCodec.decodeManifest(data)
     }
 }

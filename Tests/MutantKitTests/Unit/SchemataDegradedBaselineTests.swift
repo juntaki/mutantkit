@@ -31,7 +31,8 @@ struct SchemataDegradedBaselineTests {
 
         let resolved = HybridExecutionEngine.resolveBaseline(
             .baselineFailed(record: observed, diagnosis: "the suite did not pass (crashed)"),
-            schemataBaseline: nil, fallbackBaseline: nil, embeddedCount: 0, fallbackCount: 0
+            schemataBaseline: nil, fallbackBaseline: nil,
+            sharedBaseline: Self.shared(.failed), embeddedCount: 0, fallbackCount: 0
         )
 
         #expect(resolved.passed == false)
@@ -48,14 +49,16 @@ struct SchemataDegradedBaselineTests {
         let fallback = Self.record(passed: true, hash: "fallback-hash")
 
         let resolved = HybridExecutionEngine.resolveBaseline(
-            .notApplicable, schemataBaseline: nil, fallbackBaseline: fallback, embeddedCount: 0, fallbackCount: 3
+            .notApplicable, schemataBaseline: nil, fallbackBaseline: fallback,
+            sharedBaseline: Self.shared(.green), embeddedCount: 0, fallbackCount: 3
         )
         #expect(resolved.passed)
         #expect(resolved.record.buildProductHash == "fallback-hash")
         #expect(resolved.degradationReason?.contains("no mutation in this plan was embeddable") == true)
 
         let partly = HybridExecutionEngine.resolveBaseline(
-            .notApplicable, schemataBaseline: nil, fallbackBaseline: fallback, embeddedCount: 2, fallbackCount: 3
+            .notApplicable, schemataBaseline: nil, fallbackBaseline: fallback,
+            sharedBaseline: Self.shared(.green), embeddedCount: 2, fallbackCount: 3
         )
         #expect(partly.degradationReason == nil, "a run with real embedded mutants is not degraded by having fallbacks too")
     }
@@ -77,28 +80,69 @@ struct SchemataDegradedBaselineTests {
         )
 
         #expect(HybridExecutionEngine.resolveBaseline(
-            succeeded, schemataBaseline: green, fallbackBaseline: green, embeddedCount: 5, fallbackCount: 0
+            succeeded, schemataBaseline: green, fallbackBaseline: green,
+            sharedBaseline: Self.shared(.green), embeddedCount: 5, fallbackCount: 0
         ).passed)
         #expect(!HybridExecutionEngine.resolveBaseline(
-            succeeded, schemataBaseline: red, fallbackBaseline: green, embeddedCount: 5, fallbackCount: 1
+            succeeded, schemataBaseline: red, fallbackBaseline: green,
+            sharedBaseline: Self.shared(.green), embeddedCount: 5, fallbackCount: 1
         ).passed)
         #expect(!HybridExecutionEngine.resolveBaseline(
-            succeeded, schemataBaseline: green, fallbackBaseline: red, embeddedCount: 5, fallbackCount: 1
+            succeeded, schemataBaseline: green, fallbackBaseline: red,
+            sharedBaseline: Self.shared(.green), embeddedCount: 5, fallbackCount: 1
         ).passed)
     }
 
-    /// The guard that makes a failed baseline reach `IntegrityChecker` as a
-    /// `baselineMismatch`: with no report to read a baseline from at all,
-    /// "not applicable" means the schemata portion asserts nothing, so the
-    /// run is not declared failed on its behalf — but nothing may be
-    /// reported as a passing baseline either.
-    @Test("With no fallback report, the unknown baseline is never presented as a real one")
-    func notApplicableWithoutFallbackReportsNothingKnown() {
-        let resolved = HybridExecutionEngine.resolveBaseline(
-            .notApplicable, schemataBaseline: nil, fallbackBaseline: nil, embeddedCount: 0, fallbackCount: 0
+    /// An empty plan runs neither portion, so the shared baseline is the only
+    /// one that exists. The report must carry it as measured and its verdict
+    /// must be the record's own: a passing baseline stays passing (isolated
+    /// mode already reports exactly this for an empty plan), a failed one
+    /// fails closed so `IntegrityChecker` raises `baselineMismatch`.
+    @Test("Empty plan: the shared baseline is the report's, and verdict and record agree")
+    func emptyPlanReportsTheSharedBaseline() {
+        let green = Self.record(passed: true, hash: "shared-green")
+        let passing = HybridExecutionEngine.resolveBaseline(
+            .notApplicable, schemataBaseline: nil, fallbackBaseline: nil,
+            sharedBaseline: .established(EstablishedBaseline(record: green, testDurationSeconds: 2, perTestCoverage: nil, coverage: nil)),
+            embeddedCount: 0, fallbackCount: 0
         )
-        #expect(resolved.record.passed == false)
-        #expect(resolved.record.testSummary == nil)
-        #expect(resolved.record.buildCommand == nil)
+        #expect(passing.passed)
+        #expect(passing.record.passed)
+        #expect(passing.record.buildProductHash == "shared-green")
+        #expect(passing.degradationReason == nil)
+
+        let red = Self.record(passed: false, hash: "shared-red")
+        let failing = HybridExecutionEngine.resolveBaseline(
+            .notApplicable, schemataBaseline: nil, fallbackBaseline: nil,
+            sharedBaseline: .failed(record: red, diagnosis: "the suite did not pass"),
+            embeddedCount: 0, fallbackCount: 0
+        )
+        #expect(!failing.passed, "a failed shared baseline must not pass integrity just because nothing ran")
+        #expect(!failing.record.passed)
+        #expect(failing.record.buildProductHash == "shared-red")
+    }
+
+    @Test("The resolved verdict never disagrees with the attached record")
+    func verdictMatchesRecord() {
+        for outcome in [Self.shared(.green), Self.shared(.failed)] {
+            let resolved = HybridExecutionEngine.resolveBaseline(
+                .notApplicable, schemataBaseline: nil, fallbackBaseline: nil, sharedBaseline: outcome,
+                embeddedCount: 0, fallbackCount: 0
+            )
+            #expect(resolved.passed == resolved.record.passed)
+        }
+    }
+
+    private enum Shared { case green, failed }
+
+    private static func shared(_ kind: Shared) -> SharedBaselineEstablisher.Outcome {
+        switch kind {
+        case .green:
+            .established(EstablishedBaseline(
+                record: record(passed: true, hash: "shared"), testDurationSeconds: 2, perTestCoverage: nil, coverage: nil
+            ))
+        case .failed:
+            .failed(record: record(passed: false, hash: "shared"), diagnosis: "failed")
+        }
     }
 }

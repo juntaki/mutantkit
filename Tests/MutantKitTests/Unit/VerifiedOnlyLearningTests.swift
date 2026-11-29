@@ -72,6 +72,22 @@ struct VerifiedOnlyLearningTests {
         #expect(result.detections == [Self.testB.onlyTestingArgument: 1])
     }
 
+    @Test("The report keeps the tests that actually ran, in order, and which one detected")
+    func actualAttemptsAreRetained() async throws {
+        let result = try await run([Self.testA: [.passed], Self.testB: [.failed, .failed]])
+        let attempts = try #require(result.report.results.first?.evidence?.testAttempts)
+        #expect(attempts.map(\.selectedTests) == [[Self.testA.onlyTestingArgument], [Self.testB.onlyTestingArgument]])
+        #expect(attempts.map(\.status) == ["passed", "failed"])
+    }
+
+    @Test("A survivor keeps every test that ran, in order")
+    func survivorKeepsAttempts() async throws {
+        let result = try await run([:])
+        let attempts = try #require(result.report.results.first?.evidence?.testAttempts)
+        #expect(attempts.map(\.status) == ["passed", "passed"])
+        #expect(attempts.compactMap(\.selectedTests?.first) == [Self.testA, Self.testB].map(\.onlyTestingArgument))
+    }
+
     @Test("A timeout is never learned from")
     func timeoutIsNotLearned() async throws {
         let result = try await run([Self.testA: [.timedOut, .timedOut], Self.testB: [.passed]])

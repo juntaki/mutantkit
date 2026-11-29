@@ -138,6 +138,51 @@ struct QualityGateTests {
         #expect(failing.violations.contains { $0.kind == .scoreRegression })
     }
 
+    @Test("added easily-killed mutants cannot hide a drop on the shared mutants")
+    func additionsCannotMaskSharedRegression() {
+        let baseline = reportFromPoints(
+            (1 ... 10).map { (point("A.swift", $0), MutationOutcome.killedByAssertion) },
+            planID: "plan_baseline"
+        )
+        // A 10/10 -> 5/10, but 90 new killed mutants in a new file lift the whole-report score.
+        let current = reportFromPoints(
+            (1 ... 5).map { (point("A.swift", $0), MutationOutcome.killedByAssertion) }
+                + (6 ... 10).map { (point("A.swift", $0), MutationOutcome.survived) }
+                + (1 ... 90).map { (point("C.swift", $0), MutationOutcome.killedByAssertion) },
+            planID: "plan_current"
+        )
+        let result = QualityGate.evaluate(
+            report: current, thresholds: QualityGateThresholds(regressionMaximumDrop: 0.05), baseline: baseline
+        )
+        #expect(!result.passed)
+        let drops = result.violations.filter { $0.kind == .scoreRegression }
+        #expect(drops.contains { $0.detail.contains("present in both reports") && $0.detail.contains("90 added") })
+    }
+
+    @Test("added strong mutants inside a shared file cannot hide a drop either")
+    func additionsInSharedFileCannotMask() {
+        let baseline = reportFromPoints((1 ... 10).map { (point("A.swift", $0), MutationOutcome.killedByAssertion) })
+        let current = reportFromPoints(
+            (1 ... 5).map { (point("A.swift", $0), MutationOutcome.killedByAssertion) }
+                + (6 ... 10).map { (point("A.swift", $0), MutationOutcome.survived) }
+                + (11 ... 400).map { (point("A.swift", $0), MutationOutcome.killedByAssertion) }
+        )
+        let result = QualityGate.evaluate(
+            report: current, thresholds: QualityGateThresholds(regressionMaximumDrop: 0.05), baseline: baseline
+        )
+        #expect(result.violations.contains { $0.kind == .scoreRegression })
+    }
+
+    @Test("files shared but no mutant shared is incompatible")
+    func sharedFileWithoutSharedMutantIsIncompatible() {
+        let baseline = reportFromPoints([(point("A.swift", 1), .killedByAssertion)])
+        let current = reportFromPoints([(point("A.swift", 2), .killedByAssertion)])
+        let result = QualityGate.evaluate(
+            report: current, thresholds: QualityGateThresholds(regressionMaximumDrop: 0.05), baseline: baseline
+        )
+        #expect(result.violations.contains { $0.kind == .baselineIncompatible })
+    }
+
     @Test("a stable backlog of pre-existing survivors does not fail newSurvivorsMaximum")
     func preExistingSurvivorsAreNotNew() {
         let survivorA = point("A.swift", 1)

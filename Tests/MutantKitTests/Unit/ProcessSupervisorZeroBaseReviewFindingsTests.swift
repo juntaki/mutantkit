@@ -41,15 +41,23 @@ struct ProcessSupervisorZeroBaseReviewFindingsTests {
 
             let script = """
             import os, time
+            r, w = os.pipe()
             pid = os.fork()
             if pid == 0:
+                os.close(r)
                 os.setpgid(0, 0)
                 with open(\(pythonLiteral(resultsPath)) + ".tmp", "w") as f:
                     f.write(str(os.getpid()))
                 os.rename(\(pythonLiteral(resultsPath)) + ".tmp", \(pythonLiteral(resultsPath)))
+                os.write(w, b"x")
+                os.close(w)
                 time.sleep(1.0)
                 os._exit(0)
             else:
+                # Root exits only after the child's pid file exists, so the file
+                # is there by construction once root has been reaped.
+                os.close(w)
+                os.read(r, 1)
                 os._exit(0)
             """
             let process = Process()
@@ -60,7 +68,7 @@ struct ProcessSupervisorZeroBaseReviewFindingsTests {
             try process.run()
             process.waitUntilExit()
 
-            let childPID = try waitForResultsFile(resultsPath)
+            let childPID = try ReadinessHandshake.readPID(at: resultsPath)
             defer { if ProcessTree.isAlive(childPID) { kill(childPID, SIGKILL) } }
 
             var info = kinfo_proc()
@@ -288,7 +296,8 @@ struct ProcessSupervisorZeroBaseReviewFindingsTests {
         )
         #expect(result.succeeded)
 
-        let rootPID = try waitForResultsFile(rootPidPath)
+        // root wrote the file before exiting, and run(...) returned only after root exited
+        let rootPID = try ReadinessHandshake.readPID(at: rootPidPath)
         var info = siginfo_t()
         info.si_pid = 0
         let rc = waitid(P_PID, id_t(rootPID), &info, WEXITED | WNOHANG | WNOWAIT)
@@ -299,19 +308,6 @@ struct ProcessSupervisorZeroBaseReviewFindingsTests {
     }
 
     // MARK: - Support
-
-    private func waitForResultsFile(_ path: String, timeoutSeconds: Double = 10) throws -> pid_t {
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while !FileManager.default.fileExists(atPath: path), Date() < deadline {
-            usleep(1000)
-        }
-        guard let contents = try? String(contentsOfFile: path, encoding: .utf8),
-              let pid = pid_t(contents.trimmingCharacters(in: .whitespacesAndNewlines))
-        else {
-            throw CancellationAfterRootExitFixture.SetupFailure(description: "\(path) never appeared with a readable pid")
-        }
-        return pid
-    }
 
     private func pythonLiteral(_ value: String) -> String {
         var escaped = ""

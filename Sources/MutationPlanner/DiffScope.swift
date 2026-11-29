@@ -1,4 +1,3 @@
-import Foundation
 import MutationModel
 
 /// The lines a diff touched, and the rule for deciding whether a mutation is in
@@ -61,63 +60,5 @@ public struct DiffScope: Sendable, Hashable {
             }
         }
         return merged
-    }
-}
-
-// MARK: - Unified diff
-
-public extension DiffScope {
-    /// Parses `git diff --unified=0` output into a scope.
-    ///
-    /// Text in, data out — no subprocess. The caller decides how the diff was
-    /// produced; this only reads the post-image side, because a mutation can
-    /// only be planned against lines that still exist.
-    static func parse(unifiedDiff text: String) -> DiffScope {
-        var changed: [String: [Range<Int>]] = [:]
-        var currentFile: String?
-
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            if line.hasPrefix("+++ ") {
-                let path = String(line.dropFirst(4)).trimmingCharacters(in: .whitespaces)
-                // `/dev/null` on the post-image side means the file was deleted;
-                // there is nothing left to mutate.
-                currentFile = path == "/dev/null" ? nil : strippedPrefix(of: path)
-                continue
-            }
-
-            guard line.hasPrefix("@@"), let file = currentFile else { continue }
-            guard let hunk = postImageRange(ofHunkHeader: String(line)) else { continue }
-            changed[file, default: []].append(hunk)
-        }
-
-        return DiffScope(changedLines: changed)
-    }
-
-    /// Strips git's `a/` or `b/` path prefix, and quoting if present.
-    private static func strippedPrefix(of path: String) -> String {
-        var value = path
-        if value.hasPrefix("\""), value.hasSuffix("\""), value.count >= 2 {
-            value = String(value.dropFirst().dropLast())
-        }
-        // A tab separates the path from a timestamp in some diff dialects.
-        if let tab = value.firstIndex(of: "\t") { value = String(value[value.startIndex ..< tab]) }
-        for prefix in ["a/", "b/", "i/", "w/", "c/", "o/"] where value.hasPrefix(prefix) {
-            return String(value.dropFirst(prefix.count))
-        }
-        return value
-    }
-
-    /// Reads `@@ -12,3 +14,5 @@` and returns `14..<19`.
-    private static func postImageRange(ofHunkHeader header: String) -> Range<Int>? {
-        let fields = header.split(separator: " ")
-        guard let post = fields.first(where: { $0.hasPrefix("+") }) else { return nil }
-
-        let numbers = post.dropFirst().split(separator: ",")
-        guard let start = Int(numbers[0]) else { return nil }
-        // An omitted count means one line; a count of zero means the hunk only
-        // deleted lines, so no post-image line was touched.
-        let count = numbers.count > 1 ? Int(numbers[1]) ?? 1 : 1
-        guard count > 0 else { return nil }
-        return start ..< (start + count)
     }
 }

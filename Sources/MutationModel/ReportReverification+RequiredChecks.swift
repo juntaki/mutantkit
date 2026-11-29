@@ -15,6 +15,7 @@ public extension ReportReverifier {
         "plan.mutationIDs",
         "result.identity",
         "result.provenance",
+        "baseline.consistency",
         "integrity.recompute",
         "score.recompute"
     ]

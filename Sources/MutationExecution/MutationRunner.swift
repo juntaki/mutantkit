@@ -35,7 +35,6 @@ public struct MutationRunner: Sendable {
     /// properties.
     let batchableTest: (any BatchTestable)?
     private let checkpoints: CheckpointStore?
-    private let artifactsRoot: URL?
     private let resultCache: MutationResultCache?
     private let resultCacheDigest: String?
     let priorityStore: TestPriorityStore?
@@ -191,7 +190,6 @@ public struct MutationRunner: Sendable {
         self.test = test
         batchableTest = testAdapterCapability((any BatchTestable).self, for: test)
         self.checkpoints = checkpoints
-        self.artifactsRoot = artifactsRoot
         self.resultCache = resultCache
         self.resultCacheDigest = resultCacheDigest
         self.priorityStore = priorityStore
@@ -214,7 +212,7 @@ public struct MutationRunner: Sendable {
             plan: plan,
             policy: policy,
             checkpoints: checkpoints,
-            artifactsRoot: artifactsRoot,
+            artifactStore: artifactsRoot.map { ResultArtifactStore(root: $0, workUnitID: plan.workUnitID) },
             resultCache: resultCache,
             resultCacheDigest: resultCacheDigest,
             progress: progress,
@@ -347,6 +345,7 @@ public struct MutationRunner: Sendable {
             )
         }
 
+        await drainPriorityStoreIssues()
         return RunReport(
             planID: plan.planID,
             workUnitID: plan.workUnitID,

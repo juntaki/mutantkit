@@ -51,14 +51,14 @@ public struct Configuration: Codable, Sendable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        version = try container.decodeNonNullIfPresent(Int.self, forKey: .version) ?? 1
         project = try container.decodeIfPresent(ProjectSettings.self, forKey: .project) ?? ProjectSettings()
         sources = try container.decodeIfPresent(SourceSettings.self, forKey: .sources) ?? SourceSettings()
         tests = try container.decodeIfPresent(TestSettings.self, forKey: .tests) ?? TestSettings()
         operators = try container.decodeIfPresent(OperatorSettings.self, forKey: .operators) ?? OperatorSettings()
         execution = try container.decodeIfPresent(ExecutionSettings.self, forKey: .execution) ?? ExecutionSettings()
         timeouts = try container.decodeIfPresent(TimeoutSettings.self, forKey: .timeouts) ?? TimeoutSettings()
-        reports = try container.decodeIfPresent([ReportKind].self, forKey: .reports) ?? [.console, .json]
+        reports = try container.decodeNonNullIfPresent([ReportKind].self, forKey: .reports) ?? [.console, .json]
         qualityGate = try container.decodeIfPresent(QualityGateSettings.self, forKey: .qualityGate) ?? QualityGateSettings()
         evidence = try container.decodeIfPresent(EvidenceSettings.self, forKey: .evidence)
     }
@@ -247,7 +247,7 @@ public struct ProjectSettings: Codable, Sendable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        kind = try container.decodeIfPresent(ProjectKind.self, forKey: .kind) ?? .auto
+        kind = try container.decodeNonNullIfPresent(ProjectKind.self, forKey: .kind) ?? .auto
         path = try container.decodeIfPresent(String.self, forKey: .path)
         scheme = try container.decodeIfPresent(String.self, forKey: .scheme)
         destination = try container.decodeIfPresent(String.self, forKey: .destination)
@@ -268,8 +268,8 @@ public struct SourceSettings: Codable, Sendable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        include = try container.decodeIfPresent([String].self, forKey: .include) ?? ["Sources/**"]
-        exclude = try container.decodeIfPresent([String].self, forKey: .exclude) ?? Self.defaultExcludes
+        include = try container.decodeNonNullIfPresent([String].self, forKey: .include) ?? ["Sources/**"]
+        exclude = try container.decodeNonNullIfPresent([String].self, forKey: .exclude) ?? Self.defaultExcludes
     }
 
     /// Generated and mock code produces mutants nobody will ever act on, which
@@ -323,9 +323,9 @@ public struct TestSettings: Codable, Sendable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        targets = try container.decodeIfPresent([String].self, forKey: .targets) ?? []
-        extraArguments = try container.decodeIfPresent([String].self, forKey: .extraArguments) ?? []
-        parallel = try container.decodeIfPresent(Bool.self, forKey: .parallel) ?? false
+        targets = try container.decodeNonNullIfPresent([String].self, forKey: .targets) ?? []
+        extraArguments = try container.decodeNonNullIfPresent([String].self, forKey: .extraArguments) ?? []
+        parallel = try container.decodeNonNullIfPresent(Bool.self, forKey: .parallel) ?? false
     }
 }
 
@@ -364,8 +364,8 @@ public struct OperatorSettings: Codable, Sendable, Hashable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         profile = try container.decodeIfPresent(OperatorProfile.self, forKey: .profile) ?? .default
-        disable = try container.decodeIfPresent([String].self, forKey: .disable) ?? []
-        enable = try container.decodeIfPresent([String].self, forKey: .enable) ?? []
+        disable = try container.decodeNonNullIfPresent([String].self, forKey: .disable) ?? []
+        enable = try container.decodeNonNullIfPresent([String].self, forKey: .enable) ?? []
         sideEffectCallRemoval = try container.decodeIfPresent(
             SideEffectCallRemovalSettings.self, forKey: .sideEffectCallRemoval
         )
@@ -397,7 +397,7 @@ public struct SideEffectCallRemovalSettings: Codable, Sendable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        excludeCalls = try container.decodeIfPresent([String].self, forKey: .excludeCalls) ?? []
+        excludeCalls = try container.decodeNonNullIfPresent([String].self, forKey: .excludeCalls) ?? []
     }
 }
 
@@ -592,17 +592,8 @@ public struct MutantTimeoutSettings: Codable, Sendable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        strategy = try container.decodeIfPresent(TimeoutStrategy.self, forKey: .strategy) ?? .adaptive
-        if container.contains(.multiplier), try container.decodeNil(forKey: .multiplier) {
-            throw DecodingError.valueNotFound(
-                Double.self,
-                DecodingError.Context(
-                    codingPath: container.codingPath + [CodingKeys.multiplier],
-                    debugDescription: "multiplier must be a number, not null"
-                )
-            )
-        }
-        multiplier = try container.decodeIfPresent(Double.self, forKey: .multiplier) ?? 3
+        strategy = try container.decodeNonNullIfPresent(TimeoutStrategy.self, forKey: .strategy) ?? .adaptive
+        multiplier = try container.decodeNonNullIfPresent(Double.self, forKey: .multiplier) ?? 3
         minimumSeconds = try DurationDecoding.seconds(container, .minimum) ?? 30
         maximumSeconds = try DurationDecoding.seconds(container, .maximum) ?? 300
         overheadAllowanceSeconds = try DurationDecoding.seconds(container, .overheadAllowance) ?? 60
@@ -911,5 +902,23 @@ public enum ConfigurationIdentity {
         } catch {
             throw EncodingFailure(underlying: "\(error)")
         }
+    }
+}
+
+extension KeyedDecodingContainer {
+    /// For a key whose schema type has no `null`: an absent key takes the
+    /// caller's default, but an explicit `null` is an error rather than a quiet
+    /// default (the JSON Schema flags it, so the loader must too).
+    func decodeNonNullIfPresent<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> T? {
+        if contains(key), try decodeNil(forKey: key) {
+            throw DecodingError.valueNotFound(
+                type,
+                DecodingError.Context(
+                    codingPath: codingPath + [key],
+                    debugDescription: "\(key.stringValue) must not be null; omit the key to use the default"
+                )
+            )
+        }
+        return try decodeIfPresent(type, forKey: key)
     }
 }

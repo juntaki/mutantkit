@@ -2,7 +2,7 @@ import Foundation
 
 /// An evidence archive read back from disk, with every file checked against
 /// the hash its manifest records. Only entries whose bytes still match their
-/// recorded hash, and whose own run/plan/mutation identity agrees with the
+/// recorded hash, and whose own run/plan/work-unit/mutation identity agrees with the
 /// manifest, appear in `entries`; everything else is a `problem`.
 public struct LoadedEvidenceArchive: Sendable {
     public struct Problem: Error, Sendable, Equatable {
@@ -70,10 +70,16 @@ public enum EvidenceArchiveReader {
         var entries: [String: EvidenceArchiveEntry] = [:]
         var problems: [LoadedEvidenceArchive.Problem] = []
         let observations = directory.appendingPathComponent(EvidenceArchiveCodec.observationsDirectoryName)
-        var listed = Set<String>()
+        // Duplicates are judged on the manifest's own list, before anything is
+        // loaded, so they are found whether or not the files load.
+        let idCounts = Dictionary(grouping: manifest.entries, by: \.mutationID).mapValues(\.count)
+        let fileCounts = Dictionary(grouping: manifest.entries, by: \.file).mapValues(\.count)
+        var reported = Set<String>()
         for item in manifest.entries {
-            guard listed.insert(item.file).inserted, entries[item.mutationID] == nil else {
-                problems.append(.init(mutationID: item.mutationID, detail: "listed more than once in the manifest"))
+            guard idCounts[item.mutationID] == 1, fileCounts[item.file] == 1 else {
+                if reported.insert(item.mutationID).inserted {
+                    problems.append(.init(mutationID: item.mutationID, detail: "listed more than once in the manifest"))
+                }
                 continue
             }
             switch loadEntry(item, manifest: manifest, observations: observations) {
@@ -82,9 +88,16 @@ public enum EvidenceArchiveReader {
             }
         }
 
-        let present = (try? FileManager.default.contentsOfDirectory(atPath: observations.path)) ?? []
-        for name in present.sorted() where !listed.contains(name) {
-            problems.append(.init(mutationID: nil, detail: "\(name) is in observations/ but not in the manifest"))
+        let listed = Set(manifest.entries.map(\.file))
+        do {
+            for name in try FileManager.default.contentsOfDirectory(atPath: observations.path).sorted() where !listed.contains(name) {
+                problems.append(.init(mutationID: nil, detail: "\(name) is in observations/ but not in the manifest"))
+            }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            // No observations/ directory is the same as an empty one; each
+            // listed file is reported missing on its own above.
+        } catch {
+            problems.append(.init(mutationID: nil, detail: "observations/ could not be listed: \(error.localizedDescription)"))
         }
         return LoadedEvidenceArchive(
             directory: directory, manifest: manifest, manifestHash: ContentHash.of(manifestData),
@@ -108,6 +121,9 @@ public enum EvidenceArchiveReader {
         guard !item.file.isEmpty, !item.file.contains("/"), !item.file.contains("..") else {
             return problem("its manifest file name is not a plain file name")
         }
+        guard item.file == EvidenceArchiveCodec.fileName(forMutationID: item.mutationID) else {
+            return problem("its manifest file name is not the canonical one for this mutation")
+        }
         let data: Data
         do {
             data = try Data(contentsOf: observations.appendingPathComponent(item.file))
@@ -123,8 +139,17 @@ public enum EvidenceArchiveReader {
         } catch {
             return problem("its observation file does not decode: \(error)")
         }
+        guard entry.schemaVersion == SchemaVersion.evidenceArchive else {
+            return problem(
+                "its observation file has schema version \(entry.schemaVersion) (expects \(SchemaVersion.evidenceArchive))"
+            )
+        }
         guard entry.runID == manifest.runID, entry.planID == manifest.planID else {
             return problem("its observation file names run \(entry.runID) / plan \(entry.planID), not the manifest's")
+        }
+        let observed = entry.observations.plannedMutation
+        guard observed.planID == manifest.planID, observed.workUnitID == manifest.workUnitID else {
+            return problem("its observations are for work unit \(observed.workUnitID) of plan \(observed.planID), not the manifest's")
         }
         guard entry.mutationID == item.mutationID, entry.observations.plannedMutation.mutationID.rawValue == item.mutationID else {
             return problem("its observation file is for a different mutation")

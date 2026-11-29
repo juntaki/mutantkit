@@ -170,15 +170,13 @@ enum ProcessSupervisorOwnershipFixture {
         process.standardError = FileHandle.nullDevice
         try process.run()
 
-        let deadline = Date().addingTimeInterval(10)
-        while !FileManager.default.fileExists(atPath: readyPath), Date() < deadline {
-            usleep(1000)
-        }
-        guard FileManager.default.fileExists(atPath: readyPath) else {
+        let pid: pid_t
+        do {
+            pid = try ReadinessHandshake.waitForPID(at: readyPath) { process.isRunning }
+        } catch {
             process.terminate()
-            throw SetupFailure(description: "bystander process never became ready")
+            throw error
         }
-        let pid = try readPID(at: readyPath)
         try? FileManager.default.removeItem(atPath: readyPath)
 
         return (pid, {
@@ -282,42 +280,53 @@ enum ProcessSupervisorOwnershipFixture {
     /// and `readyPath` — poll `readyPath` for the child's real PID before
     /// cancelling the task, exactly as every other fixture's own readiness
     /// handshake works, never a sleep guessing when the fork has happened.
-    static func runLongRunningWithChild(rootSleepSeconds: Double = 300) -> (task: Task<ProcessResult, Error>, readyPath: String) {
+    struct LongRunningLaunch {
+        let task: Task<ProcessResult, Error>
+        let readyPath: String
+        let finished: CompletionFlag
+    }
+
+    static func runLongRunningWithChild(rootSleepSeconds: Double = 300) -> LongRunningLaunch {
         let readyPath = uniquePath("cancel-ready")
         let script = """
-        import os, time
+        import os, sys, time
         ready_path = \(pythonLiteral(readyPath))
+        r, w = os.pipe()
         pid = os.fork()
         if pid == 0:
+            os.close(r)
             with open(ready_path + ".tmp", "w") as f:
                 f.write(str(os.getpid()))
             os.rename(ready_path + ".tmp", ready_path)
+            os.write(w, b"x")
+            os.close(w)
             time.sleep(\(rootSleepSeconds))
             os._exit(0)
         else:
+            # Root's own lifetime now tracks the child's handshake: if the child
+            # dies before announcing itself, root exits (EOF) and the waiter
+            # sees the run end instead of waiting out the full sleep.
+            os.close(w)
+            if os.read(r, 1) != b"x":
+                sys.exit(1)
+            os.close(r)
             time.sleep(\(rootSleepSeconds))
         """
-        let task = Task<ProcessResult, Error> {
+        let finished = CompletionFlag()
+        let task = CompletionFlag.task(finished) {
             try await ProcessSupervisor.run(
                 executable: "/usr/bin/python3", arguments: ["-c", script],
                 workingDirectory: FileManager.default.temporaryDirectory, timeoutSeconds: rootSleepSeconds
             )
         }
-        return (task, readyPath)
+        return LongRunningLaunch(task: task, readyPath: readyPath, finished: finished)
     }
 
-    /// Polls `path` for existence, bounded by `timeoutSeconds` — a real
-    /// readiness handshake (the file only exists once a real process wrote
-    /// it), not a guess at how long forking "usually" takes.
-    static func waitForReadyFile(at path: String, timeoutSeconds: Double = 10) throws -> pid_t {
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while !FileManager.default.fileExists(atPath: path), Date() < deadline {
-            usleep(1000)
-        }
-        guard FileManager.default.fileExists(atPath: path) else {
-            throw SetupFailure(description: "\(path) never appeared")
-        }
-        return try readPID(at: path)
+    /// Waits for `path` — a real readiness handshake (the file only exists
+    /// once a real process wrote it) with no wall-clock budget: it ends when
+    /// the file appears or `producerAlive` reports the writer gone.
+    static func waitForReadyFile(at path: String, producerAlive: () -> Bool) throws -> pid_t {
+        try ReadinessHandshake.waitForPID(at: path, producerAlive: producerAlive)
     }
 
     // MARK: - Support

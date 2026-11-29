@@ -533,7 +533,7 @@ extension MutationRunner {
             // lives in would let the first survivor's preserve MOVE
             // it away, leaving nothing for the rest. Passing a
             // sandbox the artifact is never inside forces a copy.
-            let preservedArtifact = evidenceAssembler.preserve(
+            let preservedArtifact = await evidenceAssembler.preserve(
                 run.resultArtifactPath, for: survivor.prepared.point, in: survivor.prepared.sandbox,
                 label: "wave-\(waveIndex)"
             )

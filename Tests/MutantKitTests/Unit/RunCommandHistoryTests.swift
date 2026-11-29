@@ -34,11 +34,11 @@ struct RunCommandHistoryTests {
         let report = makeReport(plan: makePlan(mutations: []), results: [])
 
         var stderrOutput = ""
-        let diagnosis = RunCommand.recordHistory(report, to: store) { stderrOutput += $0 }
+        let diagnosis = RunCommand.recordHistory(report, plan: makePlan(mutations: []), to: store) { stderrOutput += $0 }
 
         #expect(diagnosis == nil)
         #expect(stderrOutput.isEmpty)
-        #expect(store.records().count == 1)
+        #expect(try store.load().count == 1)
     }
 
     /// The actual regression: a write failure must be surfaced (a `stderr`
@@ -58,7 +58,7 @@ struct RunCommandHistoryTests {
         let report = makeReport(plan: makePlan(mutations: []), results: [])
 
         var stderrOutput = ""
-        let diagnosis = RunCommand.recordHistory(report, to: store) { stderrOutput += $0 }
+        let diagnosis = RunCommand.recordHistory(report, plan: makePlan(mutations: []), to: store) { stderrOutput += $0 }
 
         #expect(diagnosis != nil, "a history write failure must be surfaced, not silently discarded")
         #expect(stderrOutput.contains("warning:"), "surfaced the same way a checkpoint write failure is")

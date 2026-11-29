@@ -31,10 +31,6 @@ import Foundation
 ///    the post-exit drain begins — a real fact about the supervisor's own
 ///    internal state transition, not a timing guess about it.
 enum CancellationAfterRootExitFixture {
-    struct SetupFailure: Error, CustomStringConvertible {
-        let description: String
-    }
-
     struct Started {
         let task: Task<ProcessResult, Error>
         let rootPID: pid_t
@@ -49,8 +45,7 @@ enum CancellationAfterRootExitFixture {
     /// exactly in that window.
     static func startAndWaitUntilRootHasExited(
         timeoutSeconds: Double = 60,
-        terminationGracePeriodSeconds: Double = 1,
-        rootDeathTimeoutSeconds: Double = 10
+        terminationGracePeriodSeconds: Double = 1
     ) throws -> Started {
         let rootPidPath = uniquePath("root-pid")
         let readyPath = uniquePath("child-ready")
@@ -88,7 +83,8 @@ enum CancellationAfterRootExitFixture {
             sys.exit(0)
         """
 
-        let task = Task<ProcessResult, Error> {
+        let finished = CompletionFlag()
+        let task = CompletionFlag.task(finished) {
             try await ProcessSupervisor.run(
                 executable: "/usr/bin/python3", arguments: ["-c", script],
                 workingDirectory: FileManager.default.temporaryDirectory,
@@ -96,8 +92,10 @@ enum CancellationAfterRootExitFixture {
             )
         }
 
-        let rootPID = try waitForFile(at: rootPidPath, timeoutSeconds: 10)
-        let childPID = try waitForFile(at: readyPath, timeoutSeconds: 10)
+        // No wall-clock budget: each wait ends on the fact it is waiting
+        // for, or on the supervised run having ended (then it can never come).
+        let rootPID = try ReadinessHandshake.waitForPID(at: rootPidPath) { !finished.isDone }
+        let childPID = try ReadinessHandshake.waitForPID(at: readyPath) { !finished.isDone }
 
         // Real-fact polling: `ProcessTree.isAlive` (`kill(pid, 0)`) stays
         // true for a zombie regardless of whether it has been reaped, so
@@ -110,12 +108,13 @@ enum CancellationAfterRootExitFixture {
         // never consumed), so it turns `true` at the true moment root
         // exits, independent of whatever the supervisor does with that
         // fact afterward.
-        let deadline = Date().addingTimeInterval(rootDeathTimeoutSeconds)
-        while !hasExited(rootPID), Date() < deadline {
+        // A finished run means root was reaped, which `hasExited` reports as
+        // false (ECHILD): that ends the wait instead of a time budget.
+        while !hasExited(rootPID), !finished.isDone {
             usleep(500)
         }
-        guard hasExited(rootPID) else {
-            throw SetupFailure(description: "root (pid \(rootPID)) never exited within \(rootDeathTimeoutSeconds)s")
+        guard hasExited(rootPID) || !finished.isDone else {
+            throw ReadinessHandshakeFailure(description: "supervised run ended before root (pid \(rootPID)) was observed exiting")
         }
 
         return Started(task: task, rootPID: rootPID, childPID: childPID)
@@ -137,19 +136,6 @@ enum CancellationAfterRootExitFixture {
 
     private static func uniquePath(_ label: String) -> String {
         FileManager.default.temporaryDirectory.appendingPathComponent("mkit-cancel-after-exit-\(label)-\(UUID().uuidString)").path
-    }
-
-    private static func waitForFile(at path: String, timeoutSeconds: Double) throws -> pid_t {
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while !FileManager.default.fileExists(atPath: path), Date() < deadline {
-            usleep(1000)
-        }
-        guard let contents = try? String(contentsOfFile: path, encoding: .utf8),
-              let pid = pid_t(contents.trimmingCharacters(in: .whitespacesAndNewlines))
-        else {
-            throw SetupFailure(description: "\(path) never appeared with a readable pid")
-        }
-        return pid
     }
 
     private static func pythonLiteral(_ value: String) -> String {

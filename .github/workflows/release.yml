@@ -49,8 +49,26 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      # A verifier that cannot fail would turn every check below into a rubber
+      # stamp, so prove it rejects a wrong digest/layout/version/commit first.
+      - name: verify-release-package selftest
+        run: Scripts/verify-release-package-selftest.sh
+
       - name: Build and package
         run: Scripts/release-build.sh "${{ steps.version.outputs.version }}" dist
+
+      # Verify the tarball exactly as built, before it is attested or uploaded:
+      # layout allowlist, --version/commit, manifest shape, per-archive sha256
+      # and lipo architectures against the manifest.
+      - name: Verify the built package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          verify_dir="$(mktemp -d)"
+          tar xzf dist/mutantkit-macos-arm64.tar.gz -C "$verify_dir"
+          Scripts/verify-release-package.sh "$verify_dir/mutantkit-macos-arm64" \
+            "$VERSION" "$(git rev-parse HEAD)"
 
       # Sigstore-backed build provenance for the exact tarball a user
       # downloads — verifiable with `gh attestation verify`. This is

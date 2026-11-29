@@ -65,7 +65,7 @@ struct MergeCommandHistoryTests {
         try await command.run()
 
         let store = RunHistoryStore(root: directory.appendingPathComponent(".mutantkit/history"))
-        let records = store.records()
+        let records = try store.load()
         #expect(records.count == 1, "merge should write exactly one history record for the whole-project result")
 
         let record = try #require(records.first)
@@ -73,5 +73,7 @@ struct MergeCommandHistoryTests {
         #expect(record.survived == 1)
         #expect(record.testedScore == 0.5, "the merged score, not either shard's own 100% or 0%")
         #expect(record.integrityPassed)
+        #expect(record.scope == .whole, "the merge covers the whole plan; the shard records would be partial")
+        #expect(record.workUnitID == plan.workUnitID)
     }
 }

@@ -82,6 +82,10 @@ public enum DestinationResolutionError: Error, CustomStringConvertible, Sendable
     /// request names. There is no silent fallback to a device the scheme
     /// cannot use.
     case notSupportedByScheme(scheme: String, requested: String, supported: [String], unsupported: [String])
+    /// `xcodebuild -showdestinations` did not answer within its budget. Not
+    /// "the scheme supports nothing" and not "unknown": the run stops rather
+    /// than choose a device without the scheme's answer.
+    case schemeProbeTimedOut(scheme: String, seconds: Double)
 
     public var description: String {
         switch self {
@@ -132,6 +136,12 @@ public enum DestinationResolutionError: Error, CustomStringConvertible, Sendable
                 Name one of the supported simulators, or an OS the scheme lists.
                 """
             }
+        case let .schemeProbeTimedOut(scheme, seconds):
+            """
+            `xcodebuild -showdestinations -scheme "\(scheme)"` did not finish within \(Int(seconds)) seconds, \
+            so the scheme's available destinations are unknown. Check that `xcodebuild` is not hung \
+            (Xcode license, first-launch tasks, package resolution) and run again.
+            """
         case let .simulatorPoolFailure(detail):
             "Could not resolve the destination: \(detail)"
         }

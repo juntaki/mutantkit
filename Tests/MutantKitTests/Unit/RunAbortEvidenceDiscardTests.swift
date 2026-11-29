@@ -257,7 +257,7 @@ private struct CLIScenario {
 
     func publish(refreshManifest: () -> Void) async throws {
         try await command.publish(
-            report, stop: nil, checkpointURL: runDirectory.appendingPathComponent("checkpoint.jsonl"),
+            report, runPlan: makePlan(mutations: []), stop: nil, checkpointURL: runDirectory.appendingPathComponent("checkpoint.jsonl"),
             settings: settings, runDirectory: runDirectory, refreshManifest: refreshManifest
         )
     }

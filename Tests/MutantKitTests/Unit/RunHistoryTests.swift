@@ -1,5 +1,8 @@
+import ArgumentParser
+@testable import CLI
 import Foundation
 import MutationModel
+import MutationPlanner
 import Reporting
 import Testing
 
@@ -12,10 +15,10 @@ struct RunHistoryTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = RunHistoryStore(root: root)
 
-        try store.record(report(planID: "older", finishedAt: Date(timeIntervalSince1970: 10)))
-        try store.record(report(planID: "newer", finishedAt: Date(timeIntervalSince1970: 20)))
+        try store.record(report(planID: "older", finishedAt: Date(timeIntervalSince1970: 10)), plan: wholePlan)
+        try store.record(report(planID: "newer", finishedAt: Date(timeIntervalSince1970: 20)), plan: wholePlan)
 
-        let records = store.records()
+        let records = try store.load()
         #expect(records.map(\.planID) == ["newer", "older"])
         #expect(try records.allSatisfy(\.integrityPassed))
         #expect(records.allSatisfy { $0.schemaVersion == SchemaVersion.runHistoryRecord })
@@ -34,11 +37,11 @@ struct RunHistoryTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = RunHistoryStore(root: root)
 
-        try store.record(report(planID: "real", finishedAt: Date(timeIntervalSince1970: 10)))
+        try store.record(report(planID: "real", finishedAt: Date(timeIntervalSince1970: 10)), plan: wholePlan)
         try Data("{ this is not a valid history record".utf8)
             .write(to: root.appendingPathComponent("corrupt.json"), options: .atomic)
 
-        let records = store.records()
+        let records = try store.load()
         #expect(records.map(\.planID) == ["real"])
     }
 
@@ -66,10 +69,106 @@ struct RunHistoryTests {
         """
         try Data(legacyJSON.utf8).write(to: root.appendingPathComponent("legacy.json"), options: .atomic)
 
-        let records = RunHistoryStore(root: root).records()
+        let records = try RunHistoryStore(root: root).load()
         let record = try #require(records.first)
         #expect(record.planID == "legacy-plan")
-        #expect(record.schemaVersion == SchemaVersion.runHistoryRecord)
+        #expect(record.schemaVersion == 1)
+        #expect(record.scope == .unknown, "a legacy record is kept but its scope is never assumed whole")
+        #expect(record.workUnitID == nil)
+    }
+
+    private var wholePlan: MutationPlan { makePlan(mutations: []) }
+
+    @Test("Sibling shards finishing in the same millisecond each keep their own record, marked partial")
+    func siblingShardsDoNotOverwrite() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MutantKit-RunHistoryTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = RunHistoryStore(root: root)
+        let points = try (0 ..< 8).map { try makeAnchoredPoint(file: "Sources/F\($0).swift") }
+        let whole = makePlan(mutations: points)
+        let shards = try PlanSharding.shard(plan: whole, count: 2)
+        try #require(shards.allSatisfy { !$0.mutations.isEmpty && $0.mutations.count < points.count })
+
+        for shard in shards {
+            try store.record(makeReport(plan: shard, results: []), plan: shard)
+        }
+
+        let records = try store.load()
+        #expect(records.count == 2, "same planID + same millisecond must not collide")
+        #expect(records.allSatisfy { $0.scope == .partial })
+        #expect(Set(records.compactMap(\.workUnitID)).count == 2)
+        #expect(Set(records.compactMap(\.runID)).count == 2)
+    }
+
+    @Test("A repeated run of the same plan appends a second record; a whole plan is scope whole")
+    func repeatedRunsAppend() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MutantKit-RunHistoryTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = RunHistoryStore(root: root)
+        let r = report(planID: "p", finishedAt: Date(timeIntervalSince1970: 5))
+        try store.record(r, plan: wholePlan)
+        try store.record(r, plan: wholePlan)
+        let records = try store.load()
+        #expect(records.count == 2)
+        #expect(records.allSatisfy { $0.scope == .whole })
+    }
+
+    @Test("`history` fails (exit 1), not empty output, when the history directory is unreadable")
+    func historyCommandFailsOnUnreadable() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MutantKit-RunHistoryTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: base.appendingPathComponent(".mutantkit"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try Data().write(to: base.appendingPathComponent(".mutantkit/history"))
+        let command = try HistoryCommand.parse(["--project-root", base.path, "--json"])
+        #expect(throws: ExitCode.self) { try command.run() }
+    }
+
+    @Test("A subset that keeps every mutant is the whole work set, not partial")
+    func fullSubsetIsWhole() throws {
+        let points = [try makeAnchoredPoint(file: "Sources/A.swift"), try makeAnchoredPoint(file: "Sources/B.swift")]
+        let plan = makePlan(mutations: points)
+        let all = try PlanSharding.subset(of: plan, mutationIDs: points.map(\.id))
+        #expect(RunHistoryScope(plan: all) == .whole)
+    }
+
+    @Test("A diff-scoped plan is labelled diff")
+    func diffScopeLabelled() throws {
+        let point = try makeAnchoredPoint(file: "Sources/A.swift")
+        let outside = try makeAnchoredPoint(file: "Sources/B.swift")
+        let skipped = SkippedMutation(id: outside.id, file: "Sources/B.swift", reason: .outsideDiff, detail: "x")
+        let plan = makePlan(mutations: [point], skipped: [skipped])
+        #expect(RunHistoryScope(plan: plan) == .diff)
+    }
+
+    @Test("A record from a newer schema or with out-of-range values is rejected, not guessed at")
+    func malformedAndUnsupportedRejected() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MutantKit-RunHistoryTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func json(version: Int, tested: String) -> Data {
+            Data("""
+            {"schemaVersion":\(version),"scope":"whole","planID":"p","finishedAt":"2024-01-01T00:00:00Z",
+             "integrityPassed":true,"testedScore":\(tested),"wallClockSeconds":1,"toolVersion":"t"}
+            """.utf8)
+        }
+        try json(version: 99, tested: "0.5").write(to: root.appendingPathComponent("future.json"))
+        try json(version: 2, tested: "7").write(to: root.appendingPathComponent("badscore.json"))
+        try json(version: 2, tested: "0.5").write(to: root.appendingPathComponent("good.json"))
+        #expect(try RunHistoryStore(root: root).load().count == 1)
+    }
+
+    @Test("A missing directory is empty history; an unreadable one is an error, not empty")
+    func unreadableIsNotEmpty() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MutantKit-RunHistoryTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: base) }
+        #expect(try RunHistoryStore(root: base.appendingPathComponent("none")).load().isEmpty)
+        try Data().write(to: base) // a file where the directory should be
+        #expect(throws: RunHistoryReadError.self) { try RunHistoryStore(root: base).load() }
     }
 
     private func report(planID: String, finishedAt: Date) -> RunReport {

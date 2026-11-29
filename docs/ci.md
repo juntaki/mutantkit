@@ -52,11 +52,16 @@ one — its score has a different denominator — so a diff-scoped run never
 applies a restored baseline, cached or not; if `regression`/`survived` are
 configured, `gate` fails closed on the missing baseline rather than
 comparing mismatched scopes (see [Quality gate](../README.md#quality-gate-turning-a-score-into-a-merge-decision)).
-When a baseline is supplied, `gate` compares each regression axis against the
-baseline narrowed to the files both reports mutated (plan IDs are not compared,
-so a baseline from an earlier commit works). An axis with no denominator on
-either side fails as `regressionUnavailable`; a baseline that shares no mutated
-file with the current report fails as `baselineIncompatible`.
+When a baseline is supplied, `gate` checks each regression axis twice and the
+drop must stay within the configured maximum on both: on the mutants present in
+both reports (matched by mutation ID, so added or removed mutants cannot move
+it), and on the whole current report against the baseline narrowed to the files
+both reports mutated (so a weak addition still lowers the score). The failure
+message states how many mutants were shared, added and removed. Plan IDs are not
+compared, so a baseline from an earlier commit works. An axis with no
+denominator on either side, or among the mutants they share, fails as `regressionUnavailable`; a baseline that
+shares no mutated file or mutant with the current report fails as
+`baselineIncompatible`.
 Before using either report, `gate` re-checks it against itself using only what
 the report stores: the stored score must equal the re-tally of the stored
 results (the check `trust` runs), the stored integrity must count as many
@@ -111,7 +116,10 @@ completion, so an interrupted run resumes rather than restarting.
 slice of the project, not the whole thing, and `mutantkit history` is meant
 to show whole-project results. `mutantkit merge` records the real, combined
 score itself, so this is the one command in the recipe above that needs no
-flag to do the right thing.
+flag to do the right thing. Every history record is labelled with its
+`scope` (`whole`, `diff`, `partial` for a shard or subset, `unknown` for a
+record written before scopes existed) and `mutantkit history --scope whole`
+shows only whole-plan results.
 
 On GitHub Actions specifically, add `github-actions` to `reports:` (or
 `--report github-actions`) and surviving mutants show up as inline

@@ -92,7 +92,7 @@ extension SwiftPackageMacOSAdapter: BuildAdapter {
     /// exact guard this rests on.
     ///
     /// Retries at most once: a second cache-implicated failure after an
-    /// already-fresh, already-emptied cache is not cache staleness by this
+    /// already-fresh cache generation is not cache staleness by this
     /// heuristic's own definition (a fresh cache cannot be *stale*), so the
     /// retry's own failure -- whatever it is -- propagates as the real,
     /// final answer rather than looping.
@@ -106,8 +106,13 @@ extension SwiftPackageMacOSAdapter: BuildAdapter {
             return try await build(in: workspace, extraArguments: extraArguments)
         } catch let failure as BuildFailure {
             guard Self.isLikelySharedModuleCacheCorruption(failure, cachePath: cachePath) else { throw failure }
-            await SharedModuleCacheNamespace.shared.forceRemove(cachePath)
-            return try await build(in: workspace, extraArguments: extraArguments)
+            // Never delete: other builds may be using this generation. Move to
+            // the next one; with none left the run stops using a shared cache, and this
+            // build retries once with the sandbox's own private cache.
+            guard let freshPath = await SharedModuleCacheNamespace.shared.rollover(past: cachePath) else {
+                return try await build(in: workspace, extraArguments: [])
+            }
+            return try await build(in: workspace, extraArguments: Self.moduleCacheArguments(for: freshPath))
         }
     }
 
@@ -184,8 +189,8 @@ extension SwiftPackageMacOSAdapter: BuildAdapter {
 
     /// This build's shared module cache directory -- see
     /// `SharedModuleCacheNamespace` for the real toolchain fingerprinting
-    /// and once-per-run reset behind it -- or `nil` when the flag is off,
-    /// meaning "today's default: a private cache nested inside this
+    /// and run-private ownership behind it -- or `nil` when the flag is off
+    /// or this run could not establish a cache, meaning "today's default: a private cache nested inside this
     /// sandbox's own `.build`".
     ///
     /// Deliberately never called from `buildSchemataChunk`: the flag's

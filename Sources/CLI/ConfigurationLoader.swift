@@ -108,13 +108,27 @@ enum ConfigurationLoader {
         return try resolve(decode(data, sourceDescription: "<generated mutantkit.yml preview>"), environment: environment)
     }
 
-    /// One typed decode of the file's bytes; the file's own explicit-vs-omitted
-    /// information is captured by that same decode (`FileConfiguration`), not
-    /// recovered by parsing the text again.
+    /// One parse and one composition of the file's bytes. The typed decode and
+    /// the unknown-key validation both read that single composed node, so they
+    /// cannot disagree about what the document contains. The file's own
+    /// explicit-vs-omitted information is captured by the decode
+    /// (`FileConfiguration`), not recovered by parsing the text again.
     private static func decode(_ data: Data, sourceDescription: String) throws -> FileConfiguration {
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw ConfigurationError.malformed(path: sourceDescription, underlying: "not valid UTF-8")
+        }
+
+        let root: Node?
         let file: FileConfiguration
         do {
-            file = try YAMLDecoder().decode(FileConfiguration.self, from: data)
+            // The decoder's own resolver (merge keys only), so decoding from
+            // this node is exactly `YAMLDecoder.decode(from: text)`.
+            let parser = try Parser(yaml: text, resolver: Resolver.basic.appending(.merge))
+            // Nodes hold anchors weakly; the parser must outlive the decode.
+            (root, file) = try withExtendedLifetime(parser) {
+                let node = try parser.singleRoot()
+                return try (node, YAMLDecoder().decode(FileConfiguration.self, from: node ?? ""))
+            }
         } catch {
             throw ConfigurationError.malformed(path: sourceDescription, underlying: "\(error)")
         }
@@ -125,26 +139,14 @@ enum ConfigurationLoader {
             )
         }
 
-        try validateKeys(data, sourceDescription: sourceDescription)
+        // An empty document legitimately has no keys to check.
+        if let root { try validateKeys(root, sourceDescription: sourceDescription) }
         return file
     }
 
     /// Runs after the typed decode and version check so a legacy-key message or
     /// an unsupported version is reported in preference to a key complaint.
-    private static func validateKeys(_ data: Data, sourceDescription: String) throws {
-        let root: Node
-        do {
-            guard let text = String(data: data, encoding: .utf8) else {
-                throw ConfigurationError.malformed(path: sourceDescription, underlying: "not valid UTF-8")
-            }
-            // An empty document legitimately has no keys to check.
-            guard let composed = try Yams.compose(yaml: text) else { return }
-            root = composed
-        } catch let error as ConfigurationError {
-            throw error
-        } catch {
-            throw ConfigurationError.malformed(path: sourceDescription, underlying: "\(error)")
-        }
+    private static func validateKeys(_ root: Node, sourceDescription: String) throws {
         do {
             try ConfigurationKeyValidator.validate(root)
         } catch let ConfigurationKeyError.unknown(parent, key, allowed) {

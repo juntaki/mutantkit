@@ -258,14 +258,17 @@ struct PlanShardingTests {
         )
     }
 
-    fileprivate static func report(
+    static func report(
         plan: MutationPlan,
         results: [MutationResult],
         baselinePassed: Bool = true,
         toolchain: ToolchainFingerprint = toolchain,
         configurationHash: String? = nil,
         runtimeConfigurationHash: String = ContentHash.of("runtime"),
-        implementationVersion: Int = ExecutionImplementationVersion.current
+        implementationVersion: Int = ExecutionImplementationVersion.current,
+        batchExecution: BatchExecutionSummary? = nil,
+        executionStrategy: ExecutionStrategyReport? = nil,
+        interruption: RunInterruption? = nil
     ) -> RunReport {
         let baseline = BaselineRecord(
             passed: baselinePassed,
@@ -295,7 +298,10 @@ struct PlanShardingTests {
             ledger: makeLedger(results),
             integrity: IntegrityChecker.check(
                 plan: plan, ledger: makeLedger(results), baselinePassed: baselinePassed
-            )
+            ),
+            batchExecution: batchExecution,
+            executionStrategy: executionStrategy,
+            interruption: interruption
         )
     }
 }
@@ -439,7 +445,7 @@ struct PlanShardingMergeTests {
         }
     }
 
-    private static func mergePlan() -> MutationPlan {
+    static func mergePlan() -> MutationPlan {
         PlanShardingTests.plan(mutations: PlanShardingTests.points(count: 12))
     }
 
@@ -693,5 +699,25 @@ struct PlanShardingSubsetTests {
         #expect(throws: PlanSubsetError.self) {
             try PlanSharding.subset(of: plan, mutationIDs: [points[0].id, points[0].id])
         }
+    }
+
+    /// History scope labelling keys on this: a narrowed plan remembers the
+    /// whole plan's work unit (even narrowed twice), survives a round trip,
+    /// and an unnarrowed plan has none.
+    @Test("A shard or subset records the whole plan's work unit; the whole plan records none")
+    func narrowedPlanRemembersWholeWorkUnit() throws {
+        let points = PlanShardingTests.decodablePoints(count: 6)
+        let plan = PlanShardingTests.plan(mutations: points)
+        #expect(plan.parentWorkUnitID == nil)
+
+        let shard = try PlanSharding.shard(plan: plan, count: 2)[0]
+        #expect(shard.parentWorkUnitID == plan.workUnitID)
+
+        let subset = try PlanSharding.subset(of: shard, mutationIDs: [shard.mutations[0].id])
+        #expect(subset.parentWorkUnitID == plan.workUnitID, "narrowing twice still names the whole plan")
+
+        let decoded = try MutationPlan.decode(from: shard.encoded())
+        #expect(decoded.parentWorkUnitID == plan.workUnitID)
+        #expect(try String(decoding: plan.encoded(), as: UTF8.self).contains("parentWorkUnitID") == false)
     }
 }

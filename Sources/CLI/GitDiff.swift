@@ -4,11 +4,14 @@ import MutationPlanner
 
 enum GitDiffError: Error, CustomStringConvertible {
     case gitFailed(base: String, message: String)
+    case unreadableDiff(base: String, DiffScope.ParseError)
 
     var description: String {
         switch self {
         case let .gitFailed(base, message):
             "Could not diff against '\(base)': \(message)"
+        case let .unreadableDiff(base, error):
+            "Could not read the diff against '\(base)': \(error)"
         }
     }
 }
@@ -31,6 +34,14 @@ enum GitDiff {
     /// (`repo/Packages/MyPackage`) gets keys like `Packages/MyPackage/Sources/…`
     /// that match nothing, and the plan is silently empty. When `root` is the
     /// repository root it changes nothing.
+    ///
+    /// The invocation is fixed so user git configuration cannot change what the
+    /// parser sees: explicit `a/` `b/` prefixes (over `diff.noprefix` /
+    /// `diff.mnemonicPrefix`), no external diff or textconv, no colour. Scope is
+    /// *tracked* files only: `git diff` against `base` does not list untracked
+    /// files, so a brand-new, never-added Swift file is outside the scope until
+    /// it is added to the index. Unquoting of git's C-style paths and every
+    /// hunk check live in `DiffScope.parse(unifiedDiff:)`, the only patch parser.
     static func changedLines(
         since base: String,
         in root: URL,
@@ -38,7 +49,11 @@ enum GitDiff {
     ) async throws -> DiffScope {
         let result = try await processRunner(
             "/usr/bin/git",
-            ["diff", "--relative", "--unified=0", "--no-color", "--no-ext-diff", base, "--", "*.swift"],
+            [
+                "-c", "core.quotePath=true", "diff", "--inter-hunk-context=0", "--relative", "--unified=0",
+                "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames",
+                "--src-prefix=a/", "--dst-prefix=b/", base, "--", "*.swift"
+            ],
             root,
             120
         )
@@ -55,48 +70,10 @@ enum GitDiff {
                 : message)
         }
 
-        return DiffScope(changedLines: parse(String(decoding: result.standardOutput, as: UTF8.self)))
-    }
-
-    /// Parses `+++ b/<path>` headers and `@@ -a,b +c,d @@` hunk headers.
-    ///
-    /// Only the `+` side matters: a mutation is planned against the *new* file,
-    /// so the ranges must be in new-file coordinates.
-    static func parse(_ diff: String) -> [String: [Range<Int>]] {
-        var changed: [String: [Range<Int>]] = [:]
-        var currentFile: String?
-
-        for line in diff.split(separator: "\n", omittingEmptySubsequences: false) {
-            if line.hasPrefix("+++ ") {
-                let path = line.dropFirst(4).trimmingCharacters(in: .whitespaces)
-                // `/dev/null` means the file was deleted; there is nothing to mutate.
-                currentFile = path == "/dev/null" ? nil : String(path.hasPrefix("b/") ? path.dropFirst(2) : path[...])
-                continue
-            }
-
-            guard line.hasPrefix("@@"), let file = currentFile else { continue }
-            guard let range = parseHunkRange(String(line)) else { continue }
-            changed[file, default: []].append(range)
+        do {
+            return try DiffScope.parse(unifiedDiff: String(decoding: result.standardOutput, as: UTF8.self))
+        } catch let error as DiffScope.ParseError {
+            throw GitDiffError.unreadableDiff(base: base, error)
         }
-
-        return changed.mapValues { $0.sorted { $0.lowerBound < $1.lowerBound } }
-    }
-
-    /// Extracts the new-file range from `@@ -12,3 +14,5 @@`.
-    ///
-    /// A count of 0 means a pure deletion — nothing exists at that location in
-    /// the new file, so it contributes no mutable lines.
-    private static func parseHunkRange(_ header: String) -> Range<Int>? {
-        guard let plusToken = header
-            .split(separator: " ")
-            .first(where: { $0.hasPrefix("+") })
-        else { return nil }
-
-        let numbers = plusToken.dropFirst().split(separator: ",")
-        guard let start = Int(numbers[0]) else { return nil }
-        let count = numbers.count > 1 ? Int(numbers[1]) ?? 1 : 1
-        guard count > 0 else { return nil }
-
-        return start ..< (start + count)
     }
 }

@@ -101,7 +101,7 @@ struct ProcessSupervisorCallerMigrationTests {
 
     @Test("A truncated git diff is a failure, never a narrower scope")
     func truncatedGitDiff() async {
-        let diff = "+++ b/A.swift\n@@ -1,0 +1,2 @@\n"
+        let diff = "--- a/A.swift\n+++ b/A.swift\n@@ -1,0 +1,2 @@\n+a\n+b\n"
         await #expect(throws: GitDiffError.self) {
             _ = try await GitDiff.changedLines(since: "HEAD", in: URL(fileURLWithPath: "/tmp")) { _, _, _, _ in
                 Self.truncated(stdout: diff)

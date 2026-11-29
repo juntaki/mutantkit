@@ -158,3 +158,25 @@ private struct FakeBatchableTestAdapter: TestAdapter, BatchTestable {
         fatalError("not exercised")
     }
 }
+
+private struct WrappingBatchableTestAdapter: TestAdapterWrapping {
+    let wrappedTestAdapter: any TestAdapter = FakeBatchableTestAdapter()
+
+    func runBaseline(_ artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double) async throws -> TestRunResult {
+        fatalError("not exercised")
+    }
+
+    func runMutant(
+        _ point: MutationPoint, artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double
+    ) async throws -> TestRunResult {
+        fatalError("not exercised")
+    }
+}
+
+extension RunCommandTestAdapterResolutionTests {
+    @Test("wouldWrap is false for a wrapper around a batchable base, as the runner's wrapper-aware batchable check sees it")
+    func wouldWrapSeesBatchableThroughWrapper() {
+        let settings = configuration(selectCoveringTests: true, earlyAbort: true, testBatchSize: 10)
+        #expect(!PrioritizingTestAdapter.wouldWrap(settings, base: WrappingBatchableTestAdapter()))
+    }
+}

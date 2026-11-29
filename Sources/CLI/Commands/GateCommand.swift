@@ -114,7 +114,7 @@ struct GateCommand: ParsableCommand {
     /// re-verified." This does not change that comparison's behavior; it
     /// only surfaces the gap as a warning, cross-checked against
     /// `MutationRegistry`'s own known operator IDs, exactly the way
-    /// `RunHistoryStore.records()` warns on an unreadable history file
+    /// `RunHistoryStore.load()` warns on an unreadable history file
     /// rather than silently treating it as absent.
     private static func warnIfBaselineReferencesUnknownOperators(_ baselineReport: RunReport) {
         let known = Set(MutationRegistry().allDescriptors.map(\.id))

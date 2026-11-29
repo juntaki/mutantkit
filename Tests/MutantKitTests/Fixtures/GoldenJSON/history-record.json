@@ -6,11 +6,14 @@
     "killed" : 0,
     "noCoverage" : 0,
     "planID" : "plan-0001",
-    "schemaVersion" : 1,
+    "runID" : "00000000-0000-0000-0000-000000000001",
+    "schemaVersion" : 2,
+    "scope" : "whole",
     "survived" : 1,
     "testedScore" : 0,
     "toolCommitSHA" : "0000000000000000000000000000000000000000",
     "toolVersion" : "0.1.0",
-    "wallClockSeconds" : 100
+    "wallClockSeconds" : 100,
+    "workUnitID" : "unit-0001"
   }
 ]

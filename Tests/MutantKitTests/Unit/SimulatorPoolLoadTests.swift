@@ -102,7 +102,8 @@ struct SimulatorPoolLoadTests {
                 exitCode: body == nil ? 1 : 0, standardOutput: Data((body ?? "").utf8), standardError: Data(),
                 durationSeconds: 0.01, timedOut: false, terminatingSignal: nil, outputComplete: true
             )
-        })
+        }, cloneLedgerDirectory: FileManager.default.temporaryDirectory
+            .appendingPathComponent("mk-load-ledger-\(UUID().uuidString)", isDirectory: true))
     }
 
     private func waitUntil(_ condition: @escaping () async -> Bool) async {
@@ -217,7 +218,7 @@ struct SimulatorPoolLoadTests {
         let rebooted = await fake.ran(["simctl", "boot", "X"])
         #expect(rebooted, "base was shut down for cloning and must be booted again")
         let deletes = await fake.count("delete")
-        #expect(deletes == 1, "the clone is still rolled back")
+        #expect(deletes == 0, "the catalog cannot verify the reported UDID, so the clone is kept recorded, not deleted")
     }
 
     @Test("A stale load's failure is not thrown at a caller once the current generation succeeds")

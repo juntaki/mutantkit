@@ -157,14 +157,16 @@ struct SharedModuleCacheTests {
         // prefix — not merely "some path", and not the old, unnamespaced
         // `.module-cache` name.
         let fingerprint = await ToolchainCacheFingerprintProbe.shared.fingerprint(workingDirectory: sharedBuild.sandbox)
-        let expectedCachePath = WorkspaceManager.moduleCachePath(
-            underScratchRoot: sharedBuild.sandbox.deletingLastPathComponent(), fingerprint: fingerprint.digest
-        )
+        let arguments = sharedBuild.artifact.command.arguments
+        let flagIndex = try #require(arguments.firstIndex(of: "-module-cache-path"))
+        // SwiftPM spelling: -Xswiftc -module-cache-path -Xswiftc <path>
+        let cacheArgument = URL(fileURLWithPath: arguments[flagIndex + 2])
+        let family = WorkspaceManager.moduleCacheDirectoryName(forFingerprint: fingerprint.digest)
         #expect(
-            sharedBuild.artifact.command.arguments.contains(expectedCachePath.path),
-            "the build must point -module-cache-path at the real, toolchain-fingerprint-namespaced directory"
+            cacheArgument.deletingLastPathComponent().lastPathComponent.hasPrefix(family + "-"),
+            "the build must point -module-cache-path at a run-private directory in the toolchain-fingerprint family"
         )
-        #expect(expectedCachePath.lastPathComponent == ".module-cache-\(fingerprint.digest)")
+        #expect(cacheArgument.lastPathComponent == "g1")
 
         let privateHash = try #require(MachOCodeHash.codeHash(ofBinaryAt: privateBuild.binary, workspaceRoot: privateBuild.sandbox))
         let sharedHash = try #require(MachOCodeHash.codeHash(ofBinaryAt: sharedBuild.binary, workspaceRoot: sharedBuild.sandbox))
@@ -342,12 +344,10 @@ struct SharedModuleCacheTests {
         // hand-rederived path — so this test corrupts the exact directory
         // production code actually pointed `-module-cache-path` at,
         // fingerprint namespacing included. A second call for the same
-        // scratch root is safe: `SharedModuleCacheNamespace` only resets
-        // (deletes) on the *first* resolution per scratch root, and that
-        // first resolution already happened inside `warm`'s own build.
-        let cachePath = await SharedModuleCacheNamespace.shared.moduleCachePath(
-            scratchRoot: warm.sandbox.deletingLastPathComponent(), workingDirectory: warm.sandbox
-        )
+        // scratch root returns the same, current generation path.
+        let cachePath = try #require(await SharedModuleCacheNamespace.shared.moduleCachePath(
+            scratchRoot: scratchRoot, workingDirectory: warm.sandbox
+        ))
         // The cache root holds a mix of per-invocation bucket directories
         // and loose top-level files (e.g. a `.swiftmodule` sitting right
         // beside the bucket directories) — walk it generically instead of
@@ -400,8 +400,8 @@ struct SharedModuleCacheTests {
     /// '<cache-path>/Swift-<hash>.swiftmodule' for output: ...: Permission
     /// denied` — distinct from `corruptedCacheEntryStillBuildsCorrectly`'s
     /// own corrupted-`.pcm` shape, which Clang already absorbs silently.
-    @Test("A build whose shared cache is unwritable before a cold build recovers via one delete-and-retry, producing the correct binary")
-    func unwritableCacheDirectoryRecoversViaDeleteAndRetry() async throws {
+    @Test("A build whose shared cache is unwritable before a cold build recovers via one rollover-and-retry, producing the correct binary")
+    func unwritableCacheDirectoryRecoversViaRollover() async throws {
         let projectRoot = Self.makeTempDir(prefix: "smc-recovery-project")
         let scratchRoot = Self.makeTempDir(prefix: "smc-recovery-scratch")
         try Fixture.write(to: projectRoot)
@@ -422,15 +422,13 @@ struct SharedModuleCacheTests {
 
         // Resolve this sandbox's real shared-cache path first, through the
         // identical `SharedModuleCacheNamespace` singleton the real build
-        // below uses — this consumes its once-per-scratch-root reset now,
-        // against nothing (the directory does not exist yet), so the
-        // read-only trap staged next is never silently swept away by that
-        // same reset before the build gets a chance to hit it. Mirrors
+        // below uses — this establishes the run's cache ownership now, so the
+        // read-only trap staged next is the generation the build uses first. Mirrors
         // `corruptedCacheEntryStillBuildsCorrectly`'s own "warm first, then
         // sabotage" ordering above.
-        let cachePath = await SharedModuleCacheNamespace.shared.moduleCachePath(
-            scratchRoot: sandbox.deletingLastPathComponent(), workingDirectory: sandbox
-        )
+        let cachePath = try #require(await SharedModuleCacheNamespace.shared.moduleCachePath(
+            scratchRoot: scratchRoot, workingDirectory: sandbox
+        ))
         try FileManager.default.createDirectory(at: cachePath, withIntermediateDirectories: true)
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: cachePath.path)
         defer {
@@ -453,33 +451,13 @@ struct SharedModuleCacheTests {
             recoveredHash == referenceHash,
             "recovering from a broken shared cache must still produce the correct binary, never a silently wrong one"
         )
-        // The retry must have actually run against a real, fresh cache —
-        // not merely fallen back to a private one some other way.
-        #expect(artifact.command.arguments.contains("-module-cache-path"))
-    }
-
-    // MARK: - Reset-on-construction
-
-    /// `WorkspaceManager.init`'s own unconditional wipe (see its doc
-    /// comment) is what keeps this feature run-scoped rather than
-    /// cross-run-persistent — this is the fast, no-real-build half of that
-    /// guarantee: a pre-existing shared cache directory must not survive a
-    /// fresh `WorkspaceManager` construction against the same scratch root.
-    @Test("Constructing a WorkspaceManager wipes any pre-existing shared module cache at its scratch root")
-    func constructingWorkspaceManagerWipesStaleSharedCache() throws {
-        let projectRoot = Self.makeTempDir(prefix: "smc-reset-project")
-        let scratchRoot = Self.makeTempDir(prefix: "smc-reset-scratch")
-        try FileManager.default.createDirectory(at: scratchRoot, withIntermediateDirectories: true)
-        let staleCache = scratchRoot.appendingPathComponent(WorkspaceManager.moduleCacheDirectoryName)
-        try FileManager.default.createDirectory(at: staleCache, withIntermediateDirectories: true)
-        try Data("stale-from-a-previous-invocation".utf8).write(to: staleCache.appendingPathComponent("SomeModule-deadbeef.pcm"))
-        #expect(FileManager.default.fileExists(atPath: staleCache.path))
-
-        _ = try WorkspaceManager(projectRoot: projectRoot, scratchRoot: scratchRoot)
-
-        #expect(
-            !FileManager.default.fileExists(atPath: staleCache.path),
-            "a stale shared cache must never survive into a new process's run"
-        )
+        // The build used this run's own directory (generation 1, or 2 if the trap failed the first build
+        // and recovery rolled over) and never deleted the generation it started on. On Xcode 27 the
+        // toolchain does not write into the cache directory, so the trap may not fail the build and no
+        // rollover happens; the rollover itself is pinned by `SharedModuleCacheNamespaceTests`.
+        let runDirectory = cachePath.deletingLastPathComponent().path
+        let usedArgument = try #require(artifact.command.arguments.last)
+        #expect(usedArgument.hasPrefix(runDirectory + "/g"))
+        #expect(FileManager.default.fileExists(atPath: cachePath.path))
     }
 }

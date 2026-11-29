@@ -383,6 +383,9 @@ runs:
       shell: bash
       env:
         PROJECT_ROOT: ${{ steps.resolve-paths.outputs.project-root }}
+        # The run step's own outcome is the verdict the job fails on; the
+        # summary must agree with it, never with gate-result.json alone.
+        MUTANTKIT_RUN_STEP_OUTCOME: ${{ steps.run-mutantkit.outcome }}
       run: |
         set -euo pipefail
         "${{ github.action_path }}/Scripts/action/summarize-gate.sh" \
