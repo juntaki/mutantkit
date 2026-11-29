@@ -79,7 +79,7 @@ struct ReproduceCommand: AsyncParsableCommand {
         \(snapshot.loadAverage1Minute.formatted(.number.precision(.fractionLength(2))))/\
         \(snapshot.loadAverage5Minute.formatted(.number.precision(.fractionLength(2))))/\
         \(snapshot.loadAverage15Minute.formatted(.number.precision(.fractionLength(2)))) load, \
-        \(snapshot.freeMemoryBytes.map { "\($0 / 1_048_576) MB free" } ?? "memory unknown"), \
+        \(snapshot.availableMemoryBytes.map { "\($0 / 1_048_576) MB available" } ?? "memory unknown"), \
         \(snapshot.runLockFilesPresent) run lock(s) present
         """)
 

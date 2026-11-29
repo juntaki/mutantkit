@@ -159,18 +159,20 @@ extension XcodeBuildAdapter: TestSelecting {
     /// Case` node's own `nodeIdentifier` is already shaped `Class/method()`
     /// (confirmed against a real bundle), so no separate class-name
     /// tracking is needed; only the trailing `()` is stripped.
-    static func enumerateTestIdentifiers(inBundle bundle: URL) async -> TestInventory {
+    static func enumerateTestIdentifiers(
+        inBundle bundle: URL,
+        tool: ScaledReadOnlyTool = .hostLoadScaled(name: "xcresulttool", baseSeconds: 120)
+    ) async -> TestInventory {
         guard FileManager.default.fileExists(atPath: bundle.path) else {
             return .unknown(.enumerationFailed("baseline result bundle is missing"))
         }
 
         let result: ProcessResult
         do {
-            result = try await ProcessSupervisor.run(
-                executable: ToolPaths.xcrun,
-                arguments: ["xcresulttool", "get", "test-results", "tests", "--path", bundle.path, "--compact"],
-                workingDirectory: bundle.deletingLastPathComponent(),
-                timeoutSeconds: 120
+            result = try await tool.run(
+                ToolPaths.xcrun,
+                ["xcresulttool", "get", "test-results", "tests", "--path", bundle.path, "--compact"],
+                in: bundle.deletingLastPathComponent()
             )
         } catch {
             return .unknown(.enumerationFailed("\(error)"))

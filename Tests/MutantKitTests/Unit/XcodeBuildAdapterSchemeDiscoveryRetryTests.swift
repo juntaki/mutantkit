@@ -31,7 +31,8 @@ struct XcodeBuildAdapterSchemeDiscoveryRetryTests {
             projectRoot: root,
             resolvedDestination: nil,
             simulators: SimulatorPool(workingDirectory: root),
-            processRunner: processRunner
+            processRunner: processRunner,
+            loadSampler: { (0, 1) }
         )
     }
 

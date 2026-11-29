@@ -578,6 +578,14 @@ public struct RunReport: Codable, Sendable {
     /// for a report written before this field existed (legacy: the work set
     /// is unknown, never assumed).
     public let workUnitID: String?
+    /// The work units whose results this report carries, sorted: the set a
+    /// result's `mutationRef.workUnitID` must belong to. A plain run: just
+    /// `workUnitID`. A merged report: the shard work units the merge recorded
+    /// (results keep their shard's stamp, which differs from the whole plan's
+    /// `workUnitID`). A hybrid run: the whole plan's plus the isolated
+    /// fallback portion's own. `nil` for a report written before this field
+    /// existed: the admissible set is unknown, never assumed.
+    public let resultWorkUnitIDs: [String]?
     /// `MutationPlan.configurationHash` of the plan this report ran against, so a
     /// merge can refuse a shard of another plan's configuration. It is the plan's
     /// recorded hash, not a hash of the run-time settings (an execution-only edit
@@ -649,6 +657,7 @@ public struct RunReport: Codable, Sendable {
     public init(
         planID: String,
         workUnitID: String? = nil,
+        resultWorkUnitIDs: [String]? = nil,
         configurationHash: String? = nil,
         runtimeConfigurationHash: String? = nil,
         executionImplementationVersion: Int? = nil,
@@ -668,6 +677,7 @@ public struct RunReport: Codable, Sendable {
         schemaVersion = SchemaVersion.result
         self.planID = planID
         self.workUnitID = workUnitID
+        self.resultWorkUnitIDs = resultWorkUnitIDs.map { Array(Set($0)).sorted() }
         self.configurationHash = configurationHash
         self.runtimeConfigurationHash = runtimeConfigurationHash
         self.executionImplementationVersion = executionImplementationVersion
@@ -708,9 +718,9 @@ public struct RunReport: Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, planID, workUnitID, configurationHash, runtimeConfigurationHash, executionImplementationVersion,
-             startedAt, finishedAt, projectRoot, toolchain, baseline, results, integrity, score,
-             batchExecution, executionStrategy, operationalIssues, evidenceArchive, interruption
+        case schemaVersion, planID, workUnitID, resultWorkUnitIDs, configurationHash, runtimeConfigurationHash,
+             executionImplementationVersion, startedAt, finishedAt, projectRoot, toolchain, baseline, results, integrity,
+             score, batchExecution, executionStrategy, operationalIssues, evidenceArchive, interruption
     }
 
     public init(from decoder: Decoder) throws {
@@ -718,6 +728,7 @@ public struct RunReport: Codable, Sendable {
         schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
         planID = try container.decode(String.self, forKey: .planID)
         workUnitID = try container.decodeIfPresent(String.self, forKey: .workUnitID)
+        resultWorkUnitIDs = try container.decodeIfPresent([String].self, forKey: .resultWorkUnitIDs)
         configurationHash = try container.decodeIfPresent(String.self, forKey: .configurationHash)
         runtimeConfigurationHash = try container.decodeIfPresent(String.self, forKey: .runtimeConfigurationHash)
         executionImplementationVersion = try container.decodeIfPresent(Int.self, forKey: .executionImplementationVersion)

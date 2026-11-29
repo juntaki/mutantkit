@@ -11,6 +11,11 @@ public extension RunReport {
         )
     }
 
+    /// This report with `issues` appended to its operational issues; nothing else changes.
+    func appendingOperationalIssues(_ issues: [OperationalIssue]) -> RunReport {
+        attachingEvidenceArchive(evidenceArchive, additionalIssues: issues)
+    }
+
     /// This report with the run-time configuration identity recorded. The one
     /// place it is stamped: the run command derives it once from the as-configured
     /// (profile-unresolved) configuration and applies it to whatever the engine returned.
@@ -28,6 +33,7 @@ public extension RunReport {
         schemaVersion = other.schemaVersion
         planID = other.planID
         workUnitID = other.workUnitID
+        resultWorkUnitIDs = other.resultWorkUnitIDs
         configurationHash = other.configurationHash
         self.runtimeConfigurationHash = runtimeConfigurationHash
         executionImplementationVersion = other.executionImplementationVersion

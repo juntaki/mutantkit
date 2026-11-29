@@ -77,7 +77,7 @@ struct SchemeSourceWiringTests {
             resolution: resolution, settings: Configuration(), toolchain: makeToolchain(),
             resourceSnapshot: ResourceSnapshot(
                 capturedAt: Date(), loadAverage1Minute: 0, loadAverage5Minute: 0, loadAverage15Minute: 0,
-                freeMemoryBytes: nil, runLockFilesPresent: 1
+                freeMemoryBytes: nil, availableMemoryBytes: nil, runLockFilesPresent: 1
             ),
             simulatorPreparation: SimulatorPreparationRecord(outcome: .notApplicable)
         )

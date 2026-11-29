@@ -17,9 +17,16 @@ public struct ResourceSnapshot: Codable, Sendable {
     public let loadAverage1Minute: Double
     public let loadAverage5Minute: Double
     public let loadAverage15Minute: Double
-    /// `nil` when the host statistics call failed — absence of the number,
-    /// not a fabricated zero.
+    /// Literal unused pages only (`vm_statistics64.free_count`). Always small
+    /// on a healthy macOS host; recorded as evidence, never judged. `nil` when
+    /// the host statistics call failed — absence of the number, not a
+    /// fabricated zero.
     public let freeMemoryBytes: UInt64?
+    /// Free + inactive + purgeable pages: what the kernel can hand out without
+    /// touching anything in active use. This is the figure the host preflight
+    /// judges. `nil` when the host statistics call failed, and for manifests
+    /// written before this field existed.
+    public let availableMemoryBytes: UInt64?
     /// The number of `RunIsolationLock` files under `run-locks/` currently held
     /// by a live process, across every destination this project has locked.
     /// Lock files themselves persist; only held ones are counted. A coarse signal, not a proof:
@@ -33,6 +40,7 @@ public struct ResourceSnapshot: Codable, Sendable {
         loadAverage5Minute: Double,
         loadAverage15Minute: Double,
         freeMemoryBytes: UInt64?,
+        availableMemoryBytes: UInt64?,
         runLockFilesPresent: Int
     ) {
         self.capturedAt = capturedAt
@@ -40,6 +48,7 @@ public struct ResourceSnapshot: Codable, Sendable {
         self.loadAverage5Minute = loadAverage5Minute
         self.loadAverage15Minute = loadAverage15Minute
         self.freeMemoryBytes = freeMemoryBytes
+        self.availableMemoryBytes = availableMemoryBytes
         self.runLockFilesPresent = runLockFilesPresent
     }
 
@@ -48,7 +57,7 @@ public struct ResourceSnapshot: Codable, Sendable {
     /// passing it after this run's own lock is already held means the count
     /// this returns always includes at least one (this run) — a `1` is "as
     /// expected, solo," not "no lock exists."
-    public static func capture(lockRoot: URL) -> ResourceSnapshot {
+    public static func capture(lockRoot: URL, memory: HostMemory? = HostMemory.current()) -> ResourceSnapshot {
         var loads: [Double] = [0, 0, 0]
         // `getloadavg` returns however many of the requested samples the
         // platform can supply; short-reads are left at zero rather than
@@ -62,12 +71,51 @@ public struct ResourceSnapshot: Codable, Sendable {
             loadAverage1Minute: loads[0],
             loadAverage5Minute: loads[1],
             loadAverage15Minute: loads[2],
-            freeMemoryBytes: Self.freeMemoryBytes(),
+            freeMemoryBytes: memory?.freeBytes,
+            availableMemoryBytes: memory?.availableBytes,
             runLockFilesPresent: RunIsolationLock.heldLockCount(in: lockRoot)
         )
     }
+}
 
-    private static func freeMemoryBytes() -> UInt64? {
+/// The one probe of host memory. Both figures come from a single
+/// `host_statistics64` read so they can never disagree about the moment they
+/// describe, and each consumer names the one it uses.
+public struct HostMemory: Sendable, Equatable {
+    /// Raw `vm_statistics64` page counts and the page size they are in.
+    public struct Statistics: Sendable, Equatable {
+        public let freeCount: UInt64
+        public let inactiveCount: UInt64
+        public let purgeableCount: UInt64
+        public let pageSize: UInt64
+
+        public init(freeCount: UInt64, inactiveCount: UInt64, purgeableCount: UInt64, pageSize: UInt64) {
+            self.freeCount = freeCount
+            self.inactiveCount = inactiveCount
+            self.purgeableCount = purgeableCount
+            self.pageSize = pageSize
+        }
+    }
+
+    /// Literal unused pages. Small by design on macOS, which keeps recently
+    /// used data in reclaimable pools instead of freeing it.
+    public let freeBytes: UInt64
+    /// Free + inactive + purgeable: approximately Activity Monitor's
+    /// "available". Use this, not `freeBytes`, to judge headroom.
+    public let availableBytes: UInt64
+
+    public init(statistics: Statistics) {
+        freeBytes = statistics.freeCount * statistics.pageSize
+        availableBytes = (statistics.freeCount + statistics.inactiveCount + statistics.purgeableCount) * statistics.pageSize
+    }
+
+    /// `nil` when the statistics call fails — absence of the numbers, not a
+    /// fabricated zero.
+    public static func current(read: () -> Statistics? = readHostStatistics) -> HostMemory? {
+        read().map(HostMemory.init(statistics:))
+    }
+
+    public static func readHostStatistics() -> Statistics? {
         var pageSize: vm_size_t = 0
         guard host_page_size(mach_host_self(), &pageSize) == KERN_SUCCESS else { return nil }
 
@@ -81,6 +129,11 @@ public struct ResourceSnapshot: Codable, Sendable {
             }
         }
         guard result == KERN_SUCCESS else { return nil }
-        return UInt64(stats.free_count) * UInt64(pageSize)
+        return Statistics(
+            freeCount: UInt64(stats.free_count),
+            inactiveCount: UInt64(stats.inactive_count),
+            purgeableCount: UInt64(stats.purgeable_count),
+            pageSize: UInt64(pageSize)
+        )
     }
 }

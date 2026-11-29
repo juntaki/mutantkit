@@ -248,6 +248,7 @@ extension MutationRunner {
         return RunReport(
             planID: plan.planID,
             workUnitID: plan.workUnitID,
+            resultWorkUnitIDs: [plan.workUnitID],
             configurationHash: plan.configurationHash,
             executionImplementationVersion: ExecutionImplementationVersion.current,
             startedAt: startedAt,

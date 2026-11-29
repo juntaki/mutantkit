@@ -239,6 +239,7 @@ public enum PlanSharding {
         return RunReport(
             planID: plan.planID,
             workUnitID: plan.workUnitID,
+            resultWorkUnitIDs: mergedResultWorkUnitIDs(of: reports),
             configurationHash: plan.configurationHash,
             runtimeConfigurationHash: first.runtimeConfigurationHash,
             executionImplementationVersion: first.executionImplementationVersion,
@@ -254,6 +255,17 @@ public enum PlanSharding {
             operationalIssues: reports.flatMap(\.operationalIssues),
             interruption: interruption
         )
+    }
+
+    /// The union of the shards' admissible result work units, or `nil` when any
+    /// shard predates the field (its set is unknown, so the union is too).
+    private static func mergedResultWorkUnitIDs(of reports: [RunReport]) -> [String]? {
+        var union = Set<String>()
+        for report in reports {
+            guard let ids = report.resultWorkUnitIDs else { return nil }
+            union.formUnion(ids)
+        }
+        return union.sorted()
     }
 
     /// An interrupted shard makes the merged report interrupted, naming which

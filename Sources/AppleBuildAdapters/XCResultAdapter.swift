@@ -16,12 +16,13 @@ import MutationModel
 /// through the same fields here, so the caller never needs to know which
 /// framework produced a result.
 public struct XCResultAdapter: Sendable {
-    /// How long `xcresulttool` gets. It reads a local bundle, so this only has to
-    /// be generous enough for a very large one.
-    private let timeoutSeconds: Double
+    /// Every `xcresulttool` invocation (single and batch) runs through this:
+    /// held to the base budget scaled by host load, and logged. The base is
+    /// generous for a very large local bundle.
+    let tool: ScaledReadOnlyTool
 
     public init(timeoutSeconds: Double = 120) {
-        self.timeoutSeconds = timeoutSeconds
+        tool = .hostLoadScaled(name: "xcresulttool", baseSeconds: timeoutSeconds)
     }
 
     /// A parsed bundle: what ran, what failed, and how we know.
@@ -64,12 +65,7 @@ public struct XCResultAdapter: Sendable {
 
         let result: ProcessResult
         do {
-            result = try await ProcessSupervisor.run(
-                executable: ToolPaths.xcrun,
-                arguments: arguments,
-                workingDirectory: workingDirectory,
-                timeoutSeconds: timeoutSeconds
-            )
+            result = try await tool.run(ToolPaths.xcrun, arguments, in: workingDirectory)
         } catch {
             return infrastructure("Could not run xcresulttool: \(error)")
         }
@@ -384,9 +380,7 @@ extension XCResultAdapter {
     ) async -> BatchToolOutcome {
         let result: ProcessResult
         do {
-            result = try await ProcessSupervisor.run(
-                executable: ToolPaths.xcrun, arguments: arguments, workingDirectory: workingDirectory, timeoutSeconds: timeoutSeconds
-            )
+            result = try await tool.run(ToolPaths.xcrun, arguments, in: workingDirectory)
         } catch {
             return .failure(fail("Could not run xcresulttool: \(error)"))
         }

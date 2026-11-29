@@ -287,6 +287,7 @@ struct PlanShardingTests {
         return RunReport(
             planID: plan.planID,
             workUnitID: plan.workUnitID,
+            resultWorkUnitIDs: [plan.workUnitID],
             configurationHash: configurationHash ?? plan.configurationHash,
             runtimeConfigurationHash: runtimeConfigurationHash,
             executionImplementationVersion: implementationVersion,

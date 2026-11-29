@@ -1,21 +1,24 @@
 import Foundation
 import MutationExecution
 
-/// Records how long each `xcodebuild -list -json` attempt actually took, and
-/// how it ended, when `MUTANTKIT_SCHEME_DISCOVERY_LOG` names a file to append
+/// Records how long each `xcodebuild -list -json` attempt (and each
+/// `xcresulttool` run, rows tagged `"tool":"xcresulttool"` without
+/// `attempt`/`schemeCount`; filter on `tool`) actually took, and how it ended, when `MUTANTKIT_SCHEME_DISCOVERY_LOG` names a file to append
 /// to. Off unless that variable is set, so a normal run writes nothing and
 /// behaves identically.
 ///
 /// This exists to answer a question this codebase currently cannot:
-/// `XcodeBuildAdapter.schemeListTimeoutSeconds` is 120, and three CI failures
+/// `XcodeSchemeResolver.schemeListTimeoutSeconds` is 120, and three CI failures
 /// have now been observed at 120.056s, 120.119s and 120.164s — all three
 /// killed at the deadline with empty output. Those establish that 120 seconds
-/// touches the edge of the current distribution. They do not say what a
-/// correct budget is, because nothing records the *successful* attempts'
+/// touches the edge of the current distribution (the budget is now
+/// load-scaled, see `LoadScaledBudget`; rows record both the scaled budget and
+/// the load behind it). They do not say what a correct budget is, because nothing records the *successful* attempts'
 /// durations, and a budget chosen from failures alone is a guess dressed up
 /// as a measurement. Widening the timeout first would make "hid a flake" and
 /// "added headroom" indistinguishable afterwards, so the measurement comes
-/// first and the budget is left alone until there is a distribution to read.
+/// first, and the base budget is only changed with a distribution to read
+/// (the load scaling is the one bounded exception).
 ///
 /// Deliberately an append-only log of individual attempts rather than an
 /// aggregate: the interesting shape is the tail, and a mean would hide it.
@@ -60,7 +63,7 @@ enum SchemeDiscoveryObservationLog {
         outcome: Outcome,
         result: ProcessResult?,
         schemeCount: Int,
-        budgetSeconds: Double,
+        budget: LoadScaledBudget,
         path: String?,
         now: Date = Date()
     ) {
@@ -70,9 +73,49 @@ enum SchemeDiscoveryObservationLog {
             outcome: outcome,
             result: result,
             schemeCount: schemeCount,
-            budgetSeconds: budgetSeconds,
+            budget: budget,
             now: now
         ), to: path)
+    }
+
+    /// One row for a read-only tool run that has no scheme-discovery
+    /// vocabulary (`xcresulttool`): same file, same timing fields, told apart
+    /// by `tool`. `succeeded` is the process's own verdict; whether the
+    /// output then parsed is the caller's classification, not this row's.
+    static func recordTool(
+        _ tool: String, result: ProcessResult?, budget: LoadScaledBudget, path: String?, now: Date = Date()
+    ) {
+        guard let path, !path.isEmpty else { return }
+        append(toolLine(tool, result: result, budget: budget, now: now), to: path)
+    }
+
+    static func toolLine(
+        _ tool: String, result: ProcessResult?, budget: LoadScaledBudget, now: Date = Date()
+    ) -> String {
+        let outcome = result == nil ? "not-started" : (result?.succeeded == true ? "succeeded" : "did-not-succeed")
+        var fields: [String] = [
+            "\"time\":\"\(ISO8601DateFormatter().string(from: now))\"",
+            "\"tool\":\"\(tool)\"",
+            "\"outcome\":\"\(outcome)\"",
+            "\"budgetSeconds\":\(number(budget.seconds))",
+            "\"baseBudgetSeconds\":\(number(budget.baseSeconds))",
+            "\"load1\":\(number(budget.load1.isFinite ? budget.load1 : 0))"
+        ]
+        fields += resultFields(result)
+        return "{\(fields.joined(separator: ","))}\n"
+    }
+
+    private static func resultFields(_ result: ProcessResult?) -> [String] {
+        guard let result else { return [] }
+        var fields = [
+            "\"durationSeconds\":\(number(result.durationSeconds))",
+            "\"exitStatusAvailable\":\(result.exitStatusAvailable)"
+        ]
+        if result.exitStatusAvailable { fields.append("\"exitCode\":\(result.exitCode)") }
+        fields.append("\"timedOut\":\(result.timedOut)")
+        fields.append("\"outputComplete\":\(result.outputComplete)")
+        if let signal = result.terminatingSignal { fields.append("\"terminatingSignal\":\(signal)") }
+        return fields
     }
 
     /// One JSON object, newline-terminated. Built by hand rather than through
@@ -83,25 +126,20 @@ enum SchemeDiscoveryObservationLog {
         outcome: Outcome,
         result: ProcessResult?,
         schemeCount: Int,
-        budgetSeconds: Double,
-        now: Date = Date()
+        budget: LoadScaledBudget,
+        now: Date = Date(),
+        tool: String = "xcodebuild-list"
     ) -> String {
         var fields: [String] = [
             "\"time\":\"\(ISO8601DateFormatter().string(from: now))\"",
+            "\"tool\":\"\(tool)\"",
             "\"attempt\":\(attempt)",
             "\"outcome\":\"\(outcome.rawValue)\"",
-            "\"budgetSeconds\":\(number(budgetSeconds))"
+            "\"budgetSeconds\":\(number(budget.seconds))",
+            "\"baseBudgetSeconds\":\(number(budget.baseSeconds))",
+            "\"load1\":\(number(budget.load1.isFinite ? budget.load1 : 0))"
         ]
-        if let result {
-            fields.append("\"durationSeconds\":\(number(result.durationSeconds))")
-            fields.append("\"exitStatusAvailable\":\(result.exitStatusAvailable)")
-            if result.exitStatusAvailable { fields.append("\"exitCode\":\(result.exitCode)") }
-            fields.append("\"timedOut\":\(result.timedOut)")
-            fields.append("\"outputComplete\":\(result.outputComplete)")
-            if let signal = result.terminatingSignal {
-                fields.append("\"terminatingSignal\":\(signal)")
-            }
-        }
+        fields += resultFields(result)
         fields.append("\"schemeCount\":\(schemeCount)")
         return "{\(fields.joined(separator: ","))}\n"
     }

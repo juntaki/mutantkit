@@ -141,8 +141,7 @@ struct RunCommand: AsyncParsableCommand {
         // checked separately, once preparation has actually run.
         let hostOnlyItems = HostResourcePreflight.diagnoseHost(
             snapshot: resourceSnapshot,
-            activeProcessorCount: ProcessInfo.processInfo.activeProcessorCount,
-            availableMemoryBytes: HostResourcePreflight.availableMemoryBytes()
+            activeProcessorCount: ProcessInfo.processInfo.activeProcessorCount
         )
         for item in hostOnlyItems where item.status != .ok {
             print("! \(item.name): \(item.detail)")
@@ -406,9 +405,11 @@ struct RunCommand: AsyncParsableCommand {
             )
         }
         await progress.finish()
-        let report = Self.sealEvidenceArchive(evidenceArchive, in: executed, retention: settings.resolved.evidence)
+        let sealedReport = Self.sealEvidenceArchive(evidenceArchive, in: executed, retention: settings.resolved.evidence)
             .recordingRuntimeConfigurationHash(runtimeIdentity)
-        Self.pruneResultArtifacts(in: artifacts, plan: loadedPlan, keep: settings.resolved.evidence?.keep, report: report)
+        let report = Self.pruneResultArtifacts(
+            in: artifacts, plan: loadedPlan, keep: settings.resolved.evidence?.keep, report: sealedReport
+        )
 
         try await publish(
             report, runPlan: loadedPlan, stop: stop, checkpointURL: checkpoints.fileURL, settings: settings.resolved,

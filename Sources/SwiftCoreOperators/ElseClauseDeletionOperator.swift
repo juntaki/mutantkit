@@ -84,8 +84,8 @@ import SwiftSyntax
 /// `RegexComponentBuilder`, a custom type, ...) shares this capability is
 /// unproven and not assumed — `isInsideKnownOptionalCapableResultBuilderBody`
 /// below recognizes only an *explicit* `@ViewBuilder` attribute spelling,
-/// deliberately narrower than `OperatorExclusions.hasBuilderAttribute`'s
-/// own multi-name match, and deliberately not the structural
+/// deliberately narrower than `OperatorExclusions`'s own multi-name
+/// builder list, and deliberately not the structural
 /// property-name fallback (`var body: some View` with no attribute at
 /// all) either — that fallback only signals "probably some result
 /// builder", never *which one*, so it cannot serve as proof of
@@ -279,6 +279,10 @@ public struct ElseClauseDeletionOperator: MutationOperator {
             return function.signature.returnClause == nil
         }
 
+        /// Proven, not merely assumed, to implement `buildOptional` (real
+        /// SwiftUI `-typecheck` evidence, see the type's own doc comment).
+        private static let optionalCapableBuilderNames: Set<String> = ["ViewBuilder"]
+
         /// The capability-proven exception to the result-builder exclusion
         /// above — see the type's own doc comment for the full fixture
         /// evidence. Climbs every enclosing scope exactly like
@@ -289,41 +293,12 @@ public struct ElseClauseDeletionOperator: MutationOperator {
         private static func isInsideKnownOptionalCapableResultBuilderBody(_ node: Syntax) -> Bool {
             var current: Syntax? = node
             while let scope = current {
-                if Self.hasExplicitViewBuilderAttribute(scope) { return true }
+                if OperatorExclusions.hasBuilderAttribute(scope, named: Self.optionalCapableBuilderNames) {
+                    return true
+                }
                 current = scope.parent
             }
             return false
-        }
-
-        /// Checks the same three declaration shapes
-        /// `OperatorExclusions.hasBuilderAttribute` does (a function, an
-        /// accessor, or the enclosing `VariableDeclSyntax` for an implicit
-        /// getter), but matches only the single name `"ViewBuilder"` —
-        /// proven, not merely assumed, to implement `buildOptional` (real
-        /// SwiftUI `-typecheck` evidence, see the type's own doc comment).
-        /// A module-qualified spelling (`@SwiftUI.ViewBuilder`) is not
-        /// recognized here either, the same accepted gap
-        /// `OperatorExclusions.hasBuilderAttribute` already documents (its
-        /// `attributeName` parses as a `MemberTypeSyntax`, not an
-        /// `IdentifierTypeSyntax`) — missing this only ever costs a safe
-        /// candidate, never admits an unproven one.
-        private static func hasExplicitViewBuilderAttribute(_ node: Syntax) -> Bool {
-            let attributes: AttributeListSyntax
-            if let function = node.as(FunctionDeclSyntax.self) {
-                attributes = function.attributes
-            } else if let accessor = node.as(AccessorDeclSyntax.self) {
-                attributes = accessor.attributes
-            } else if let variable = node.as(VariableDeclSyntax.self) {
-                attributes = variable.attributes
-            } else {
-                return false
-            }
-            return attributes.contains { element in
-                guard let attribute = element.as(AttributeSyntax.self),
-                      let name = attribute.attributeName.as(IdentifierTypeSyntax.self)
-                else { return false }
-                return name.name.text == "ViewBuilder"
-            }
         }
 
         /// Everything from the node's own start through `body`'s trimmed

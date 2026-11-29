@@ -29,7 +29,8 @@ struct SchemeDiscoveryObservationLogTests {
             projectRoot: root,
             resolvedDestination: nil,
             simulators: SimulatorPool(workingDirectory: root),
-            processRunner: processRunner
+            processRunner: processRunner,
+            loadSampler: { (0, 1) }
         )
         adapter.schemeDiscoveryLogPath = logPath
         return adapter
@@ -186,7 +187,8 @@ struct SchemeDiscoveryObservationLogTests {
     func rowIsSingleLineJSON() throws {
         let line = SchemeDiscoveryObservationLog.line(
             attempt: 0, outcome: .schemesFound, result: listing(["Demo"]),
-            schemeCount: 1, budgetSeconds: 120
+            schemeCount: 1,
+            budget: LoadScaledBudget(base: 120, load1: 0, cores: 1)
         )
 
         #expect(line.hasSuffix("\n"))
@@ -198,7 +200,8 @@ struct SchemeDiscoveryObservationLogTests {
     @Test("A row for a process that never started carries no invented timing")
     func omitsTimingWhenNothingRan() throws {
         let line = SchemeDiscoveryObservationLog.line(
-            attempt: 0, outcome: .notStarted, result: nil, schemeCount: 0, budgetSeconds: 120
+            attempt: 0, outcome: .notStarted, result: nil, schemeCount: 0,
+            budget: LoadScaledBudget(base: 120, load1: 0, cores: 1)
         )
 
         let row = try #require(

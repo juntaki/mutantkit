@@ -26,10 +26,14 @@ struct XcodeSchemeResolver: Sendable {
     /// The container arguments, shared with the adapter and its build driver.
     let shape: XcodeInvocationShape
     let processRunner: ProcessRunner
+    /// Host-load reading the listing budget is scaled by; injectable so a
+    /// test can pin the load.
+    var loadSampler: LoadScaledBudget.Sampler = LoadScaledBudget.systemSampler
 
-    /// `xcodebuild -list -json`'s own budget. Named rather than inlined so
-    /// the diagnosis for a run killed at this deadline can quote the number
-    /// the run was actually held to, instead of a second copy of it.
+    /// `xcodebuild -list -json`'s base budget, before load scaling. Named
+    /// rather than inlined so the diagnosis for a run killed at its deadline
+    /// quotes the budget the run was actually held to (`SchemeDiscoveryResult
+    /// .budgetSeconds`), not a second copy of this number.
     static let schemeListTimeoutSeconds: Double = 120
 
     /// A discovery attempt's raw last `ProcessResult`, alongside the
@@ -51,6 +55,8 @@ struct XcodeSchemeResolver: Sendable {
         /// absence of evidence; `true` means `xcodebuild` was asked, it
         /// answered, and the answer was none.
         let answered: Bool
+        /// The load-scaled budget the last attempt was held to.
+        let budgetSeconds: Double
     }
 
     /// The scheme to build.
@@ -72,7 +78,7 @@ struct XcodeSchemeResolver: Sendable {
                 diagnosis: SchemeResolutionDiagnosis.noSchemeResolved(
                     answered: discovery.answered,
                     lastResult: discovery.lastResult,
-                    timeoutSeconds: Self.schemeListTimeoutSeconds
+                    timeoutSeconds: discovery.budgetSeconds
                 ),
                 command: listCommand(in: workspace, result: discovery.lastResult),
                 output: discovery.lastResult?.combinedOutput ?? ""
@@ -108,7 +114,7 @@ struct XcodeSchemeResolver: Sendable {
         try Task.checkCancellation()
         if discovery.lastResult?.timedOut == true {
             throw DestinationResolutionError.schemeProbeTimedOut(
-                scheme: "(scheme discovery: xcodebuild -list)", seconds: Self.schemeListTimeoutSeconds
+                scheme: "(scheme discovery: xcodebuild -list)", seconds: discovery.budgetSeconds
             )
         }
         return Self.uniqueScheme(configured: nil, discovered: discovery.schemes)
@@ -170,9 +176,11 @@ struct XcodeSchemeResolver: Sendable {
         // fall-through case records one too, so the log holds one row per
         // attempt actually made -- successes included. Successes are the
         // whole point: three failures at the 120s deadline say the budget
-        // touches the distribution's edge and nothing more, and the budget
-        // stays where it is until the successful durations say what it
-        // should be. See `SchemeDiscoveryObservationLog`.
+        // touches the distribution's edge and nothing more, so the base budget
+        // changes only once successful durations say what it should be; the
+        // load scaling (`LoadScaledBudget`) is the bounded exception. See
+        // `SchemeDiscoveryObservationLog`.
+        var budget = LoadScaledBudget.current(base: Self.schemeListTimeoutSeconds, sampler: loadSampler)
         func observe(_ outcome: SchemeDiscoveryObservationLog.Outcome,
                      attempt: Int, result: ProcessResult?, schemeCount: Int) {
             SchemeDiscoveryObservationLog.record(
@@ -180,23 +188,26 @@ struct XcodeSchemeResolver: Sendable {
                 outcome: outcome,
                 result: result,
                 schemeCount: schemeCount,
-                budgetSeconds: Self.schemeListTimeoutSeconds,
+                budget: budget,
                 path: logPath
             )
         }
         for attempt in 0 ... emptyResultRetryCount {
+            // Re-sampled per attempt: a retry runs later, under whatever
+            // load the host has by then.
+            budget = LoadScaledBudget.current(base: Self.schemeListTimeoutSeconds, sampler: loadSampler)
             let result = try? await processRunner(
-                ToolPaths.xcodebuild, arguments, workspace, Self.schemeListTimeoutSeconds
+                ToolPaths.xcodebuild, arguments, workspace, budget.seconds
             )
             guard let result, result.succeeded else {
                 observe(result == nil ? .notStarted : .didNotSucceed,
                         attempt: attempt, result: result, schemeCount: 0)
-                return SchemeDiscoveryResult(schemes: [], lastResult: result, answered: false)
+                return SchemeDiscoveryResult(schemes: [], lastResult: result, answered: false, budgetSeconds: budget.seconds)
             }
             let schemes = SchemeListJSON.schemes(from: result.standardOutput)
             if !schemes.isEmpty {
                 observe(.schemesFound, attempt: attempt, result: result, schemeCount: schemes.count)
-                return SchemeDiscoveryResult(schemes: schemes, lastResult: result, answered: true)
+                return SchemeDiscoveryResult(schemes: schemes, lastResult: result, answered: true, budgetSeconds: budget.seconds)
             }
             // An empty list read out of output the supervisor never confirmed
             // it had fully drained is not an answer: `ProcessResult
@@ -209,15 +220,15 @@ struct XcodeSchemeResolver: Sendable {
             // a complete document.
             guard result.outputComplete else {
                 observe(.outputIncomplete, attempt: attempt, result: result, schemeCount: 0)
-                return SchemeDiscoveryResult(schemes: [], lastResult: result, answered: false)
+                return SchemeDiscoveryResult(schemes: [], lastResult: result, answered: false, budgetSeconds: budget.seconds)
             }
             if attempt == emptyResultRetryCount {
                 observe(.answeredNone, attempt: attempt, result: result, schemeCount: 0)
-                return SchemeDiscoveryResult(schemes: [], lastResult: result, answered: true)
+                return SchemeDiscoveryResult(schemes: [], lastResult: result, answered: true, budgetSeconds: budget.seconds)
             }
             observe(.emptyRetrying, attempt: attempt, result: result, schemeCount: 0)
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
-        return SchemeDiscoveryResult(schemes: [], lastResult: nil, answered: false)
+        return SchemeDiscoveryResult(schemes: [], lastResult: nil, answered: false, budgetSeconds: budget.seconds)
     }
 }
