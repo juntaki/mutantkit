@@ -32,14 +32,14 @@ struct ProcessSupervisorCheckedPrimitivesTests {
         let directory = try Self.scratchDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let marker = directory.appendingPathComponent("ran")
-        let seen = Box<[Int32]>([])
+        let seen = Box<[OpenObjectIdentity]>([])
 
         do {
             _ = try ProcessLaunch.spawn(
                 executable: "/usr/bin/touch", arguments: [marker.path], workingDirectory: directory,
                 environment: [:], fault: { name, owned in
                     guard name == operation else { return nil }
-                    seen.value = owned
+                    seen.value = owned.compactMap(OpenObjectIdentity.init(descriptor:))
                     return EMFILE
                 }
             )
@@ -51,26 +51,29 @@ struct ProcessSupervisorCheckedPrimitivesTests {
 
         usleep(200_000)
         #expect(!FileManager.default.fileExists(atPath: marker.path), "no child may start after a setup failure")
-        for fd in seen.value {
-            #expect(fcntl(fd, F_GETFD) == -1 && errno == EBADF, "descriptor \(fd) leaked after \(operation) failed")
+        defer { seen.value.forEach { $0.release() } }
+        if operation != "pipe(stdout)" { #expect(!seen.value.isEmpty, "\(operation) must have owned descriptors to check") }
+        for identity in seen.value {
+            #expect(!identity.isStillOpen(), "\(identity) leaked after \(operation) failed")
         }
     }
 
     @Test("A failing posix_spawn is spawnFailed and leaks no descriptor")
     func spawnFailureLeaksNothing() throws {
-        let seen = Box<[Int32]>([])
+        let seen = Box<[OpenObjectIdentity]>([])
         #expect(throws: ProcessSupervisorError.self) {
             try ProcessLaunch.spawn(
                 executable: "/usr/bin/true", arguments: [], workingDirectory: FileManager.default.temporaryDirectory,
                 environment: [:], fault: { name, owned in
                     guard name == "posix_spawn" else { return nil }
-                    seen.value = owned
+                    seen.value = owned.compactMap(OpenObjectIdentity.init(descriptor:))
                     return EAGAIN
                 }
             )
         }
         #expect(!seen.value.isEmpty)
-        for fd in seen.value { #expect(fcntl(fd, F_GETFD) == -1 && errno == EBADF, "descriptor \(fd) leaked") }
+        defer { seen.value.forEach { $0.release() } }
+        for identity in seen.value { #expect(!identity.isStillOpen(), "\(identity) leaked") }
     }
 
     @Test("The child runs in the requested working directory and leads its own process group")
@@ -179,10 +182,12 @@ struct ProcessSupervisorCheckedPrimitivesTests {
     }
 
     @Test("A held-open writer cannot keep the reader, descriptor or buffer alive once the drain is stopped")
-    func heldOpenWriterIsReleasedByStop() {
+    func heldOpenWriterIsReleasedByStop() throws {
         let ends = Self.makePipe()
         defer { close(ends.write) }
         let group = DispatchGroup()
+        let readerIdentity = try #require(OpenObjectIdentity(descriptor: ends.read))
+        defer { readerIdentity.release() }
         let drain = PipeDrain(fd: ends.read, group: group)
         _ = write(ends.write, "partial", 7)
         let readDeadline = Date().addingTimeInterval(10)
@@ -193,7 +198,7 @@ struct ProcessSupervisorCheckedPrimitivesTests {
         #expect(group.wait(timeout: .now() + 2) == .success, "reader must exit and close its fd within a poll slice")
         #expect(String(decoding: drain.value, as: UTF8.self) == "partial")
         #expect(!drain.reachedEOF, "a stop is not EOF")
-        #expect(fcntl(ends.read, F_GETFD) == -1 && errno == EBADF, "the reader must have closed its own descriptor")
+        #expect(!readerIdentity.isStillOpen(), "the reader must have closed its own descriptor")
     }
 
     @Test("An unbounded producer is capped and flagged truncated")
@@ -342,5 +347,42 @@ private final class Box<T>: @unchecked Sendable {
     var value: T {
         get { lock.lock(); defer { lock.unlock() }; return stored }
         set { lock.lock(); stored = newValue; lock.unlock() }
+    }
+}
+
+/// Identity of the kernel object behind a descriptor, captured while the
+/// descriptor is known to be open. A descriptor *number* is recycled by any
+/// parallel suite the moment it is closed, so "number is closed" cannot be
+/// asserted race-free. Instead a private duplicate pins the object (so its
+/// (device, inode) identity cannot be recycled for an unrelated pipe), and
+/// "leaked" means some descriptor other than the pin still refers to it.
+private struct OpenObjectIdentity: CustomStringConvertible {
+    let device: dev_t
+    let inode: ino_t
+    let number: Int32
+    private let pin: Int32
+
+    init?(descriptor: Int32) {
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_ino != 0 else { return nil }
+        let pinned = fcntl(descriptor, F_DUPFD_CLOEXEC, 3)
+        guard pinned >= 0 else { return nil }
+        device = info.st_dev
+        inode = info.st_ino
+        number = descriptor
+        pin = pinned
+    }
+
+    var description: String { "descriptor \(number) (dev \(device) ino \(inode))" }
+
+    /// Releases the pin; call once, after the last `isStillOpen()`.
+    func release() { close(pin) }
+
+    func isStillOpen() -> Bool {
+        for candidate in 0 ..< max(getdtablesize(), 256) where candidate != pin {
+            var info = stat()
+            if fstat(candidate, &info) == 0, info.st_dev == device, info.st_ino == inode { return true }
+        }
+        return false
     }
 }
