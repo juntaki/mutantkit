@@ -124,8 +124,7 @@ enum ReadinessCheck {
         items.append(contentsOf: HostResourcePreflight.diagnose(
             snapshot: snapshot,
             activeProcessorCount: ProcessInfo.processInfo.activeProcessorCount,
-            bootedSimulatorCount: bootedSimulatorCount,
-            availableMemoryBytes: HostResourcePreflight.availableMemoryBytes()
+            bootedSimulatorCount: bootedSimulatorCount
         ))
 
         return Outcome(configuration: configuration, diagnosis: BuildDiagnosis(items: deduplicated(items)))

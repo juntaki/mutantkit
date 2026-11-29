@@ -500,6 +500,19 @@ extension ReportReverifier {
                 reason: "its mutationRef carries a different plan identity (a report written before per-result identity was recorded)"
             )]
         }
+        if let admissible = report.resultWorkUnitIDs {
+            if !admissible.contains(result.mutationRef.workUnitID) {
+                return [Finding(
+                    name: name, status: .fail, mutationID: id,
+                    reason: "its mutationRef names work unit \(result.mutationRef.workUnitID), which the report does not record"
+                )]
+            }
+        } else {
+            return [Finding(
+                name: name, status: .notVerifiable, mutationID: id,
+                reason: "the report records no admissible work units (written before they were recorded)"
+            )]
+        }
         return [Finding(name: name, status: .pass, mutationID: id, reason: "")]
     }
 

@@ -491,11 +491,16 @@ func makeReport(
     results: [MutationResult],
     baselinePassed: Bool = true,
     coverageMeasured: Bool = false,
-    coverageReused: Bool = false
+    coverageReused: Bool = false,
+    // Default: the plan's own work unit plus whatever the fixture results were
+    // stamped with (`makeResult` defaults to a placeholder unit). Pass an
+    // explicit set to model a report whose recorded work units are strict.
+    resultWorkUnitIDs: [String]? = nil
 ) -> RunReport {
     RunReport(
         planID: plan.planID,
         workUnitID: plan.workUnitID,
+        resultWorkUnitIDs: resultWorkUnitIDs ?? Array(Set([plan.workUnitID] + results.map(\.mutationRef.workUnitID))),
         configurationHash: plan.configurationHash,
         runtimeConfigurationHash: ContentHash.of("runtime"),
         executionImplementationVersion: ExecutionImplementationVersion.current,

@@ -435,6 +435,8 @@ public enum HybridExecutionEngine {
 
         return RunReport(
             planID: context.plan.planID, workUnitID: context.plan.workUnitID,
+            // The fallback portion stamps its own narrowed plan's work unit.
+            resultWorkUnitIDs: [context.plan.workUnitID] + (fallbackReport?.workUnitID.map { [$0] } ?? []),
             configurationHash: context.plan.configurationHash,
             executionImplementationVersion: ExecutionImplementationVersion.current, startedAt: startedAt, finishedAt: Date(),
             projectRoot: context.projectRoot.path,

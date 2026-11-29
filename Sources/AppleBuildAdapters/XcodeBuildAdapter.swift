@@ -182,7 +182,8 @@ public struct XcodeBuildAdapter: Sendable {
         resolvedDestination: ResolvedDestination?,
         simulators: SimulatorPool,
         workerDevicesByWorkspace: [String: SimulatorDevice]? = nil,
-        processRunner: @escaping ProcessRunner = defaultProcessRunner
+        processRunner: @escaping ProcessRunner = defaultProcessRunner,
+        loadSampler: @escaping LoadScaledBudget.Sampler = LoadScaledBudget.systemSampler
     ) {
         self.configuration = configuration
         self.kind = kind
@@ -198,7 +199,8 @@ public struct XcodeBuildAdapter: Sendable {
         schemeResolver = XcodeSchemeResolver(
             configuredScheme: configuration.project.scheme,
             shape: invocationShape,
-            processRunner: processRunner
+            processRunner: processRunner,
+            loadSampler: loadSampler
         )
         uninstaller = StaleAppUninstaller(processRunner: processRunner)
         invocationService = XCTestInvocationService(

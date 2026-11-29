@@ -57,7 +57,7 @@ struct XCTestInvocationService: Sendable {
     /// constructed (`XCResultAdapter()`, the same no-argument default the
     /// adapter itself uses) instance here is a value-type duplication with
     /// no observable difference from sharing one, since the type holds no
-    /// stored state beyond its own fixed `xcresulttool` timeout.
+    /// stored state beyond its own `xcresulttool` budget and log wiring.
     let resultReader: XCResultAdapter
 
     /// How `xcodebuild` is launched. Always `ProcessSupervisor.run` in

@@ -77,8 +77,10 @@ extension RunCommand {
     }
 
     /// Applies `evidence.keep` to the work unit's result artifacts, after every runner has sealed its token.
-    static func pruneResultArtifacts(in root: URL, plan: MutationPlan, keep: Int?, report: RunReport) {
-        guard let keep else { return }
+    /// Retention failures come back in the returned report as one operational issue with a count,
+    /// not only as stderr; every verdict, the integrity record and the score are carried over unchanged.
+    static func pruneResultArtifacts(in root: URL, plan: MutationPlan, keep: Int?, report: RunReport) -> RunReport {
+        guard let keep else { return report }
         let workUnitID = plan.workUnitID
         // A resumed or cache-served result still names the earlier run's bundle; that run stays while the report cites it.
         let references = report.results.compactMap(\.evidence).flatMap { [$0.resultArtifact] + $0.testAttempts.map(\.resultArtifact) }
@@ -91,5 +93,10 @@ extension RunCommand {
         for failure in outcome.failures {
             FileHandle.standardError.write(Data("warning: result artifact retention: \(failure)\n".utf8))
         }
+        guard let first = outcome.failures.first else { return report }
+        return report.appendingOperationalIssues([OperationalIssue(
+            severity: .warning, kind: .evidenceRetentionIncomplete, mutationID: nil,
+            diagnosis: "result artifact retention failed for \(outcome.failures.count) item(s); first: \(first)"
+        )])
     }
 }

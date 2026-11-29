@@ -416,13 +416,11 @@ struct ElseClauseDeletionOperatorCompileSafetyExclusionREDTests {
         // `rows` is not in the structural name list (`body`, `commands`,
         // `previews`, `content`), so the structural fallback alone would
         // miss it — this only works because
-        // `isInsideKnownOptionalCapableResultBuilderBody`'s own
-        // `hasExplicitViewBuilderAttribute` also inspects the enclosing
-        // `VariableDeclSyntax`'s own attributes, not just
-        // `FunctionDeclSyntax`/`AccessorDeclSyntax` (mirroring
-        // `OperatorExclusions.hasBuilderAttribute`'s own three-shape
-        // check). `@ViewBuilder` is proven optional-capable (see the
-        // operator's own doc comment), so this candidate is now admitted.
+        // `OperatorExclusions.hasBuilderAttribute` also inspects the
+        // enclosing `VariableDeclSyntax`'s own attributes, not just
+        // `FunctionDeclSyntax`/`AccessorDeclSyntax`.
+        // `@ViewBuilder` is proven optional-capable (see the operator's own
+        // doc comment), so this candidate is now admitted.
         let points = try CoreOperatorExpansionTestSupport.discover(
             """
             struct RowList {
@@ -442,6 +440,32 @@ struct ElseClauseDeletionOperatorCompileSafetyExclusionREDTests {
         )
 
         #expect(points.count == 1)
+    }
+
+    @Test("An if/else inside a non-ViewBuilder known result builder (@SceneBuilder) stays excluded")
+    func nonViewBuilderKnownResultBuilderStaysExcluded() throws {
+        // Characterization guard: the ViewBuilder-only allowlist is
+        // deliberate (buildOptional proven for ViewBuilder alone), so every
+        // other known builder name must remain excluded.
+        let points = try CoreOperatorExpansionTestSupport.discover(
+            """
+            struct Root {
+                var ready: Bool
+                @SceneBuilder
+                var scenes: some Scene {
+                    if ready {
+                        ReadyScene()
+                    } else {
+                        WaitingScene()
+                    }
+                    FooterScene()
+                }
+            }
+            """,
+            operatorID: operatorID
+        )
+
+        #expect(points.isEmpty)
     }
 
     @Test("A module-qualified builder attribute spelling (@SwiftUI.ViewBuilder) is an accepted, known gap")

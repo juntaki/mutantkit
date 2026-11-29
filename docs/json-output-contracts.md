@@ -89,7 +89,14 @@ because a report cannot be re-judged without its observations. `plan.identity`
 also compares the report's `workUnitID` and `configurationHash` with the plan's:
 a shard's report fails against the whole plan (or another shard), a report run
 under another configuration of the same work unit fails, and a report that never
-recorded either is `notFullyVerified`, never accepted. The required
+recorded either is `notFullyVerified`, never accepted. `result.identity`
+checks every result's `mutationRef.workUnitID` against the report's
+`resultWorkUnitIDs`, the sorted, de-duplicated work units the report carries results for, with
+or without an evidence archive: a plain run records its own work unit, a merged
+report the shard work units the merge recorded, and a hybrid run its plan's plus
+the isolated fallback portion's. A result stamped with a work unit outside that
+set fails; a report without `resultWorkUnitIDs` (written before it, or merged
+from a shard that lacked it) is `notFullyVerified`. The required
 checks are not relaxed for it; `trust` prints "report was produced by an older
 verifier" with the versions and says to re-run for a verifiable report.
 `trustworthy` therefore means "every required check re-verified". That is a

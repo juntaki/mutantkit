@@ -253,9 +253,39 @@ struct ResultArtifactDigestTests {
         )
         let report = makeReport(plan: owning, results: [makeResult(point: point, outcome: .survived, evidence: evidence)])
 
-        RunCommand.pruneResultArtifacts(in: artifacts, plan: owning, keep: 1, report: report)
+        _ = RunCommand.pruneResultArtifacts(in: artifacts, plan: owning, keep: 1, report: report)
 
         #expect(FileManager.default.fileExists(atPath: artifacts.appendingPathComponent(old.reference).path))
+    }
+
+    @Test("Result artifact runs retention cannot remove are one counted operational issue, not only stderr")
+    func retentionFailuresAreOneOperationalIssue() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owning = makePlan(mutations: [])
+        let artifacts = root.appendingPathComponent(".mutantkit/artifacts")
+        var locked: [URL] = []
+        defer { for url in locked { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path) } }
+        for (token, time) in [("old1", Int64(1)), ("old2", 2), ("new", 3)] {
+            let directory = artifacts.appendingPathComponent(owning.workUnitID).appendingPathComponent(token)
+            let inner = directory.appendingPathComponent("bundle")
+            try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: inner.appendingPathComponent("a.json"))
+            try JSONEncoder().encode(ResultArtifactRunState(runToken: token, sealedAtMilliseconds: time))
+                .write(to: directory.appendingPathComponent(ResultArtifactStore.stateFileName))
+            if token != "new" {
+                try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: inner.path)
+                locked.append(inner)
+            }
+        }
+        let report = makeReport(plan: owning, results: [])
+
+        let pruned = RunCommand.pruneResultArtifacts(in: artifacts, plan: owning, keep: 1, report: report)
+
+        let issues = pruned.operationalIssues.filter { $0.kind == .evidenceRetentionIncomplete }
+        #expect(issues.count == 1)
+        #expect(issues.first?.diagnosis.contains("2 item(s)") == true)
+        #expect(issues.first?.severity == .warning)
     }
 
     // MARK: wave-exhausted path

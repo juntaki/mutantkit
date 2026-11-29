@@ -10,26 +10,27 @@ import Testing
 /// since the fail-closed behavior belongs to the caller opting into it, not
 /// to this diagnosis.
 ///
-/// The memory check is driven by an explicit `availableMemoryBytes:`
-/// parameter, not `ResourceSnapshot.freeMemoryBytes` — a codex review of the
-/// first version of this preflight found it comparing the raw
-/// `vm_statistics64.free_count` byte count against the low-memory threshold,
-/// which is not "available memory" on macOS: the kernel deliberately keeps
-/// literal free pages low and holds reclaimable data in `inactive`/
-/// `purgeable` pools instead, so a perfectly healthy host can report only a
-/// few hundred MB "free" and get `--require-healthy-host` to abort for no
-/// real reason. These tests exercise `diagnose` directly with an explicit
-/// value so the reclaim-aware computation in `availableMemoryBytes()` itself
-/// doesn't need to be mocked.
+/// The memory check judges `ResourceSnapshot.availableMemoryBytes` (free +
+/// inactive + purgeable pages), never the literal `freeMemoryBytes`: macOS
+/// keeps literal free pages low by design, so judging them made a healthy
+/// host trip `--require-healthy-host`. Tests inject the snapshot's memory
+/// figures; `HostMemory` is tested with an injected statistics source.
 @Suite("Host resource preflight")
 struct HostResourcePreflightTests {
-    private static func snapshot(loadAverage1Minute: Double = 0.1) -> ResourceSnapshot {
+    private static let gigabyte: UInt64 = 1024 * 1024 * 1024
+
+    private static func snapshot(
+        loadAverage1Minute: Double = 0.1,
+        freeMemoryBytes: UInt64? = nil,
+        availableMemoryBytes: UInt64? = 16 * 1024 * 1024 * 1024
+    ) -> ResourceSnapshot {
         ResourceSnapshot(
             capturedAt: Date(),
             loadAverage1Minute: loadAverage1Minute,
             loadAverage5Minute: loadAverage1Minute,
             loadAverage15Minute: loadAverage1Minute,
-            freeMemoryBytes: nil,
+            freeMemoryBytes: freeMemoryBytes,
+            availableMemoryBytes: availableMemoryBytes,
             runLockFilesPresent: 1
         )
     }
@@ -39,8 +40,7 @@ struct HostResourcePreflightTests {
         let items = HostResourcePreflight.diagnose(
             snapshot: Self.snapshot(loadAverage1Minute: 0.5),
             activeProcessorCount: 8,
-            bootedSimulatorCount: 1,
-            availableMemoryBytes: 16 * 1024 * 1024 * 1024
+            bootedSimulatorCount: 1
         )
 
         #expect(!items.isEmpty)
@@ -50,10 +50,9 @@ struct HostResourcePreflightTests {
     @Test("Low available memory warns, never fails, and explains the remedy")
     func lowAvailableMemoryWarns() throws {
         let items = HostResourcePreflight.diagnose(
-            snapshot: Self.snapshot(),
+            snapshot: Self.snapshot(availableMemoryBytes: 512 * 1024 * 1024),
             activeProcessorCount: 8,
-            bootedSimulatorCount: 1,
-            availableMemoryBytes: 512 * 1024 * 1024
+            bootedSimulatorCount: 1
         )
 
         let memoryItem = try #require(items.first { $0.name == "Available memory" })
@@ -64,10 +63,9 @@ struct HostResourcePreflightTests {
     @Test("Unknown available memory (host_statistics64 failed) is reported, not silently zero")
     func unknownAvailableMemoryIsReportedNotFabricatedZero() throws {
         let items = HostResourcePreflight.diagnose(
-            snapshot: Self.snapshot(),
+            snapshot: Self.snapshot(availableMemoryBytes: nil),
             activeProcessorCount: 8,
-            bootedSimulatorCount: 1,
-            availableMemoryBytes: nil
+            bootedSimulatorCount: 1
         )
 
         let memoryItem = try #require(items.first { $0.name == "Available memory" })
@@ -80,8 +78,7 @@ struct HostResourcePreflightTests {
         let items = HostResourcePreflight.diagnose(
             snapshot: Self.snapshot(loadAverage1Minute: 20),
             activeProcessorCount: 4,
-            bootedSimulatorCount: 1,
-            availableMemoryBytes: 16 * 1024 * 1024 * 1024
+            bootedSimulatorCount: 1
         )
 
         let loadItem = try #require(items.first { $0.name == "System load" })
@@ -93,8 +90,7 @@ struct HostResourcePreflightTests {
         let items = HostResourcePreflight.diagnose(
             snapshot: Self.snapshot(),
             activeProcessorCount: 8,
-            bootedSimulatorCount: 3,
-            availableMemoryBytes: 16 * 1024 * 1024 * 1024
+            bootedSimulatorCount: 3
         )
 
         let simItem = try #require(items.first { $0.name == "Booted simulators" })
@@ -117,7 +113,6 @@ struct HostResourcePreflightTests {
             snapshot: Self.snapshot(),
             activeProcessorCount: 8,
             bootedSimulatorCount: nil,
-            availableMemoryBytes: 16 * 1024 * 1024 * 1024,
             simulatorApplicable: false
         )
 
@@ -131,8 +126,7 @@ struct HostResourcePreflightTests {
         let items = HostResourcePreflight.diagnose(
             snapshot: Self.snapshot(),
             activeProcessorCount: 8,
-            bootedSimulatorCount: nil,
-            availableMemoryBytes: 16 * 1024 * 1024 * 1024
+            bootedSimulatorCount: nil
         )
 
         let simItem = try #require(items.first { $0.name == "Booted simulators" })
@@ -143,12 +137,60 @@ struct HostResourcePreflightTests {
     @Test("diagnose never itself produces a .failure item")
     func neverProducesFailure() {
         let unhealthy = HostResourcePreflight.diagnose(
-            snapshot: Self.snapshot(loadAverage1Minute: 999),
+            snapshot: Self.snapshot(loadAverage1Minute: 999, availableMemoryBytes: 1),
             activeProcessorCount: 1,
-            bootedSimulatorCount: nil,
-            availableMemoryBytes: 1
+            bootedSimulatorCount: nil
         )
 
         #expect(unhealthy.allSatisfy { $0.status != .failure })
+    }
+
+    @Test("Tiny literal free pages with a large reclaimable pool is healthy: the preflight judges available, not free")
+    func smallFreePagesWithLargeReclaimablePoolIsOK() throws {
+        let memory = HostMemory(statistics: .init(
+            freeCount: 20000, inactiveCount: 400_000, purgeableCount: 100_000, pageSize: 16384
+        ))
+        #expect(memory.freeBytes < HostResourcePreflight.lowAvailableMemoryBytes)
+        let items = HostResourcePreflight.diagnoseHost(
+            snapshot: ResourceSnapshot.capture(lockRoot: FileManager.default.temporaryDirectory, memory: memory),
+            activeProcessorCount: 8
+        )
+        let memoryItem = try #require(items.first { $0.name == "Available memory" })
+        #expect(memoryItem.status == .ok)
+        #expect(memoryItem.detail.contains("available"))
+    }
+
+    @Test("HostMemory derives free and available from one injected statistics read")
+    func hostMemoryFigures() throws {
+        let memory = try #require(HostMemory.current(read: {
+            .init(freeCount: 10, inactiveCount: 20, purgeableCount: 5, pageSize: 4096)
+        }))
+        #expect(memory.freeBytes == 10 * 4096)
+        #expect(memory.availableBytes == 35 * 4096)
+    }
+
+    @Test("A failed statistics read yields no memory, and a snapshot records nil for both figures")
+    func failedStatisticsReadIsNilNotZero() {
+        #expect(HostMemory.current(read: { nil }) == nil)
+        let snapshot = ResourceSnapshot.capture(lockRoot: FileManager.default.temporaryDirectory, memory: nil)
+        #expect(snapshot.freeMemoryBytes == nil)
+        #expect(snapshot.availableMemoryBytes == nil)
+    }
+
+    @Test("A snapshot carries both figures from the same probe")
+    func snapshotCarriesBothFigures() {
+        let memory = HostMemory(statistics: .init(freeCount: 1, inactiveCount: 2, purgeableCount: 3, pageSize: 100))
+        let snapshot = ResourceSnapshot.capture(lockRoot: FileManager.default.temporaryDirectory, memory: memory)
+        #expect(snapshot.freeMemoryBytes == 100)
+        #expect(snapshot.availableMemoryBytes == 600)
+    }
+
+    @Test("A manifest snapshot written before availableMemoryBytes existed still decodes")
+    func legacySnapshotDecodes() throws {
+        let json = #"{"capturedAt":0,"loadAverage1Minute":0,"loadAverage5Minute":0,"#
+            + #""loadAverage15Minute":0,"freeMemoryBytes":5,"runLockFilesPresent":1}"#
+        let snapshot = try JSONDecoder().decode(ResourceSnapshot.self, from: Data(json.utf8))
+        #expect(snapshot.freeMemoryBytes == 5)
+        #expect(snapshot.availableMemoryBytes == nil)
     }
 }

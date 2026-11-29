@@ -102,7 +102,8 @@ enum OperatorExclusions {
     static func isInsideResultBuilderBody(_ node: Syntax) -> Bool {
         var current: Syntax? = node
         while let scope = current {
-            if hasBuilderAttribute(scope) || isBuilderReturningPropertyDeclaration(scope) {
+            if hasBuilderAttribute(scope, named: knownBuilderAttributeNames)
+                || isBuilderReturningPropertyDeclaration(scope) {
                 return true
             }
             current = scope.parent
@@ -125,7 +126,11 @@ enum OperatorExclusions {
     /// var rows: some View { if ... }` has its `@ViewBuilder` sitting on
     /// the `VariableDeclSyntax`, not on any `AccessorDeclSyntax`, since an
     /// implicit (keyword-less) getter has no `AccessorDeclSyntax` at all.
-    private static func hasBuilderAttribute(_ node: Syntax) -> Bool {
+    /// Matches only a bare attribute name in `names`: a module-qualified
+    /// spelling (`@SwiftUI.ViewBuilder`) parses as a `MemberTypeSyntax`,
+    /// not an `IdentifierTypeSyntax`, so it is an accepted gap — it only
+    /// ever costs a safe candidate, never admits an unproven one.
+    static func hasBuilderAttribute(_ node: Syntax, named names: Set<String>) -> Bool {
         let attributes: AttributeListSyntax
         if let function = node.as(FunctionDeclSyntax.self) {
             attributes = function.attributes
@@ -140,7 +145,7 @@ enum OperatorExclusions {
             guard let attribute = element.as(AttributeSyntax.self),
                   let name = attribute.attributeName.as(IdentifierTypeSyntax.self)
             else { return false }
-            return knownBuilderAttributeNames.contains(name.name.text)
+            return names.contains(name.name.text)
         }
     }
 

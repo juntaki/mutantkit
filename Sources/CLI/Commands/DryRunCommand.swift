@@ -68,7 +68,7 @@ struct DryRunCommand: AsyncParsableCommand {
         \(resourceSnapshot.loadAverage1Minute.formatted(.number.precision(.fractionLength(2))))/\
         \(resourceSnapshot.loadAverage5Minute.formatted(.number.precision(.fractionLength(2))))/\
         \(resourceSnapshot.loadAverage15Minute.formatted(.number.precision(.fractionLength(2)))) load, \
-        \(resourceSnapshot.freeMemoryBytes.map { "\($0 / 1_048_576) MB free" } ?? "memory unknown")
+        \(resourceSnapshot.availableMemoryBytes.map { "\($0 / 1_048_576) MB available" } ?? "memory unknown")
         """)
 
         let workspaces = try LocalPackageLayout.workspaceManager(
