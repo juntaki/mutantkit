@@ -413,3 +413,32 @@ struct SchemataMutationRunnerBatchingTests: SchemataBatchingTestHarness {
         #expect(adapter.individualRunSchemataTokenCallCount == 2)
     }
 }
+
+extension SchemataMutationRunnerBatchingTests {
+    @Test("""
+    A batched timeout whose limit was not recorded is discarded like a sibling and rerun individually after \
+    containment, not recovered in the contaminated sandbox
+    """)
+    func batchedTimeoutWithoutRecordedLimitIsRerunAfterContainment() async throws {
+        let fixture = try ChunkFixture.make(entryCount: 3)
+        let adapter = FakeSchemataAdapter()
+        adapter.timedOutRunsLeaveResidue = true
+        adapter.leaveBatchTimeoutLimitUnrecorded = true
+        for index in [0, 2] {
+            adapter.scripts[fixture.token(at: index)] = .init(
+                compilationUnitID: fixture.compilationUnitID(at: index), sourceEmbeddingID: fixture.sourceEmbeddingID, includeHit: true
+            )
+        }
+        adapter.scripts[fixture.token(at: 1)] = .init(
+            compilationUnitID: fixture.compilationUnitID(at: 1), sourceEmbeddingID: fixture.sourceEmbeddingID,
+            behaviors: [.timedOut, .passed(includeHit: true)]
+        )
+
+        let result = try await run(fixture, adapter: adapter, schemataTokenBatchSize: 3)
+
+        #expect(adapter.individualRunsThatSawResidue.isEmpty, "no rerun may spawn before the containment rebuild")
+        #expect(try outcome(for: fixture.sortedPoints[1].id, in: result).outcome == .survived, "its rerun under the full limit passed")
+        #expect(adapter.schemataBatchCallCount == 1)
+        #expect(adapter.individualRunSchemataTokenCallCount == 3, "all three rerun individually after containment")
+    }
+}

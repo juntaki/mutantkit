@@ -111,7 +111,7 @@ execution:
   # classified `noCoverage` from that map.
   selectCoveringTests: true
   # Swift packages (macOS) only. How many runs of the one-time per-test
-  # measurement above may be in flight at once; the default is 1. Each extra
+  # measurement above may be in flight at once (1 to 256); the default is 1. Each extra
   # run works on its own clone of the build products, so runs never share
   # coverage output, and the attribution has the same shape as the serial
   # one. Measured on the mutantkit package (3245 tests, 4 workers): 14m53s
@@ -185,13 +185,21 @@ reports: [console, xcode, stryker-json, html]
 # under `.mutantkit/evidence/` and nothing removes it by default (there is no
 # `clean` command; delete directories by hand if you prefer). `keep: N`
 # prunes after a run writes its own archive, leaving the newest N (the run's
-# own included); unset keeps every archive. Pruning removes only directories
-# that look like archives, and a report whose archive was pruned goes back to
-# Tier A. If archive writes fail, the run reports one operational issue with a
-# count and warns on stderr once.
+# own included); unset keeps every archive. Pruning counts and removes only
+# sealed archives (those with a readable manifest), ordered by the seal time the
+# manifest records. An archive whose run died unsealed is removed once the OS
+# proves it is abandoned. An archive still being written is always kept. A
+# legacy archive (written before run state was recorded, so of unknown age and
+# liveness) is kept and named in an operational issue of the run's report, so
+# more than N directories can remain; `pruneLegacy: true` (needs `keep`)
+# removes them instead. Set it only when no other run is writing to that
+# evidence directory. A report whose archive was pruned goes back to Tier A.
+# If archive writes fail, the run reports one operational issue with a count
+# and warns on stderr once; retention failures are reported the same way.
 # evidence:
 #   archive: true
 #   keep: 10
+#   pruneLegacy: false
 ```
 
 `overheadAllowance` is additive for a reason. The baseline measures a suite
@@ -214,6 +222,13 @@ cannot be interpreted.** `MUTANTKIT_WORKERS=abc` or an unrecognized
 falling back to the config file's or the built-in default — the same
 "fail loud, not quiet" contract a malformed `mutantkit.yml` itself
 already gets.
+
+**An explicit `null` on a list or scalar key is an error.** `exclude:` with
+every entry commented out, `parallel: ~` or `reports:` left empty is YAML
+`null`, and the loader rejects it instead of quietly using the default: omit
+the key to get the default. Only keys documented as optional (such as
+`project.scheme` or `execution.budget.maxMutants`) accept `null`, meaning "unset";
+a whole section left empty (`execution:`) still means its defaults.
 
 ## Configuration versioning
 
@@ -243,15 +258,13 @@ writes is stamped with `version: 1` explicitly, and its report says so —
 distinguishing a tool-authored file with a known, deliberate version from a
 hand-written one that reaches the same default implicitly.
 
-**An unrecognized *key*, at any level, is a different case from an
-unrecognized *version* — and is currently ignored, not rejected.** A typo
-(`workerz` instead of `workers`, say) or a leftover key from a hand-edited
-file decodes silently: the real field falls back to its default, with no
-error and no warning from `mutantkit` itself. The JSON Schema this project
-publishes (`mutantkit config --schema`) does mark every object
-`additionalProperties: false`, so an editor that honors the generated
-`# yaml-language-server: $schema=...` hint will flag the same typo — but
-that is editor-side linting, not enforcement by the CLI. Renaming or
+**An unrecognized *key*, at any level, is rejected.** A typo (`workerz`
+instead of `workers`, say) or a leftover key from a hand-edited file fails
+the load with an error naming the key and the section it appeared in, and
+listing the keys that section allows. A key written twice in one mapping is
+rejected as well. The allowed keys are exactly those in the JSON Schema this
+project publishes (`mutantkit config --schema`); the user-chosen keys of
+`execution.budget.weight` are the one open map. Renaming or
 removing a key *within* `version: 1` (the only precedent so far:
 `execution.budget`'s old `sampling`/`stratifyWithinOperatorBy` keys) is
 handled case by case with an explicit, named error pointing at the

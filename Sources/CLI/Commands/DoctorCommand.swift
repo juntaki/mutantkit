@@ -143,6 +143,7 @@ struct DoctorCommand: AsyncParsableCommand {
         // concrete path, not because `doctor` creates or touches it.
         let previewScratchRoot = root.appendingPathComponent(".mutantkit/sandboxes", isDirectory: true)
         let cachePath = WorkspaceManager.moduleCachePath(underScratchRoot: previewScratchRoot, fingerprint: fingerprint.digest)
+            .path + "-<run>/g<generation>"
 
         return DiagnosisItem(
             name: "Shared module cache",
@@ -153,7 +154,7 @@ struct DoctorCommand: AsyncParsableCommand {
             (isolated SwiftPM/macOS builds only today — no effect on an Xcode project/workspace or a non-macOS \
             Swift package; on Xcode 27 it is not expected to speed anything up). APFS clonefile: \(cloneSupported ? "supported" : "not supported — falls back to a plain copy"). \
             Toolchain fingerprint \(fingerprint.digest) (\(fingerprint.canonicalDescription)). \
-            Resolved cache path for `mutantkit run`: \(cachePath.path).
+            Run-private cache directory for `mutantkit run` (created fresh by each run, removed by a later run once its owner has exited): \(cachePath).
             """
         )
     }

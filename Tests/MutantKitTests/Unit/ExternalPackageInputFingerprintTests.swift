@@ -131,8 +131,9 @@ struct ExternalPackageInputFingerprintTests {
         let layout = try await AppleAdapterFactory.sandboxLayout(
             for: .swiftPackageMacOS, projectRoot: projectRoot, projectPath: nil, scratchRoot: scratch
         )
+        let closure = try SandboxInputClosure.capture(layout: layout, scratchRoots: [scratch])
         let state = await RunCommand.runInputState(
-            root: projectRoot, layout: layout, scratchRoots: [scratch], toolchainCacheIdentityComplete: true
+            root: projectRoot, closure: closure, toolchainCacheIdentityComplete: true
         )
         let identities = RunCommand.runIdentities(
             inputState: state, configuration: Configuration(), toolchain: makeToolchain(), workUnitID: "plan"

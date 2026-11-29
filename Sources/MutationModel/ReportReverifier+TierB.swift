@@ -66,6 +66,10 @@ extension ReportReverifier {
         guard let manifest = evidence.manifest, manifest.planID == report.planID else {
             return TierBResult(checks: checks, summary: nil)
         }
+        if let refusal = bindingRefusal(report: report, manifest: manifest, manifestHash: evidence.manifestHash) {
+            checks.append(refusal)
+            return TierBResult(checks: checks, summary: nil)
+        }
         checks.append(policyCheck(manifest: manifest, expected: expectedPolicy))
         let current = MutationVerdictVerifier.currentVersion
         if manifest.verifierVersion != current {
@@ -105,6 +109,48 @@ extension ReportReverifier {
             recordedVerifierVersion: manifest.verifierVersion, currentVerifierVersion: current, policy: manifest.policy
         )
         return TierBResult(checks: checks, summary: summary)
+    }
+
+    /// An archive is bound to the exact run and work unit that produced it:
+    /// the report's reference, the report itself and the manifest must name
+    /// the same run and work unit, the manifest must hash as recorded, and the reference's count must match the manifest's
+    /// listing. Anything else is refused (`fail`) and nothing is re-judged. A
+    /// reference or report that records no work unit (written before the
+    /// binding existed, or a merged report) is `notVerifiable`: never trusted.
+    private static func bindingRefusal(
+        report: RunReport, manifest: EvidenceArchiveManifest, manifestHash: String?
+    ) -> ReverificationCheck? {
+        guard let reference = report.evidenceArchive else { return nil }
+        guard let referenced = reference.workUnitID, let reported = report.workUnitID else {
+            return ReverificationCheck(
+                name: "archive.binding", status: .notVerifiable,
+                detail: """
+                The report or its archive reference records no work unit, so the archive cannot be bound to this \
+                report's exact run and work unit. It is not trusted; no result was re-judged from it.
+                """
+            )
+        }
+        var mismatches: [String] = []
+        if reference.runID != manifest.runID {
+            mismatches.append("the report records run \(reference.runID) but the archive is for run \(manifest.runID)")
+        }
+        if reference.manifestHash != manifestHash {
+            mismatches.append("the manifest does not match the hash the report records for it")
+        }
+        if referenced != reported {
+            mismatches.append("the report is for work unit \(reported) but its archive reference names \(referenced)")
+        }
+        if manifest.workUnitID != referenced {
+            mismatches.append("the archive is for work unit \(manifest.workUnitID), the report's reference names \(referenced)")
+        }
+        if reference.entryCount != manifest.entries.count {
+            mismatches.append("the report records \(reference.entryCount) observation file(s), the manifest lists \(manifest.entries.count)")
+        }
+        guard !mismatches.isEmpty else { return nil }
+        return ReverificationCheck(
+            name: "archive.binding", status: .fail,
+            detail: "The archive is not bound to this report: \(mismatches.joined(separator: "; ")). Nothing was re-judged from it."
+        )
     }
 
     /// The confirmation policy Tier B re-judges under comes from the archive's
@@ -187,10 +233,11 @@ extension ReportReverifier {
             return (Finding(name: name, status: .notVerifiable, mutationID: id, reason: reason), false)
         }
         let observed = entry.observations.plannedMutation
-        guard observed.pointDigest == result.mutationRef.pointDigest, observed.planID == result.mutationRef.planID else {
+        guard observed.pointDigest == result.mutationRef.pointDigest, observed.planID == result.mutationRef.planID,
+              observed.workUnitID == result.mutationRef.workUnitID, observed.workUnitID == manifest.workUnitID else {
             return (Finding(
                 name: name, status: .fail, mutationID: id,
-                reason: "its archived observations are for a different point or plan than the report's result"
+                reason: "its archived observations are for a different point, plan or work unit than the report's result"
             ), false)
         }
         let rederivedRecord = MutationVerdictVerifier.verify(entry.observations, policy: manifest.policy)

@@ -422,10 +422,7 @@ final class FakeSchemataAdapter: BuildAdapter, SchemataBuildable, TestAdapter, S
         try data.write(to: URL(fileURLWithPath: transcriptPathString))
 
         let verified = unverifiedCleanupOnDispatch[token] != tokenCallIndex
-        return TestRunResult(
-            status: status, summary: nil, command: Self.command, resultArtifactPath: nil, diagnosis: "diag:\(status)",
-            cleanupVerified: verified, cleanupDiagnosis: verified ? nil : "injected unverified cleanup"
-        )
+        return Self.scriptedResult(status, verified: verified)
     }
 
     /// `timedOutRunsLeaveResidue`'s effect on one run: a run that finds
@@ -479,6 +476,10 @@ final class FakeSchemataAdapter: BuildAdapter, SchemataBuildable, TestAdapter, S
     /// test setup, read unlocked here for the same reason `scripts` is.
     var omitFromBatchResults: Set<MutationID> = []
 
+    /// When `true`, a timed-out batch member's limit stays unrecorded, as a native cut-off whose duration did not
+    /// land on the allowance is. Populated only during test setup.
+    var leaveBatchTimeoutLimitUnrecorded = false
+
     /// Reuses `runSchemataToken` per item, unchanged — the fake's own
     /// script/transcript-writing behavior must be identical whichever path
     /// dispatches it, the same "one variable, many origins" property the
@@ -506,7 +507,10 @@ final class FakeSchemataAdapter: BuildAdapter, SchemataBuildable, TestAdapter, S
                     selectedTests: item.selectedTests
                 )
                 if !omitFromBatchResults.contains(item.mutationID) {
-                    results[item.mutationID] = result
+                    // As the real adapter does: a timed-out member records the limit that cut it off, the native
+                    // allowance when one was in force, else the invocation's own.
+                    results[item.mutationID] = leaveBatchTimeoutLimitUnrecorded
+                        ? result : result.recordingTimeoutLimit(nativeTimeoutAllowanceSeconds ?? timeoutSeconds)
                 }
             } catch {
                 results[item.mutationID] = TestRunResult(
@@ -587,5 +591,16 @@ private extension Data {
     mutating func appendBE(_ value: UInt64) {
         var big = value.bigEndian
         Swift.withUnsafeBytes(of: &big) { append(contentsOf: $0) }
+    }
+}
+
+private extension FakeSchemataAdapter {
+    /// A run as a real adapter would report it: a timeout comes from the one mutant's own process.
+    static func scriptedResult(_ status: TestRunStatus, verified: Bool) -> TestRunResult {
+        TestRunResult(
+            status: status, summary: nil, command: command, resultArtifactPath: nil, diagnosis: "diag:\(status)",
+            timeoutOrigin: status == .timedOut ? .process : nil,
+            cleanupVerified: verified, cleanupDiagnosis: verified ? nil : "injected unverified cleanup"
+        )
     }
 }

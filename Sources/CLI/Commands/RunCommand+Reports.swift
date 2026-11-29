@@ -1,4 +1,3 @@
-import AppleBuildAdapters
 import ArgumentParser
 import Foundation
 import MutationExecution
@@ -80,8 +79,7 @@ extension RunCommand {
     /// way `MutationRunner.finalize` surfaces a checkpoint write failure —
     /// `try?` alone would swallow it.
     ///
-    /// Pulled out of `run()`, on the same terms as `resolveTestAdapter`/
-    /// `lockIdentity` below, so the surfacing behavior itself is directly
+    /// Pulled out of `run()`, on the same terms as `resolveTestAdapter` below, so the surfacing behavior itself is directly
     /// testable without a real project or adapter. `stderr` is injectable for
     /// exactly that reason; production always uses the real
     /// `FileHandle.standardError`.
@@ -90,7 +88,7 @@ extension RunCommand {
     /// useful to a caller (a test) that wants to assert a failure was
     /// actually surfaced rather than just that some output happened.
     /// Pulled out of `run()` so this bad-input check is directly testable —
-    /// the same reason `recordHistory`/`resolveTestAdapter`/`lockIdentity`
+    /// the same reason `recordHistory`/`resolveTestAdapter`
     /// below are their own functions rather than inlined. Bad input, not a
     /// usage-syntax error: every other bad-input case in this command
     /// already throws `MutantKitExit.operationalError` explicitly rather
@@ -113,11 +111,12 @@ extension RunCommand {
     @discardableResult
     static func recordHistory(
         _ report: RunReport,
+        plan: MutationPlan,
         to store: RunHistoryStore,
         stderr: (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }
     ) -> String? {
         do {
-            try store.record(report)
+            try store.record(report, plan: plan)
             return nil
         } catch {
             let diagnosis = "history write failed for \(report.planID): \(error)"
@@ -142,42 +141,56 @@ extension RunCommand {
     ///    per-invocation `PrioritizingTestAdapter` wrapping, which runs one
     ///    test per xcodebuild call. `testBatchSize` being configured is not
     ///    enough on its own to pick wave mode: `MutationRunner` only enters
-    ///    the wave loop when its test adapter is genuinely `BatchTestable`,
-    ///  and handing it a priority store the runner will never consult
-    ///    would silently discard `earlyAbortSelectedTests` instead of
-    ///    falling back here.
+    ///    the wave loop when its test adapter is genuinely `BatchTestable`.
+    ///
+    /// In both modes the runner gets the one store and is the only writer:
+    /// it credits a test after the verifier accepted the outcome that test
+    /// witnessed. The wrapper only reads the store to order tests.
     static func resolveTestAdapter(
         _ settings: Configuration, base: any TestAdapter, priorityStoreURL: URL
     ) -> (testAdapter: any TestAdapter, runnerPriorityStore: TestPriorityStore?) {
         guard settings.execution.selectCoveringTests, settings.execution.earlyAbortSelectedTests else {
             return (base, nil)
         }
+        let store = TestPriorityStore(url: priorityStoreURL)
         guard PrioritizingTestAdapter.wouldWrap(settings, base: base) else {
-            return (base, TestPriorityStore(url: priorityStoreURL))
+            return (base, store)
         }
-        return (PrioritizingTestAdapter(base: base, priorityStore: TestPriorityStore(url: priorityStoreURL)), nil)
+        // The wrapper only orders by this history; the runner is the one that learns, from verified outcomes.
+        return (PrioritizingTestAdapter(base: base, priorityStore: store), store)
     }
 
-    /// The `RunIsolationLock`'s key: prefers the destination as actually
-    /// *resolved* (`ResolvedDestination.destinationArgument` — a device UDID
-    /// once one has been pinned) over the raw, as-configured destination
-    /// string, so two runs whose `mutantkit.yml`s spell the same simulator
-    /// differently still collide on the same lock key instead of sailing
-    /// past each other onto the same device.
-    ///
-    /// Falls back to the raw configured string (`settings.project.destination
-    /// ?? "auto"`) when there is genuinely nothing more specific to key on:
-    /// a non-Xcode adapter (a plain SwiftPM macOS package has no destination
-    /// concept at all), or an Xcode destination that never resolved to a
-    /// concrete device (`ResolvedDestination.device == nil` — a generic
-    /// placeholder like `generic/platform=iOS`, or a macOS/physical-device
-    /// destination `DestinationResolver` never touches `simctl` for).
-    static func lockIdentity(for adapter: any ProjectAdapter, configuredDestination: String?) -> String {
-        if let resolvedDestination = (adapter as? XcodeBuildProjectAdapter)?.resolvedDestination,
-           resolvedDestination.device != nil {
-            return resolvedDestination.destinationArgument
+    /// v0.5 Stable Contracts: diagnostics go to stderr, not stdout — both
+    /// lines here are the failure report itself (why the simulator was not
+    /// ready, and the consequence of failing closed), not separate success
+    /// output, so both move together. Pulled out of `run()` purely to keep
+    /// that function under this project's `function_body_length` limit, the
+    /// same motive as `PostProvisioningInputs` nearby.
+    static func failClosedForSimulatorPreparationFailure(_ preparation: SimulatorPreparationRecord) throws -> Never {
+        FileHandle.standardError.write(Data(
+            "Simulator \(preparation.name ?? "(unknown)") did not pass bootstatus: \(preparation.detail ?? "unknown failure").\n".utf8
+        ))
+        FileHandle.standardError.write(Data(
+            ("Failing closed before the baseline: a simulator that cannot be verified ready "
+                + "would surface as infrastructure failures mid-run.\n").utf8
+        ))
+        throw ExitCode(MutantKitExit.operationalError)
+    }
+
+    /// Runs `body`; if it throws, first moves the store's pending issues to stderr. An engine drains the
+    /// store itself before any report, so this only ever prints what no report will carry.
+    static func draining<T>(
+        _ store: TestPriorityStore?, emit: @Sendable (String) -> Void = RunCommand.writeToStandardError,
+        _ body: () async throws -> T
+    ) async throws -> T {
+        do { return try await body() } catch {
+            await store?.drainWarnings(emit: emit)
+            throw error
         }
-        return configuredDestination ?? "auto"
+    }
+
+    static func writeToStandardError(_ line: String) {
+        FileHandle.standardError.write(Data(line.utf8))
     }
 
     /// `report` (if given) replaces the config's own `reports:` outright,

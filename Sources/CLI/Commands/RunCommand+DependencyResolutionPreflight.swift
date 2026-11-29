@@ -1,3 +1,4 @@
+import AppleBuildAdapters
 import ArgumentParser
 import Foundation
 import MutationExecution
@@ -9,7 +10,7 @@ import MutationModel
 /// this project's `file_length` threshold before this fix, independent of
 /// it) — same motive as `RunCommand.swift`'s own `--report`/`--also-report`
 /// extension, purely for size, not because this belongs to a different
-/// feature than `resolveTestAdapter`/`lockIdentity` there.
+/// feature than `resolveTestAdapter` there.
 extension RunCommand {
     /// An explicit, logged, once-per-run preflight that resolves `root`'s
     /// own package dependencies *before* any mutation testing begins, so a
@@ -34,14 +35,15 @@ extension RunCommand {
     /// outside its own products clone) or a run with `retestKilledMutants`
     /// off (the default) pays nothing extra: this is a no-op for both.
     static func resolveDependenciesForConfirmationRetestIfNeeded(
-        _ settings: Configuration, testAdapter: any TestAdapter, root: URL
+        _ settings: Configuration, testAdapter: any TestAdapter, context: ResolvedInvocationContext
     ) async throws {
         guard settings.execution.retestKilledMutants,
               let manifestDependent = packageManifestConfirmationRetesting(for: testAdapter) else { return }
-        print("Resolving package dependencies in \(root.path) (once, up front — retestKilledMutants would otherwise trigger this for the first time inside a later confirmation retest)…")
+        let packageRoot = context.packageDirectory
+        print("Resolving package dependencies in \(packageRoot.path) (once, up front — retestKilledMutants would otherwise trigger this for the first time inside a later confirmation retest)…")
         do {
             try await manifestDependent.resolveDependenciesForConfirmationRetest(
-                packageRoot: root, timeoutSeconds: settings.timeouts.baselineSeconds
+                packageRoot: packageRoot, timeoutSeconds: settings.timeouts.baselineSeconds
             )
         } catch {
             // v0.5 Stable Contracts: diagnostics go to stderr, not stdout.

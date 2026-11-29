@@ -18,8 +18,9 @@ import MutationModel
 /// one. Two paths trip it:
 /// - `ProcessSupervisor.run` records every `ProcessResult` whose
 ///   `cleanupVerified` is `false`, for every process launched inside the
-///   scope, including helpers such as `xcresulttool` or `simctl` whose
-///   results never become a `TestRunResult`.
+///   scope, including helpers such as `xcresulttool` whose results never
+///   become a `TestRunResult`. The one exception is the read-only
+///   booted-simulator probe, which runs unbound (see `HostResourcePreflight`).
 /// - The runners record every `TestRunResult` whose `cleanupVerified` is
 ///   `false` (`observe(_:)`), which is the explicit propagation path
 ///   through each adapter.

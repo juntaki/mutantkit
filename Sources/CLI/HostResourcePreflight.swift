@@ -205,6 +205,20 @@ enum HostResourcePreflight {
     /// pipe closes and the read unblocks.
     static let simctlKillGraceSeconds: UInt64 = 1
 
+    /// Launches the probe process: `(executable, arguments, workingDirectory, timeoutSeconds, killGraceSeconds)`.
+    /// A seam so a test can drive the process-table reader of the real supervisor without a real `simctl`.
+    typealias ProbeLauncher = @Sendable (String, [String], URL, Double, Double) async throws -> ProcessResult
+
+    static let supervisedProbeLauncher: ProbeLauncher = { executable, arguments, directory, timeout, grace in
+        try await ProcessSupervisor.run(
+            executable: executable,
+            arguments: arguments,
+            workingDirectory: directory,
+            timeoutSeconds: timeout,
+            terminationGracePeriodSeconds: grace
+        )
+    }
+
     /// Best-effort, read-only: counts devices `simctl` reports as `Booted`.
     /// `nil` on any failure to run, parse, or finish within
     /// `simctlTimeoutSeconds` — absence of the count, not a fabricated zero,
@@ -227,20 +241,26 @@ enum HostResourcePreflight {
     /// polling `waitpid`, never depending on Foundation's shared SIGCHLD
     /// dispatch, so this delegates to it instead of re-solving the same
     /// problem a second, less robust way.
-    static func bootedSimulatorCount() async -> Int? {
+    static func bootedSimulatorCount(launch: ProbeLauncher = supervisedProbeLauncher) async -> Int? {
         let result: ProcessResult
         do {
-            result = try await ProcessSupervisor.run(
-                executable: "/usr/bin/xcrun",
-                arguments: ["simctl", "list", "devices", "booted", "--json"],
-                workingDirectory: FileManager.default.temporaryDirectory,
-                timeoutSeconds: Double(simctlTimeoutSeconds),
-                terminationGracePeriodSeconds: Double(simctlKillGraceSeconds)
-            )
+            // Outside the run's containment monitor: this read-only probe
+            // produces no evidence and holds no sandbox, simulator or port, so
+            // an unverifiable cleanup of it costs only this best-effort signal
+            // ("could not be determined"), never the whole run.
+            result = try await RunContainmentMonitor.$current.withValue(nil) {
+                try await launch(
+                    "/usr/bin/xcrun",
+                    ["simctl", "list", "devices", "booted", "--json"],
+                    FileManager.default.temporaryDirectory,
+                    Double(simctlTimeoutSeconds),
+                    Double(simctlKillGraceSeconds)
+                )
+            }
         } catch {
             return nil
         }
-        guard result.succeeded else { return nil }
+        guard result.succeededWithCompleteOutput else { return nil }
 
         struct Payload: Decodable {
             struct Device: Decodable { let state: String }

@@ -92,7 +92,7 @@ extension SwiftPackageMacOSAdapter: BuildAdapter {
     /// exact guard this rests on.
     ///
     /// Retries at most once: a second cache-implicated failure after an
-    /// already-fresh, already-emptied cache is not cache staleness by this
+    /// already-fresh cache generation is not cache staleness by this
     /// heuristic's own definition (a fresh cache cannot be *stale*), so the
     /// retry's own failure -- whatever it is -- propagates as the real,
     /// final answer rather than looping.
@@ -106,8 +106,13 @@ extension SwiftPackageMacOSAdapter: BuildAdapter {
             return try await build(in: workspace, extraArguments: extraArguments)
         } catch let failure as BuildFailure {
             guard Self.isLikelySharedModuleCacheCorruption(failure, cachePath: cachePath) else { throw failure }
-            await SharedModuleCacheNamespace.shared.forceRemove(cachePath)
-            return try await build(in: workspace, extraArguments: extraArguments)
+            // Never delete: other builds may be using this generation. Move to
+            // the next one; with none left the run stops using a shared cache, and this
+            // build retries once with the sandbox's own private cache.
+            guard let freshPath = await SharedModuleCacheNamespace.shared.rollover(past: cachePath) else {
+                return try await build(in: workspace, extraArguments: [])
+            }
+            return try await build(in: workspace, extraArguments: Self.moduleCacheArguments(for: freshPath))
         }
     }
 
@@ -184,8 +189,8 @@ extension SwiftPackageMacOSAdapter: BuildAdapter {
 
     /// This build's shared module cache directory -- see
     /// `SharedModuleCacheNamespace` for the real toolchain fingerprinting
-    /// and once-per-run reset behind it -- or `nil` when the flag is off,
-    /// meaning "today's default: a private cache nested inside this
+    /// and run-private ownership behind it -- or `nil` when the flag is off
+    /// or this run could not establish a cache, meaning "today's default: a private cache nested inside this
     /// sandbox's own `.build`".
     ///
     /// Deliberately never called from `buildSchemataChunk`: the flag's
@@ -651,7 +656,9 @@ extension SwiftPackageMacOSAdapter: CoverageMeasuring {
     /// Reads the codecov JSON under `productsDirectory`, which is not necessarily the sandbox's own
     /// build directory: a concurrent measurement slot has a clone of it. `projectRoot` is still the
     /// sandbox, because the paths in the report were recorded where the build ran, not in the clone.
-    func readCoverage(productsDirectory: URL, projectRoot: URL) async -> CoverageMap? {
+    func readCoverage(
+        productsDirectory: URL, projectRoot: URL, warnings: CoverageWarningOnce = CoverageWarningOnce()
+    ) async -> CoverageMap? {
         let buildDir = productsDirectory.resolvingSymlinksInPath()
         let codecovDir = buildDir.appendingPathComponent("codecov", isDirectory: true)
         // Codecov paths are absolute, rooted at the sandbox where the build
@@ -660,7 +667,23 @@ extension SwiftPackageMacOSAdapter: CoverageMeasuring {
         // `workspace` prefix (not `resolvedWorkspace(workspace)` or the
         // caller's `projectRoot`) keeps whatever `project.path` prefix the
         // plan itself expects.
-        await SwiftPMTestBundleCoverageExport.refresh(productsDirectory: buildDir, codecovDirectory: codecovDir)
+        // SwiftPM's own file covers only the bundle it chose. When the all-bundles export cannot be
+        // completed, what is left in the directory is partial (or stale) and is never read as
+        // evidence: no coverage, so callers fall back to the full suite and say why.
+        switch await SwiftPMTestBundleCoverageExport.refresh(productsDirectory: buildDir, codecovDirectory: codecovDir) {
+        case let .incomplete(reason):
+            warnings.warn(
+                "warning: coverage is incomplete (\(reason)); no test selection is narrowed from it.\n"
+            )
+            return nil
+        case let .exported(skipped), let .notNeeded(skipped):
+            if !skipped.isEmpty {
+                warnings.warn(
+                    "warning: ignored test bundle(s) with no executable: \(skipped.joined(separator: ", ")); "
+                        + "they cannot run, so the coverage of the others is complete.\n"
+                )
+            }
+        }
         return SourceCoverageReader.read(directory: codecovDir, projectRoot: projectRoot)
     }
 }
@@ -747,57 +770,58 @@ extension SwiftPackageMacOSAdapter: TestSelecting {
         }
     }
 
-    /// Restricts `swift test list`'s package-wide enumeration to the
-    /// configured target list — the same restriction every other `swift
-    /// test` invocation in this file already applies (see `runTests`'s own
-    /// `--filter` loop). Xcode's equivalent enumeration gets this scoping
-    /// for free, because its baseline bundle was already produced by an
-    /// `-only-testing:`-filtered run; SwiftPM's `swift test list` has no
-    /// such target restriction of its own, so it is applied here instead.
-    /// An empty `configuredTargets` means "no restriction configured", and
-    /// every enumerated test is kept, matching every other unrestricted
-    /// fallback in this file.
-    static func scope(_ tests: [TestIdentifier], toConfiguredTargets configuredTargets: [String]) -> [TestIdentifier] {
-        guard !configuredTargets.isEmpty else { return tests }
-        let allowed = Set(configuredTargets)
-        return tests.filter { allowed.contains($0.target) }
-    }
-
     /// Parses `swift test list`'s stdout: one `<Target>.<Class>/<method>`
     /// per line (confirmed against a real invocation — SwiftPM writes build
     /// progress to stderr, so stdout is test identifiers alone, nothing to
-    /// filter out). Exposed for tests so a captured sample can drive parsing
-    /// without a toolchain.
-    static func parseTestIdentifiers(_ output: String) -> [TestIdentifier] {
-        output.split(separator: "\n").compactMap { rawLine -> TestIdentifier? in
+    /// filter out). A non-blank line that is not that shape makes the whole
+    /// inventory `unknown` rather than being dropped: a dropped test is
+    /// neither covered nor unattributed downstream. Exposed for tests so a
+    /// captured sample can drive parsing without a toolchain.
+    static func parseTestIdentifiers(_ output: String) -> TestInventory {
+        var recognized: [TestIdentifier] = []
+        var unrecognized: [String] = []
+        for rawLine in output.split(separator: "\n") {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty, let dotIndex = line.firstIndex(of: ".") else { return nil }
-            let target = String(line[line.startIndex ..< dotIndex])
-            let qualifiedName = String(line[line.index(after: dotIndex)...])
-            guard !target.isEmpty, qualifiedName.contains("/") else { return nil }
-            return TestIdentifier(target: target, qualifiedName: qualifiedName)
+            if line.isEmpty { continue }
+            if let dotIndex = line.firstIndex(of: ".") {
+                let target = String(line[line.startIndex ..< dotIndex])
+                let qualifiedName = String(line[line.index(after: dotIndex)...])
+                // `<Class>/<method>`, or a Swift Testing function outside any suite: `<name>(...)`.
+                let isSuiteLess = qualifiedName.hasSuffix(")") && !qualifiedName.contains(" ")
+                if !target.isEmpty, qualifiedName.contains("/") || isSuiteLess {
+                    recognized.append(TestIdentifier(target: target, qualifiedName: qualifiedName))
+                    continue
+                }
+            }
+            unrecognized.append(line)
         }
+        return .make(recognized: recognized, unrecognized: unrecognized)
     }
 
-    /// Runs `swift test list --skip-build` and parses its output. `nil`/empty
-    /// results (a launch failure, a non-zero exit, an unparseable line) all
-    /// collapse to an empty list — `measurePerTestCoverage` already treats
-    /// that as "no attribution possible", the same safe fallback every other
-    /// failure path in this pass takes.
+    /// Runs `swift test list --skip-build` and parses its output. A launch
+    /// failure, a timeout, a non-zero exit or a truncated capture is
+    /// `unknown`, which `measurePerTestCoverage` treats as "no attribution
+    /// possible" — the safe whole-suite fallback every other failure path in
+    /// this pass takes.
     static func enumerateTestIdentifiers(
         in workspace: URL,
         timeoutSeconds: Double,
         terminationGracePeriodSeconds: Double
-    ) async -> [TestIdentifier] {
+    ) async -> TestInventory {
         let arguments = ["swift", "test", "list", "--skip-build"]
-        guard let result = try? await ProcessSupervisor.run(
-            executable: ToolPaths.xcrun,
-            arguments: arguments,
-            workingDirectory: workspace,
-            timeoutSeconds: timeoutSeconds,
-            terminationGracePeriodSeconds: terminationGracePeriodSeconds
-        ), result.succeeded else { return [] }
-
+        let result: ProcessResult
+        do {
+            result = try await ProcessSupervisor.run(
+                executable: ToolPaths.xcrun,
+                arguments: arguments,
+                workingDirectory: workspace,
+                timeoutSeconds: timeoutSeconds,
+                terminationGracePeriodSeconds: terminationGracePeriodSeconds
+            )
+        } catch {
+            return .unknown(.enumerationFailed("\(error)"))
+        }
+        if let reason = TestInventory.gate(result) { return .unknown(reason) }
         return parseTestIdentifiers(String(decoding: result.standardOutput, as: UTF8.self))
     }
 }

@@ -263,6 +263,9 @@ public struct TestAttemptEvidence: Codable, Sendable, Hashable {
     /// run directory — independent of `MutationEvidence.resultArtifact`,
     /// which is always the *final* attempt's.
     public let resultArtifact: String?
+    /// Content digest of `resultArtifact` recorded when it was published, so a reader can tell
+    /// the file is still the one this attempt produced. `nil` when none was recorded.
+    public let resultArtifactDigest: String?
     /// Which wave (0-based) this attempt belongs to; `nil` outside wave-based
     /// execution.
     public let waveIndex: Int?
@@ -273,6 +276,7 @@ public struct TestAttemptEvidence: Codable, Sendable, Hashable {
         summary: TestOutcomeSummary?,
         command: CommandRecord?,
         resultArtifact: String?,
+        resultArtifactDigest: String? = nil,
         waveIndex: Int?
     ) {
         self.selectedTests = selectedTests
@@ -280,6 +284,7 @@ public struct TestAttemptEvidence: Codable, Sendable, Hashable {
         self.summary = summary
         self.command = command
         self.resultArtifact = resultArtifact
+        self.resultArtifactDigest = resultArtifactDigest
         self.waveIndex = waveIndex
     }
 }
@@ -312,6 +317,9 @@ public struct MutationEvidence: Codable, Sendable, Hashable {
     public let testCommand: CommandRecord?
     /// Path to the `.xcresult` or equivalent, relative to the run directory.
     public let resultArtifact: String?
+    /// Content digest of `resultArtifact` recorded when it was published (see
+    /// `TestAttemptEvidence.resultArtifactDigest`). `nil` for a legacy reference.
+    public let resultArtifactDigest: String?
     /// Present only for a `killedByCrash` verdict that was confirmed with an
     /// independent rebuild. See `CrashConfirmation`.
     public let crashConfirmation: CrashConfirmation?
@@ -343,6 +351,7 @@ public struct MutationEvidence: Codable, Sendable, Hashable {
         buildCommand: CommandRecord? = nil,
         testCommand: CommandRecord? = nil,
         resultArtifact: String? = nil,
+        resultArtifactDigest: String? = nil,
         crashConfirmation: CrashConfirmation? = nil,
         timeoutConfirmation: TimeoutConfirmation? = nil,
         testAttempts: [TestAttemptEvidence] = [],
@@ -358,6 +367,7 @@ public struct MutationEvidence: Codable, Sendable, Hashable {
         self.buildCommand = buildCommand
         self.testCommand = testCommand
         self.resultArtifact = resultArtifact
+        self.resultArtifactDigest = resultArtifactDigest
         self.crashConfirmation = crashConfirmation
         self.timeoutConfirmation = timeoutConfirmation
         self.testAttempts = testAttempts
@@ -368,7 +378,8 @@ public struct MutationEvidence: Codable, Sendable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case sourceBeforeHash, sourceAfterHash, sourceDiff, buildProductHash, applicationEvidence
-        case buildCommand, testCommand, resultArtifact, crashConfirmation, timeoutConfirmation, testAttempts, assertionKillConfirmation
+        case buildCommand, testCommand, resultArtifact, resultArtifactDigest, crashConfirmation, timeoutConfirmation, testAttempts
+        case assertionKillConfirmation
         case assertionKillAttribution, confirmationChain
         /// Pre-schemata reports/checkpoints wrote a bare `ActivationEvidence`
         /// under this key. Not in `applicationEvidence`'s own coding path —
@@ -405,6 +416,7 @@ public struct MutationEvidence: Codable, Sendable, Hashable {
         buildCommand = try container.decodeIfPresent(CommandRecord.self, forKey: .buildCommand)
         testCommand = try container.decodeIfPresent(CommandRecord.self, forKey: .testCommand)
         resultArtifact = try container.decodeIfPresent(String.self, forKey: .resultArtifact)
+        resultArtifactDigest = try container.decodeIfPresent(String.self, forKey: .resultArtifactDigest)
         crashConfirmation = try container.decodeIfPresent(CrashConfirmation.self, forKey: .crashConfirmation)
         timeoutConfirmation = try container.decodeIfPresent(TimeoutConfirmation.self, forKey: .timeoutConfirmation)
         testAttempts = try container.decodeIfPresent([TestAttemptEvidence].self, forKey: .testAttempts) ?? []
@@ -429,6 +441,7 @@ public struct MutationEvidence: Codable, Sendable, Hashable {
         try container.encodeIfPresent(buildCommand, forKey: .buildCommand)
         try container.encodeIfPresent(testCommand, forKey: .testCommand)
         try container.encodeIfPresent(resultArtifact, forKey: .resultArtifact)
+        try container.encodeIfPresent(resultArtifactDigest, forKey: .resultArtifactDigest)
         try container.encodeIfPresent(crashConfirmation, forKey: .crashConfirmation)
         try container.encodeIfPresent(timeoutConfirmation, forKey: .timeoutConfirmation)
         try container.encode(testAttempts, forKey: .testAttempts)
@@ -475,7 +488,7 @@ public extension MutationEvidence {
             sourceBeforeHash: sourceBeforeHash, sourceAfterHash: sourceAfterHash, sourceDiff: sourceDiff,
             buildProductHash: buildProductHash, applicationEvidence: applicationEvidence,
             buildCommand: self.buildCommand, testCommand: testCommand, resultArtifact: resultArtifact,
-            crashConfirmation: crash, timeoutConfirmation: timeout,
+            resultArtifactDigest: resultArtifactDigest, crashConfirmation: crash, timeoutConfirmation: timeout,
             testAttempts: testAttempts, assertionKillConfirmation: assertionKillConfirmation,
             assertionKillAttribution: assertionKillAttribution, confirmationChain: confirmationChain
         )

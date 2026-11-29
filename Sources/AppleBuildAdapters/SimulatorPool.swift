@@ -67,6 +67,8 @@ public enum SimulatorPoolError: Error, CustomStringConvertible {
     /// for both leasing and cleanup must not be able to silently delete a
     /// device out from under an in-flight test.
     case deviceIsLeased(udid: String)
+    /// A delete was asked for a device the clone ledger does not prove this tool created.
+    case notOwnedClone(udid: String)
 
     public var description: String {
         switch self {
@@ -82,6 +84,8 @@ public enum SimulatorPoolError: Error, CustomStringConvertible {
             "Could not boot the simulator: \(detail)"
         case let .deviceIsLeased(udid):
             "Refusing to delete \(udid): it is currently leased to an in-flight test run."
+        case let .notOwnedClone(udid):
+            "Refusing to delete \(udid): this tool has no record of creating it."
         }
     }
 }
@@ -125,6 +129,8 @@ public actor SimulatorPool {
     /// UDIDs a `deleteDevice` is in the middle of removing: reserved from before its
     /// first `await`, so no lease can be granted on a device that is being deleted.
     var deleting: Set<String> = []
+    /// The one `simctl delete` running per UDID in `deleting`; a second caller awaits it.
+    var inFlightDeletes: [String: Task<Void, Error>] = [:]
     /// Callers waiting for a device to come back.
     var waiters: [CheckedContinuation<Void, Never>] = []
     var loaded = false
@@ -134,12 +140,18 @@ public actor SimulatorPool {
     let timeoutSeconds: Double
     let workingDirectory: URL
     let runProcess: ProcessRunner
+    /// Where this tool records the clones it creates (see `SimulatorCloneLedger`).
+    let cloneLedgerDirectory: URL
+    /// This pool's own ownership session, opened by the first clone.
+    var cloneLedger: SimulatorCloneLedger?
 
     public init(
         workingDirectory: URL,
         timeoutSeconds: Double = 60,
-        processRunner: ProcessRunner? = nil
+        processRunner: ProcessRunner? = nil,
+        cloneLedgerDirectory: URL? = nil
     ) {
+        self.cloneLedgerDirectory = cloneLedgerDirectory ?? SimulatorCloneLedger.defaultDirectory
         self.workingDirectory = workingDirectory
         self.timeoutSeconds = timeoutSeconds
         self.runProcess = processRunner ?? Self.defaultProcessRunner
@@ -491,7 +503,7 @@ public actor SimulatorPool {
         } catch {
             throw SimulatorPoolError.simctlFailed(detail: "\(error)")
         }
-        guard result.succeeded else {
+        guard result.succeededWithCompleteOutput else {
             throw SimulatorPoolError.simctlFailed(
                 detail: OutputRedactor.redactAndTruncate(result.combinedOutput, limit: 400)
                     .trimmingCharacters(in: .whitespacesAndNewlines)

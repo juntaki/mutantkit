@@ -149,8 +149,9 @@ struct ProcessSupervisorOwnershipTests {
 
     @Test("Cancelling the calling Task tears down the owned process tree and rethrows CancellationError, never returning a ProcessResult")
     func taskCancellationTearsDownOwnedTree() async throws {
-        let (task, readyPath) = ProcessSupervisorOwnershipFixture.runLongRunningWithChild()
-        let childPID = try ProcessSupervisorOwnershipFixture.waitForReadyFile(at: readyPath)
+        let launch = ProcessSupervisorOwnershipFixture.runLongRunningWithChild()
+        let task = launch.task
+        let childPID = try ProcessSupervisorOwnershipFixture.waitForReadyFile(at: launch.readyPath) { !launch.finished.isDone }
         defer { cleanup(childPID) }
 
         // The child is now positively confirmed alive and blocked -- only
@@ -180,9 +181,9 @@ struct ProcessSupervisorOwnershipTests {
         // long earlier roots sit idle while later ones are still forking.
         let launches = (0 ..< iterations).map { _ in ProcessSupervisorOwnershipFixture.runLongRunningWithChild() }
         var started: [Started] = []
-        for (task, readyPath) in launches {
-            let childPID = try ProcessSupervisorOwnershipFixture.waitForReadyFile(at: readyPath, timeoutSeconds: 30)
-            started.append(Started(task: task, childPID: childPID))
+        for launch in launches {
+            let childPID = try ProcessSupervisorOwnershipFixture.waitForReadyFile(at: launch.readyPath) { !launch.finished.isDone }
+            started.append(Started(task: launch.task, childPID: childPID))
         }
         defer { for entry in started { cleanup(entry.childPID) } }
 

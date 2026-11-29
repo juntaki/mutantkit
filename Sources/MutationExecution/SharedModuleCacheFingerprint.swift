@@ -1,45 +1,26 @@
+import Darwin
+import Dispatch
 import Foundation
 import MutationModel
 
-/// Hardening pass for `Configuration.execution.sharedModuleCache`: a real,
-/// actually-queried snapshot of the toolchain identity the shared module
-/// cache directory is namespaced under -- see `WorkspaceManager
-/// .moduleCachePath(underScratchRoot:fingerprint:)`.
+/// The toolchain identity the shared module cache directory family is
+/// namespaced under -- see `SharedModuleCacheNamespace` for who owns the
+/// directory and when it is created, rolled over and swept.
 ///
-/// `WorkspaceManager.init`'s own unconditional wipe-at-construction (see its
-/// doc comment) already makes the shared cache run-scoped in the common
-/// case, but that wipe is deliberately `try?`-guarded best-effort -- a
-/// permission-denied or file-busy removal is silently swallowed, not
-/// surfaced -- and it only ever runs once, at construction. Namespacing the
-/// directory itself by a real toolchain fingerprint is a second, independent
-/// layer on top of that: even when a wipe silently fails, or a toolchain
-/// changes between two invocations that reuse a path -- exactly the
-/// possibly-different-toolchain-cache risk `init`'s own doc comment names
-/// -- a different toolchain always resolves to a different directory:
+/// A different toolchain always resolves to a different directory family:
 /// there is no shared name left for a stale entry to survive under.
 ///
 /// Every field is read from the toolchain itself, never assumed or
 /// hardcoded. This type cannot reuse `ToolchainProbe` directly -- that probe
-/// lives in the `CLI` target, which depends on `MutationExecution` (where
-/// `WorkspaceManager`, and therefore this cache-directory-naming concern,
-/// lives), never the other way around -- so it re-probes the same kind of
-/// real values independently, scoped to exactly what a cache identity
-/// needs. It does, however, reuse `ToolchainProbe`'s own tested distinction
-/// for what an absent-or-failed probe is allowed to fold into (see
-/// `ToolchainCacheFingerprintProbe.ProbeOutcome`/`resolvedValue(for:)`
-/// below): a genuinely reproducible absence (the executable is not on this
-/// machine) is safe to record as the fixed string `"unknown"`, but a probe
-/// that ran and could not be trusted -- launch failure, timeout, truncated
-/// capture, or a successful exit with nothing parseable -- is never folded
-/// into that same fixed string, because two *different* toolchains that
-/// each happen to hit an untrustworthy probe would otherwise collapse onto
-/// the identical fingerprint digest and therefore the identical, wrongly
-/// shared cache directory -- exactly the collision this whole fingerprinting
-/// pass exists to rule out. See `ToolchainProbeResult.identityEvidenceComplete`
-/// (`Sources/CLI/ToolchainProbe.swift`) and `ToolchainCacheIdentityCompletenessTests`
-/// for the identical invariant already tested elsewhere in this codebase --
-/// "a wrong fingerprint is worse than an absent one" only holds if a lost-
-/// evidence probe and a genuine absence are never allowed to look identical.
+/// lives in the `CLI` target, which depends on `MutationExecution` -- so it
+/// re-probes the same kind of real values independently, scoped to exactly
+/// what a cache identity needs. It does reuse `ToolchainProbe`'s distinction
+/// for what an absent-or-failed probe may fold into (see
+/// `ToolchainCacheFingerprintProbe.ProbeOutcome`/`resolvedValue(for:)`): a
+/// reproducible absence is the fixed string `"unknown"`, but a probe that ran
+/// and could not be trusted is never folded into it, because two different
+/// toolchains that each hit an untrustworthy probe would otherwise share a
+/// fingerprint and therefore a cache family.
 public struct SharedModuleCacheFingerprint: Sendable, Hashable {
     public let swiftVersion: String
     public let xcodeVersion: String
@@ -277,141 +258,283 @@ public actor ToolchainCacheFingerprintProbe {
     }
 }
 
-/// Resolves the concrete, on-disk shared module cache directory for a
-/// sandbox, namespaced by `ToolchainCacheFingerprintProbe`'s real toolchain
-/// fingerprint -- and, the first time this process resolves a path for a
-/// given scratch root, resets (deletes) whatever already exists there, so
-/// every fingerprint-namespaced directory this process ever points a build
-/// at starts empty exactly once per run, the same run-scoping contract
-/// `WorkspaceManager.init` already provides for the plain, unnamespaced
-/// legacy directory (see its own doc comment).
+/// Owner of the shared module cache directories (`Configuration.execution
+/// .sharedModuleCache`). One process-wide owner, one rule for every caller.
 ///
-/// A process-wide singleton, deliberately independent of any one
-/// `WorkspaceManager` instance: every sandbox under a given scratch root
-/// shares the identical toolchain regardless of how many `WorkspaceManager`s
-/// this process happens to construct (`RunCommand` alone constructs two --
-/// the isolated run's own, and a second for schemata's shared chunk build)
-/// -- there is exactly one right answer for a given scratch root, not one
-/// per `WorkspaceManager` instance, so no per-instance cache is threaded
-/// through every adapter-construction call site.
+/// **Ownership.** A cache directory belongs to exactly one run (process):
+/// `<scratchRoot>/.module-cache-<fingerprint>-<runToken>/g<generation>`.
+/// The fingerprint digest is the toolchain identity (a different toolchain
+/// never resolves to the same family), and the run token is private to this
+/// process, so no other run ever points a build at, or deletes, a directory
+/// this run uses. Two invocations of the same toolchain therefore do not
+/// share entries: nothing is meant to survive between invocations, and no
+/// cross-run staleness or concurrency policy exists to reason about.
+///
+/// **Liveness.** The run holds an OS-level flock (`RunIsolationLock`, released
+/// by the kernel when the process dies, `kill -9` included) on its directory
+/// for as long as it may build against it. Acquired before the directory is
+/// created, so a sweeper can never mistake a starting run for a dead one.
+///
+/// **Lifetime and invalidation.**
+/// - Reset: the directory is created fresh by this run, so it starts empty.
+/// - Corruption: `rollover(past:)` moves the run to the next generation
+///   directory. The failed generation is *never deleted while the run is
+///   alive*, because other in-process builds may still be reading it; it is
+///   removed with the rest of the run's directory by a later sweep. A
+///   rollover is idempotent per failed generation (concurrent failures on
+///   the same generation share one new generation) and bounded by
+///   `maximumGenerations`; past the bound every build then runs without a shared
+///   cache (the failing one retries once with its own private cache) rather than accumulating disk.
+/// - Disk: the first resolution under a scratch root starts one sweep, on a
+///   utility-priority background queue after ownership is recorded, so
+///   resolution (and the build waiting on it) never waits for a deletion.
+///   The sweep removes sibling `.module-cache*` directories whose owner lock
+///   can be acquired (owner dead), lock files that belong to no directory
+///   and that nobody holds, and legacy un-owned names only when they are
+///   provably idle (see `sweepLegacyIfIdle`). A live owner's directory is
+///   never touched. Anything that cannot be removed stays for the next
+///   sweep: it is unreachable by any build, so this is a disk-bound matter,
+///   not a correctness one.
 public actor SharedModuleCacheNamespace {
     public static let shared = SharedModuleCacheNamespace()
 
-    private var resetScratchRoots: Set<String> = []
+    /// Generations one run may use before it stops using a shared cache.
+    static let maximumGenerations = 4
 
-    /// This process's exclusive claim on a specific fingerprinted cache
-    /// directory, keyed by that directory's own `.path` -- held for as long
-    /// as this process might be pointing a build at it, i.e. from the first
-    /// resolution for that path until process exit. Exists purely so
-    /// `forceRemove(_:)` below can refuse to delete a directory some
-    /// *other*, still-live process also claims -- see that method's own doc
-    /// comment. A process that never successfully claims a given path (the
-    /// claim below lost to another live process) still builds against it
-    /// normally: ordinary concurrent access to a shared module cache is
-    /// already safe by construction (`ExecutionSettings.sharedModuleCache`'s
-    /// own doc comment, Clang's per-module `llvm::LockFileManager`) --
-    /// holding no claim only ever forecloses this process's own right to
-    /// delete the directory out from under whoever does hold it.
-    private var claims: [String: RunIsolationLock] = [:]
+    private struct Owner {
+        let base: URL
+        let lock: RunIsolationLock
+        var generation: Int
 
-    public init() {}
+        func path(generation: Int) -> URL {
+            base.appendingPathComponent("g\(generation)", isDirectory: true)
+        }
+    }
+
+    private var owners: [String: Owner] = [:]
+    /// Scratch roots whose owner could not be established; not retried every
+    /// build (each retry would re-sweep), the run just builds uncached.
+    private var unavailableScratchRoots: Set<String> = []
+    private let runToken = String(UUID().uuidString.prefix(8)).lowercased()
+    /// Sweeps in flight; only tests wait on it (`waitForSweeps`).
+    private let sweeps = DispatchGroup()
+
+    /// A lock file nobody holds that pairs with no cache directory is only collected once it is this
+    /// old: an owner locks before it creates its directory, so a younger one may belong to a run that
+    /// is between those two steps.
+    static let orphanLockGrace: TimeInterval = 600
+    /// A legacy un-owned directory is only removed once nothing in it changed for this long: an older
+    /// binary building against it keeps writing, and such a binary cannot be asked whether it is alive.
+    static let legacyIdleThreshold: TimeInterval = 24 * 3600
+
+    private let sweep: @Sendable (URL, URL) -> Void
+
+    public init() {
+        sweep = { scratchRoot, own in Self.sweepLeftovers(under: scratchRoot, keeping: own, now: Date()) }
+    }
+
+    /// Tests substitute the sweep to observe that resolution does not wait for it.
+    init(sweep: @escaping @Sendable (_ scratchRoot: URL, _ own: URL) -> Void) {
+        self.sweep = sweep
+    }
+
+    /// Returns once every sweep this namespace started has finished (tests only).
+    func waitForSweeps() async {
+        await withCheckedContinuation { continuation in
+            sweeps.notify(queue: .global()) { continuation.resume() }
+        }
+    }
+
+    private static func lockRoot(under scratchRoot: URL) -> URL {
+        scratchRoot.appendingPathComponent(".mutantkit-module-cache-locks", isDirectory: true)
+    }
 
     /// The path a build in a sandbox under `scratchRoot` should point
-    /// `-module-cache-path` at. The caller names the scratch root
-    /// explicitly; see `SandboxLayout.scratchRoot(ofWorkspace:)`.
-    ///
-    /// Reset-once semantics: the *first* call this process makes for a given
-    /// scratch root deletes any pre-existing directory at the resolved path
-    /// before returning it (best-effort, `try?` -- matching `init`'s own
-    /// wipe); every later call for the identical scratch root returns the
-    /// same path untouched. Never reset on a later call, even if the
-    /// resolved fingerprint were somehow to change mid-process (it does
-    /// not -- see `ToolchainCacheFingerprintProbe`'s own doc comment) --
-    /// resetting again mid-run would destroy a warm cache other, already-
-    /// completed mutants in *this run* are relying on, which is precisely
-    /// the failure this task exists to prevent, not reintroduce.
-    ///
-    /// Actor-serialized, so two sandboxes under the same scratch root
-    /// resolving this concurrently (`SharedModuleCacheTests
-    /// .concurrentSandboxesStayIsolated`'s own shape) can never both decide
-    /// they are "first" and race a double delete, nor can either one's build
-    /// observe the directory before the reset (if any) has already
-    /// completed -- see this type's own file-level doc comment.
-    ///
-    /// This same "first call for this scratch root" moment is also when this
-    /// process attempts to claim `path` (see `claims` above and
-    /// `forceRemove(_:)` below) -- one attempt per path, made right
-    /// alongside the reset it is meant to protect the *next* one of, not
-    /// repeated on every call.
-    public func moduleCachePath(scratchRoot: URL, workingDirectory: URL) async -> URL {
+    /// `-module-cache-path` at, or `nil` when this run could not establish
+    /// ownership of a cache (the build then runs without a shared cache).
+    /// Every call for one scratch root returns the current generation's path.
+    public func moduleCachePath(scratchRoot rawScratchRoot: URL, workingDirectory: URL) async -> URL? {
+        // One owner per physical scratch root: `/var/...` and `/private/var/...` must not become two owners.
+        try? FileManager.default.createDirectory(at: rawScratchRoot, withIntermediateDirectories: true)
+        let scratchRoot = rawScratchRoot.resolvingSymlinksInPath().standardizedFileURL
+        let key = scratchRoot.path
+        if unavailableScratchRoots.contains(key) { return nil }
+        if let owner = owners[key] { return owner.path(generation: owner.generation) }
+
         let fingerprint = await ToolchainCacheFingerprintProbe.shared.fingerprint(workingDirectory: workingDirectory)
-        let path = WorkspaceManager.moduleCachePath(underScratchRoot: scratchRoot, fingerprint: fingerprint.digest)
+        // Re-check after the suspension: another caller may have established the owner.
+        if unavailableScratchRoots.contains(key) { return nil }
+        if let owner = owners[key] { return owner.path(generation: owner.generation) }
 
-        if resetScratchRoots.insert(scratchRoot.path).inserted {
-            acquireClaim(for: path, scratchRoot: scratchRoot)
-            try? FileManager.default.removeItem(at: path)
+        let base = scratchRoot.appendingPathComponent(
+            WorkspaceManager.moduleCacheDirectoryName(forFingerprint: fingerprint.digest) + "-" + runToken, isDirectory: true
+        )
+        // Lock first, directory second: a sweeper must never see a directory whose owner has not locked it.
+        // The directory is created eagerly so a run that never builds still leaves something the sweep
+        // can pair with its lock file.
+        guard let lock = try? Self.acquireLock(for: base.lastPathComponent, under: scratchRoot),
+              (try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)) != nil
+        else {
+            unavailableScratchRoots.insert(key)
+            return nil
         }
-        return path
+        let sweepGroup = sweeps
+        let sweep = sweep
+        sweepGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            sweep(scratchRoot, base)
+            sweepGroup.leave()
+        }
+        let owner = Owner(base: base, lock: lock, generation: 1)
+        owners[key] = owner
+        return owner.path(generation: 1)
     }
 
-    /// Attempts to claim `path` for this process, reusing `RunIsolationLock`
-    /// -- the identical inter-process, PID-liveness-checked, stale-owner-
-    /// reclaiming primitive `RunCommand`/`DryRunCommand` already use to keep
-    /// two whole mutation runs from colliding -- rather than inventing a
-    /// second locking mechanism for what is the same underlying problem one
-    /// level down: two processes, not two whole runs this time, contending
-    /// for one shared, on-disk resource.
-    ///
-    /// The lock file itself lives beside `path`, one level up under
-    /// `scratchRoot` (never inside `path`), deliberately: `forceRemove(_:)`
-    /// deletes exactly `path`, and a lock recording this process's own claim
-    /// on `path` must survive that deletion, not be destroyed by the very
-    /// operation it exists to gate.
-    ///
-    /// Failure to claim -- `RunIsolationLock.acquire` throwing because
-    /// another live process already holds this exact claim -- is not an
-    /// error worth surfacing: it only means this process will never attempt
-    /// `forceRemove(_:)` against this path (see that method), which is
-    /// exactly the correct, conservative outcome when someone else is
-    /// already using it.
-    private func acquireClaim(for path: URL, scratchRoot: URL) {
-        guard claims[path.path] == nil else { return }
-        let lockRoot = scratchRoot.appendingPathComponent(".mutantkit-module-cache-locks", isDirectory: true)
-        claims[path.path] = try? RunIsolationLock.acquire(projectRoot: path, lockRoot: lockRoot, destination: "shared-module-cache")
+    /// The lock is identified by `(scratch root, directory name)`, never by the cache directory's own
+    /// path: the scratch root always exists, so the owner (which locks before the directory exists) and a
+    /// sweeper (which looks after) cannot canonicalize the path differently and end up on different files.
+    private static func acquireLock(for directoryName: String, under scratchRoot: URL) throws -> RunIsolationLock {
+        try RunIsolationLock.acquire(
+            projectRoot: scratchRoot, lockRoot: lockRoot(under: scratchRoot), destination: lockDestination(directoryName)
+        )
     }
 
-    /// Deletes the shared module cache directory at `path` -- but *only*
-    /// when this process itself holds the exclusive claim on it acquired in
-    /// `moduleCachePath(scratchRoot:workingDirectory:)` above. Otherwise a
-    /// no-op.
-    ///
-    /// This exists for `SwiftPackageMacOSAdapter`'s corruption-recovery
-    /// retry (see its own doc comment), which has *positive evidence* that
-    /// the directory at `path` specifically needs to go. That evidence is
-    /// about the directory's *contents*, never about whether some other
-    /// process is *currently relying on those contents existing* -- two
-    /// concurrent mutation runs that happen to share a scratch root (a real,
-    /// documented risk: see `ExecutionSettings.sharedModuleCache`'s own
-    /// "Known limitation" paragraph) could otherwise race exactly the way
-    /// that paragraph describes: one detects corruption and starts deleting
-    /// while the other reads/writes the identical directory mid-build. The
-    /// claim check below is what closes that race for the deletion path
-    /// specifically -- a process that never claimed `path` (because another
-    /// live process already had) refuses to delete it here, full stop,
-    /// leaving the retry in `buildWithSharedCacheRecovery` to run against
-    /// the directory unwiped rather than risk destroying it out from under
-    /// its actual, live owner.
-    ///
-    /// Deliberately bypasses `resetScratchRoots`' own once-per-scratch-root
-    /// bookkeeping (unrelated to the claim check above): recording this
-    /// deletion there would be redundant (that scratch root was already
-    /// marked reset by the original resolution that produced `path`, which
-    /// is also where the claim this method checks was acquired), not
-    /// incorrect either way, so this simply performs the removal directly
-    /// rather than re-deriving and re-checking the scratch-root key for no
-    /// behavioral difference.
-    public func forceRemove(_ path: URL) {
-        guard claims[path.path] != nil else { return }
-        try? FileManager.default.removeItem(at: path)
+    private static func lockDestination(_ directoryName: String) -> String {
+        "shared-module-cache/" + directoryName
+    }
+
+    /// Moves the run off a generation that failed. Returns the generation to
+    /// retry against: a new one when `failed` is current, the current one when
+    /// another build already rolled past `failed`, and `nil` when `failed` is
+    /// not a directory this run owns or the generation bound is exhausted.
+    /// Never deletes anything.
+    public func rollover(past failed: URL) -> URL? {
+        for (key, owner) in owners {
+            guard failed.path.hasPrefix(owner.base.path + "/") else { continue }
+            if unavailableScratchRoots.contains(key) { return nil }
+            if failed.path != owner.path(generation: owner.generation).path {
+                return owner.path(generation: owner.generation)
+            }
+            guard owner.generation < Self.maximumGenerations else {
+                // Persistent failure: stop using a shared cache for the rest of the run.
+                unavailableScratchRoots.insert(key)
+                return nil
+            }
+            owners[key]?.generation += 1
+            return owners[key].map { $0.path(generation: $0.generation) }
+        }
+        return nil
+    }
+
+    private static func canonicalLockURL(for name: String, under scratchRoot: URL) -> URL {
+        RunIsolationLock.lockURL(
+            projectRoot: scratchRoot.resolvingSymlinksInPath().standardizedFileURL,
+            lockRoot: lockRoot(under: scratchRoot).resolvingSymlinksInPath().standardizedFileURL,
+            destination: lockDestination(name)
+        )
+    }
+
+    /// Removes what no live run owns under `scratchRoot`: dead owners' directories, orphaned lock
+    /// files and idle legacy directories. Runs off the resolution path; `now` is a parameter so tests
+    /// can place files in the past.
+    static func sweepLeftovers(under scratchRoot: URL, keeping own: URL, now: Date) {
+        let fileManager = FileManager.default
+        let prefix = WorkspaceManager.moduleCacheDirectoryPrefix
+        let names = (try? fileManager.contentsOfDirectory(atPath: scratchRoot.path)) ?? []
+        var knownLockPaths: Set<String> = [canonicalLockURL(for: own.lastPathComponent, under: scratchRoot).path]
+        for name in names where name.hasPrefix(prefix) {
+            let url = scratchRoot.appendingPathComponent(name, isDirectory: true)
+            if url.path == own.path { continue }
+            if isLegacyUnownedName(name) {
+                sweepLegacyIfIdle(url, now: now)
+                continue
+            }
+            let lockPath = canonicalLockURL(for: name, under: scratchRoot).path
+            knownLockPaths.insert(lockPath)
+            // Owner-named directory: removable only while we hold its lock.
+            guard let lock = try? acquireLock(for: name, under: scratchRoot) else { continue }
+            if (try? fileManager.removeItem(at: url)) != nil || !fileManager.fileExists(atPath: url.path) {
+                // We hold the lock of a directory nobody can start using again (its token is unique).
+                try? fileManager.removeItem(atPath: lockPath)
+                knownLockPaths.remove(lockPath)
+            }
+            lock.release()
+        }
+        sweepOrphanLocks(under: scratchRoot, knownLockPaths: knownLockPaths, now: now)
+    }
+
+    /// A lock file that pairs with no cache directory (the owner's `createDirectory` failed after it
+    /// locked, or the directory was deleted by hand) is removed only when every one of these holds:
+    /// no directory in the scratch root maps to it, nobody holds its OS lock (probed with a
+    /// non-blocking exclusive lock we keep while unlinking), and it is older than `orphanLockGrace`.
+    /// A held or young file is left for a later sweep.
+    private static func sweepOrphanLocks(under scratchRoot: URL, knownLockPaths: Set<String>, now: Date) {
+        let fileManager = FileManager.default
+        let root = lockRoot(under: scratchRoot).resolvingSymlinksInPath().standardizedFileURL
+        let files = (try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.pathExtension == "lock" && !knownLockPaths.contains(file.standardizedFileURL.path) {
+            let descriptor = file.path.withCString { Darwin.open($0, O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK) }
+            guard descriptor >= 0 else { continue }
+            defer { Darwin.close(descriptor) }
+            guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { continue }
+            var status = stat()
+            guard fstat(descriptor, &status) == 0 else { continue }
+            let modified = Date(timeIntervalSince1970: TimeInterval(status.st_mtimespec.tv_sec))
+            guard now.timeIntervalSince(modified) > orphanLockGrace else { continue }
+            // Unlink only the file we hold: the path must still name the inode we locked.
+            var onDisk = stat()
+            guard lstat(file.path, &onDisk) == 0, onDisk.st_ino == status.st_ino, onDisk.st_dev == status.st_dev else { continue }
+            try? fileManager.removeItem(at: file)
+        }
+    }
+
+    /// Legacy un-owned directories (written by versions before run-private ownership) carry no
+    /// owner and no lock, so this version cannot prove it created one, nor that an older binary
+    /// is not building against it right now. It therefore removes one only when it is a real
+    /// directory (never a symlink, never followed) and nothing under it, itself included, was
+    /// modified or read (`atime`) for `legacyIdleThreshold`. That is a heuristic, not a
+    /// proof: a filesystem mounted `noatime` hides reads, and an older binary that starts using the
+    /// directory between the scan and the removal loses it (a clang module cache is rebuilt on
+    /// demand, so the cost is a rebuild, not a wrong result). Unreadable content counts as in use.
+    private static func sweepLegacyIfIdle(_ url: URL, now: Date) {
+        guard let newest = newestActivity(in: url) else { return }
+        guard now.timeIntervalSince(newest) > legacyIdleThreshold else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    /// Newest `mtime`/`atime` of `directory` and everything below it, without following
+    /// symlinks; `nil` when `directory` is not a real directory or any part cannot be read.
+    private static func newestActivity(in directory: URL) -> Date? {
+        var status = stat()
+        guard lstat(directory.path, &status) == 0, (status.st_mode & S_IFMT) == S_IFDIR,
+              let children = try? FileManager.default.contentsOfDirectory(atPath: directory.path)
+        else { return nil }
+        var newest = latestTimestamp(status)
+        for child in children {
+            let url = directory.appendingPathComponent(child)
+            var childStatus = stat()
+            guard lstat(url.path, &childStatus) == 0 else { return nil }
+            newest = max(newest, latestTimestamp(childStatus))
+            if (childStatus.st_mode & S_IFMT) == S_IFDIR {
+                guard let below = newestActivity(in: url) else { return nil }
+                newest = max(newest, below)
+            }
+        }
+        return newest
+    }
+
+    private static func latestTimestamp(_ status: stat) -> Date {
+        let seconds = max(status.st_mtimespec.tv_sec, status.st_atimespec.tv_sec)
+        return Date(timeIntervalSince1970: TimeInterval(seconds))
+    }
+
+    /// `.module-cache` and `.module-cache-<16 hex>` (no run token): what
+    /// versions before run-private ownership wrote. Bounded migration: swept,
+    /// never written.
+    static func isLegacyUnownedName(_ name: String) -> Bool {
+        let prefix = WorkspaceManager.moduleCacheDirectoryPrefix
+        if name == prefix { return true }
+        let rest = name.dropFirst(prefix.count + 1)
+        return name.hasPrefix(prefix + "-") && rest.count == 16 && rest.allSatisfy(\.isHexDigit)
     }
 }

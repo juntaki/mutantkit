@@ -1,19 +1,62 @@
 import Foundation
 import MutationModel
 
-/// Small, append-only historical record used to track mutation quality and
-/// performance across commits/runs without requiring an external dashboard.
+/// What part of a plan one history record's score covers. A trend over "the
+/// project" may only use `.whole` records of one plan family; every other
+/// scope is a different population and must be labelled, never averaged in.
+public enum RunHistoryScope: String, Codable, Sendable, Hashable, CaseIterable {
+    /// The plan's full work set (a plain run, or a merge of all shards).
+    case whole
+    /// The plan was narrowed to a diff (`outsideDiff` mutants were skipped at
+    /// planning time): complete for that diff, not for the project.
+    case diff
+    /// A narrowed work unit of a larger plan (a shard or a subset), or a plan
+    /// whose mutant budget dropped candidates.
+    case partial
+    /// A record written before scope was recorded; never assumed whole.
+    case unknown
+
+    /// Scope of a report produced from `plan`. A narrowed plan, or one whose
+    /// budget dropped candidates (`.budgetExceeded` skips), is `.partial`
+    /// whatever else it is; otherwise a plan with diff-skipped mutants is
+    /// `.diff`. A shard written before `parentWorkUnitID` existed carries no
+    /// marker and cannot be told from a whole plan.
+    public init(plan: MutationPlan) {
+        if let parent = plan.parentWorkUnitID, parent != plan.workUnitID {
+            self = .partial
+        } else if plan.skipped.contains(where: { $0.reason == .budgetExceeded }) {
+            self = .partial
+        } else if plan.skipped.contains(where: { $0.reason == .outsideDiff }) {
+            self = .diff
+        } else {
+            self = .whole
+        }
+    }
+}
+
+/// Why a history directory could not be read. An absent directory is NOT an
+/// error (no run has recorded yet); anything else is, and must not be shown
+/// as an empty history.
+public struct RunHistoryReadError: Error, CustomStringConvertible, Sendable {
+    public let directory: String
+    public let underlying: String
+    public var description: String { "could not read run history at \(directory): \(underlying)" }
+}
+
 public struct RunHistoryRecord: Codable, Sendable, Hashable {
-    /// Set internally to `SchemaVersion.runHistoryRecord`, never a caller-
-    /// supplied parameter. Decoded leniently (see `init(from:)` below) since
-    /// this type is round-tripped through `.mutantkit/history/*.json` —
-    /// files written before this field existed have no such key, and
-    /// decoding that as a hard failure would silently drop every history
-    /// record recorded before this change from `mutantkit history`, for no
-    /// reason (the same precedent `MutationPlan.init(from:)` already sets
-    /// for `budgetInclusionReasons`).
+    /// `SchemaVersion.runHistoryRecord` for records written now. A record with
+    /// no such key predates it (version 1 shape: no identity or scope) and is
+    /// kept, with `scope == .unknown`. A version newer than this build knows is
+    /// rejected, not guessed at.
     public let schemaVersion: Int
+    /// Unique per recorded run (also the file's identity); `nil` for a legacy
+    /// record.
+    public let runID: String?
     public let planID: String
+    /// `MutationPlan.workUnitID` of the work this score covers; `nil` for a
+    /// legacy record.
+    public let workUnitID: String?
+    public let scope: RunHistoryScope
     public let finishedAt: Date
     public let integrityPassed: Bool
     public let testedScore: Double?
@@ -25,9 +68,14 @@ public struct RunHistoryRecord: Codable, Sendable, Hashable {
     public let toolVersion: String
     public let toolCommitSHA: String?
 
-    public init(report: RunReport) {
+    /// `plan` is the plan the report ran against (a merge's whole plan, a
+    /// shard's own plan): the only source of the record's scope.
+    public init(report: RunReport, plan: MutationPlan, runID: String = UUID().uuidString.lowercased()) {
         schemaVersion = SchemaVersion.runHistoryRecord
+        self.runID = runID
         planID = report.planID
+        workUnitID = report.workUnitID ?? plan.workUnitID
+        scope = RunHistoryScope(plan: plan)
         finishedAt = report.finishedAt
         integrityPassed = report.integrity.passed
         testedScore = report.score?.tested
@@ -41,13 +89,35 @@ public struct RunHistoryRecord: Codable, Sendable, Hashable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, planID, finishedAt, integrityPassed, testedScore, effectiveScore
+        case schemaVersion, runID, planID, workUnitID, scope, finishedAt, integrityPassed
+        case testedScore, effectiveScore
         case killed, survived, noCoverage, wallClockSeconds, toolVersion, toolCommitSHA
+    }
+
+    public enum DecodingFailure: Error, CustomStringConvertible {
+        case unsupportedSchemaVersion(Int)
+        case invalidValue(String)
+        public var description: String {
+            switch self {
+            case let .unsupportedSchemaVersion(version):
+                "schemaVersion \(version) is newer than this build understands (\(SchemaVersion.runHistoryRecord))"
+            case let .invalidValue(field): "invalid value for \(field)"
+            }
+        }
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? SchemaVersion.runHistoryRecord
+        let version = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        guard (1 ... SchemaVersion.runHistoryRecord).contains(version) else {
+            throw DecodingFailure.unsupportedSchemaVersion(version)
+        }
+        schemaVersion = version
+        // Scope and identity exist only from version 2: an older record's work
+        // set is unknown and stays marked so, whatever its file claims.
+        runID = version >= 2 ? try container.decodeIfPresent(String.self, forKey: .runID) : nil
+        workUnitID = version >= 2 ? try container.decodeIfPresent(String.self, forKey: .workUnitID) : nil
+        scope = version >= 2 ? try container.decode(RunHistoryScope.self, forKey: .scope) : .unknown
         planID = try container.decode(String.self, forKey: .planID)
         finishedAt = try container.decode(Date.self, forKey: .finishedAt)
         integrityPassed = try container.decode(Bool.self, forKey: .integrityPassed)
@@ -59,6 +129,19 @@ public struct RunHistoryRecord: Codable, Sendable, Hashable {
         wallClockSeconds = try container.decode(Double.self, forKey: .wallClockSeconds)
         toolVersion = try container.decode(String.self, forKey: .toolVersion)
         toolCommitSHA = try container.decodeIfPresent(String.self, forKey: .toolCommitSHA)
+        try validate()
+    }
+
+    private func validate() throws {
+        for (name, score) in [("testedScore", testedScore), ("effectiveScore", effectiveScore)] {
+            if let score, !(0 ... 1).contains(score) { throw DecodingFailure.invalidValue(name) }
+        }
+        for (name, count) in [("killed", killed), ("survived", survived), ("noCoverage", noCoverage)] {
+            if let count, count < 0 { throw DecodingFailure.invalidValue(name) }
+        }
+        guard wallClockSeconds.isFinite, wallClockSeconds >= 0 else {
+            throw DecodingFailure.invalidValue("wallClockSeconds")
+        }
     }
 }
 
@@ -72,41 +155,55 @@ public struct RunHistoryStore: Sendable {
         self.root = root
     }
 
-    public func record(_ report: RunReport) throws {
+    /// Writes one new file named by the record's own `runID`, published whole
+    /// (never a truncated record under its final name). Never replaces an
+    /// existing file: two runs (e.g. sibling shards finishing in the same
+    /// millisecond) have distinct run IDs and so distinct files, and a run ID
+    /// that is somehow recorded twice fails loudly instead of overwriting.
+    public func record(_ report: RunReport, plan: MutationPlan) throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let record = RunHistoryRecord(report: report)
+        let record = RunHistoryRecord(report: report, plan: plan)
         let timestamp = Int(record.finishedAt.timeIntervalSince1970 * 1000)
-        let suffix = ContentHash.shortDigest(of: report.planID + "\u{1F}" + String(timestamp), length: 12)
-        let url = root.appendingPathComponent("\(timestamp)-\(suffix).json")
+        let url = root.appendingPathComponent("\(timestamp)-\(record.runID ?? "").json")
         let data = try MutationPlan.encoder().encode(record)
-        try data.write(to: url, options: .atomic)
+        // Complete-then-publish: the final name never holds a partial file, and
+        // `moveItem` refuses to replace an existing record.
+        let staging = root.appendingPathComponent(".staging-\(record.runID ?? "")")
+        try data.write(to: staging)
+        do {
+            try FileManager.default.moveItem(at: staging, to: url)
+        } catch {
+            try? FileManager.default.removeItem(at: staging)
+            throw error
+        }
     }
 
-    public func records(limit: Int? = nil) -> [RunHistoryRecord] {
-        guard let entries = try? FileManager.default.contentsOfDirectory(
-            at: root,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
+    /// Newest first. An absent directory is an empty history; an existing
+    /// directory that cannot be listed throws `RunHistoryReadError`.
+    public func load(limit: Int? = nil) throws -> [RunHistoryRecord] {
+        let entries: [URL]
+        do {
+            entries = try FileManager.default.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+            )
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return []
+        } catch {
+            throw RunHistoryReadError(directory: root.path, underlying: "\(error)")
+        }
 
         var records = entries.compactMap { url -> RunHistoryRecord? in
             guard url.pathExtension == "json" else { return nil }
-            guard let data = try? Data(contentsOf: url),
-                  let record = try? MutationPlan.decoder().decode(RunHistoryRecord.self, from: data)
-            else {
-                // v0.5 Stable Contracts: a .json file in the history
-                // directory that fails to decode used to vanish silently,
-                // indistinguishable from an empty history directory —
-                // opposite of MutationPlan's own fail-closed philosophy
-                // (a reader that does not recognize a file should say so,
-                // not guess it away). This does not fail the command
-                // (history is best-effort, additive evidence, not a trust
-                // boundary the way a plan/report is) but it is no longer
-                // silent.
-                FileHandle.standardError.write(Data("warning: could not read history record \(url.lastPathComponent), skipping it\n".utf8))
+            do {
+                return try MutationPlan.decoder().decode(RunHistoryRecord.self, from: Data(contentsOf: url))
+            } catch {
+                // Best-effort history: a record this build cannot read does
+                // not fail the command, but it is never silent.
+                FileHandle.standardError.write(Data(
+                    "warning: could not read history record \(url.lastPathComponent), skipping it (\(error))\n".utf8
+                ))
                 return nil
             }
-            return record
         }
         records.sort { $0.finishedAt > $1.finishedAt }
         if let limit { return Array(records.prefix(max(0, limit))) }

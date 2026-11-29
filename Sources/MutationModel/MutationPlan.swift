@@ -86,6 +86,9 @@ public struct SkippedMutation: Codable, Sendable, Hashable {
         case fileExcluded
         case outsideDiff
         case userRequested
+        /// Same file, range and replacement as another point; the detail names the
+        /// canonical mutation and every contributing operator.
+        case duplicateEdit
     }
 
     public let id: MutationID
@@ -185,6 +188,10 @@ public struct MutationPlan: Codable, Sendable {
     /// `configurationHash` while leaving this identical, which is exactly
     /// the case `PlanCompatibilityValidator` must not warn about.
     public let planningHash: String
+    /// The scheme every `MutationID` in this plan was derived under. Absent in
+    /// a serialized plan means `.v1`; a plan naming a version this build does
+    /// not know is rejected at decode, never reinterpreted.
+    public let identityVersion: MutationIdentityVersion
     /// Hashes of every source file considered, keyed by relative path.
     public let sourceFileHashes: [String: String]
     /// Sorted by `MutationID` — this is what makes execution order deterministic.
@@ -202,6 +209,22 @@ public struct MutationPlan: Codable, Sendable {
     /// describing an already-fixed selection, not part of what makes two
     /// plans "the same plan."
     public let budgetInclusionReasons: [InclusionReason]
+    /// Which budget-selection scheme actually produced `mutations`. `.v2`
+    /// means every selected mutant must carry exactly one inclusion reason,
+    /// so `IntegrityChecker` can reject a plan whose reasons were deleted
+    /// rather than inferring the policy from the (attackable) reasons
+    /// themselves. `.v1` — also "no budget applied" — must carry none.
+    /// Omitted from the serialized plan for `.v1`, so existing plan bytes do
+    /// not change; a plan written before this field existed decodes as `.v2`
+    /// exactly when it holds reasons (the only plans that could have been v2).
+    public let budgetSelection: BudgetSelectionAlgorithm
+    /// `workUnitID` of the whole plan this one was narrowed from (a shard, a
+    /// subset), set only by `narrowed(...)` and never changed by narrowing
+    /// again. `nil` means this plan IS the whole work set (or was written
+    /// before the field existed: a legacy shard then reads as whole, which
+    /// only history scope labelling consumes). Omitted from the bytes when
+    /// `nil`; not part of `planID`/`workUnitID`.
+    public let parentWorkUnitID: String?
 
     public init(
         planID: String,
@@ -214,8 +237,14 @@ public struct MutationPlan: Codable, Sendable {
         skipped: [SkippedMutation],
         operators: [OperatorDescriptor],
         budgetInclusionReasons: [InclusionReason] = [],
-        planningHash: String? = nil
+        budgetSelection: BudgetSelectionAlgorithm = .v1,
+        planningHash: String? = nil,
+        identityVersion: MutationIdentityVersion,
+        parentWorkUnitID: String? = nil
     ) {
+        self.parentWorkUnitID = parentWorkUnitID
+        self.budgetSelection = budgetSelection
+        self.identityVersion = identityVersion
         schemaVersion = SchemaVersion.plan
         self.planID = planID
         self.createdAt = createdAt
@@ -239,7 +268,7 @@ public struct MutationPlan: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, planID, createdAt, projectRoot, toolchain, configurationHash
         case sourceFileHashes, mutations, skipped, operators, budgetInclusionReasons
-        case planningHash
+        case planningHash, identityVersion, budgetSelection, parentWorkUnitID
     }
 
     /// Custom only for `budgetInclusionReasons`: a plan.json written before
@@ -268,6 +297,15 @@ public struct MutationPlan: Codable, Sendable {
         // was written under, rather than inventing a narrower identity for
         // it after the fact.
         planningHash = try container.decodeIfPresent(String.self, forKey: .planningHash) ?? configurationHash
+        budgetSelection = try container.decodeIfPresent(BudgetSelectionAlgorithm.self, forKey: .budgetSelection)
+            ?? (budgetInclusionReasons.isEmpty ? .v1 : .v2)
+        let rawIdentityVersion = try container.decodeIfPresent(Int.self, forKey: .identityVersion)
+            ?? MutationIdentityVersion.v1.rawValue
+        guard let version = MutationIdentityVersion(rawValue: rawIdentityVersion) else {
+            throw PlanError.unsupportedIdentityVersion(found: rawIdentityVersion, newestKnown: .current)
+        }
+        identityVersion = version
+        parentWorkUnitID = try container.decodeIfPresent(String.self, forKey: .parentWorkUnitID)
     }
 
     /// Custom only for `budgetInclusionReasons`: omitted entirely when empty
@@ -300,6 +338,35 @@ public struct MutationPlan: Codable, Sendable {
         if !budgetInclusionReasons.isEmpty {
             try container.encode(budgetInclusionReasons, forKey: .budgetInclusionReasons)
         }
+        if budgetSelection != .v1 {
+            try container.encode(budgetSelection, forKey: .budgetSelection)
+        }
+        // Omitted for v1 so every existing plan keeps its bytes.
+        if identityVersion != .v1 {
+            try container.encode(identityVersion, forKey: .identityVersion)
+        }
+        if let parentWorkUnitID {
+            try container.encode(parentWorkUnitID, forKey: .parentWorkUnitID)
+        }
+    }
+
+    /// This plan narrowed to another work set: same parent `planID` and every
+    /// provenance field (toolchain, hashes, identity version, selection
+    /// policy), different `mutations`/`skipped`/`budgetInclusionReasons`. The
+    /// one construction path for shards, subsets and fallback portions, so a
+    /// field added to the plan cannot be forgotten by one of them. The result's
+    /// `workUnitID` follows its mutation set; `planID` stays the parent's, and
+    /// the inclusion reasons are the parent's for exactly the kept mutants.
+    public func narrowed(mutations: [MutationPoint], skipped: [SkippedMutation]) -> MutationPlan {
+        let kept = Set(mutations.map(\.id))
+        let budgetInclusionReasons = self.budgetInclusionReasons.filter { kept.contains($0.mutationID) }
+        return MutationPlan(
+            planID: planID, createdAt: createdAt, projectRoot: projectRoot, toolchain: toolchain,
+            configurationHash: configurationHash, sourceFileHashes: sourceFileHashes, mutations: mutations,
+            skipped: skipped, operators: operators, budgetInclusionReasons: budgetInclusionReasons,
+            budgetSelection: budgetSelection, planningHash: planningHash, identityVersion: identityVersion,
+            parentWorkUnitID: parentWorkUnitID ?? workUnitID
+        )
     }
 
     /// Total mutations discovered, whether or not they will run.
@@ -370,6 +437,8 @@ public extension MutationPlan {
 
 public enum PlanError: Error, CustomStringConvertible {
     case unsupportedSchemaVersion(found: Int, expected: Int)
+    /// The plan's mutation IDs were derived under a scheme this build does not implement.
+    case unsupportedIdentityVersion(found: Int, newestKnown: MutationIdentityVersion)
     case idMismatch(declared: MutationID, recomputed: MutationID, file: String)
     /// Duplicate or unstable mutation IDs found while decoding — see
     /// `MutationPlan.decode`'s doc comment for why this is caught here
@@ -380,6 +449,12 @@ public enum PlanError: Error, CustomStringConvertible {
         switch self {
         case let .unsupportedSchemaVersion(found, expected):
             "Plan schema version \(found) is not supported by this tool (expects \(expected))."
+        case let .unsupportedIdentityVersion(found, newestKnown):
+            """
+            Plan mutation IDs use identity scheme \(found); this tool implements up to \
+            \(newestKnown.rawValue). Re-plan with a matching tool version — IDs are not \
+            translated between schemes.
+            """
         case let .idMismatch(declared, recomputed, file):
             """
             Mutation ID in \(file) does not reproduce from its own components: \

@@ -8,8 +8,7 @@ import MutationModel
 // move of the scheme-discovery/resolution concern: no stored adapter state
 // (`simulators`, `resolvedDestination`,
 // `workerDevicesByWorkspace`, ...) is referenced here, only
-// `configuration.project.scheme`, `projectArguments(in:)`'s own inputs
-// (`projectFileRelativePath`, `kind`), `processRunner`, and the caller-supplied
+// `configuration.project.scheme`, `XcodeInvocationShape`'s container arguments, `processRunner`, and the caller-supplied
 // scheme-discovery log path (kept a per-call parameter rather than stored
 // state, since `XcodeBuildAdapter.schemeDiscoveryLogPath` is a mutable `var`
 // tests set *after* constructing the adapter — see
@@ -24,11 +23,8 @@ import MutationModel
 /// observation logging real CI flakes required.
 struct XcodeSchemeResolver: Sendable {
     let configuredScheme: String?
-    /// The `.xcodeproj`/`.xcworkspace`, relative to the project root — see
-    /// `XcodeBuildAdapter.projectFileRelativePath`'s own doc comment for why
-    /// this is stored relative rather than absolute.
-    let projectFileRelativePath: String?
-    let kind: ProjectKind
+    /// The container arguments, shared with the adapter and its build driver.
+    let shape: XcodeInvocationShape
     let processRunner: ProcessRunner
 
     /// `xcodebuild -list -json`'s own budget. Named rather than inlined so
@@ -55,20 +51,6 @@ struct XcodeSchemeResolver: Sendable {
         /// absence of evidence; `true` means `xcodebuild` was asked, it
         /// answered, and the answer was none.
         let answered: Bool
-    }
-
-    /// `-workspace`/`-project` resolved inside `workspace`, or nothing for a
-    /// package. Identical to `XcodeBuildAdapter.projectArguments(in:)`,
-    /// which stays on the adapter (build/batch code also needs it) — this is
-    /// the resolver's own copy over the same two inputs, not a shared call.
-    private func projectArguments(in workspace: URL) -> [String] {
-        guard let projectFileRelativePath else { return [] }
-        let path = workspace.appendingPathComponent(projectFileRelativePath).path
-        switch kind {
-        case .xcodeWorkspace: return ["-workspace", path]
-        case .xcodeProject: return ["-project", path]
-        case .swiftPackageApple, .swiftPackageMacOS, .auto: return []
-        }
     }
 
     /// The scheme to build.
@@ -112,10 +94,37 @@ struct XcodeSchemeResolver: Sendable {
         return schemes[0]
     }
 
+    /// The one scheme this invocation builds, resolved once so the
+    /// destination probe and the baseline share a single `-list` (logged to
+    /// `logPath` like every other listing).
+    ///
+    /// The configured scheme, else the project's only scheme. `nil` when
+    /// discovery names zero or several: the baseline's `resolve` then reports
+    /// the diagnosis with its own (logged) listing. A listing that timed out
+    /// is thrown, never folded into "unknown".
+    func uniqueScheme(in workspace: URL, logPath: String?) async throws -> String? {
+        if let configuredScheme { return configuredScheme }
+        let discovery = await discoverWithDiagnostics(in: workspace, logPath: logPath)
+        try Task.checkCancellation()
+        if discovery.lastResult?.timedOut == true {
+            throw DestinationResolutionError.schemeProbeTimedOut(
+                scheme: "(scheme discovery: xcodebuild -list)", seconds: Self.schemeListTimeoutSeconds
+            )
+        }
+        return Self.uniqueScheme(configured: nil, discovered: discovery.schemes)
+    }
+
+    /// The one scheme-selection rule, shared by the run and `doctor`: the
+    /// configured scheme, else the only discovered one; never a guess among
+    /// several.
+    static func uniqueScheme(configured: String?, discovered: [String]) -> String? {
+        configured ?? (discovered.count == 1 ? discovered[0] : nil)
+    }
+
     private func listCommand(in workspace: URL, result: ProcessResult?) -> CommandRecord {
         CommandRecording.record(
             executable: ToolPaths.xcodebuild,
-            arguments: projectArguments(in: workspace) + ["-list", "-json"],
+            arguments: shape.projectArguments(in: workspace) + ["-list", "-json"],
             workingDirectory: workspace,
             result: result
         )
@@ -156,7 +165,7 @@ struct XcodeSchemeResolver: Sendable {
     func discoverWithDiagnostics(
         in workspace: URL, emptyResultRetryCount: Int = 2, logPath: String?
     ) async -> SchemeDiscoveryResult {
-        let arguments = projectArguments(in: workspace) + ["-list", "-json"]
+        let arguments = shape.projectArguments(in: workspace) + ["-list", "-json"]
         // Every `return` below is preceded by one observation row, and the
         // fall-through case records one too, so the log holds one row per
         // attempt actually made -- successes included. Successes are the

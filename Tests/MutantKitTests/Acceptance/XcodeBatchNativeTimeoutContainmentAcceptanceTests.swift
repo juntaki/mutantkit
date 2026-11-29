@@ -75,7 +75,7 @@ struct XcodeBatchNativeTimeoutContainmentAcceptanceTests {
         // which would mark this `true` and route a clean confirmation
         // through `trustedTimeoutOutcome` instead of ordinary `.flaky`
         // disagreement handling (Gate 3 Phase H2's finding).
-        #expect(hang.isBatchAttributedTimeout == false)
+        #expect(hang.timeoutOrigin == .process)
     }
 
     @Test("Siblings on either side of the hang both still pass — not lost, not rerun as a side effect of the hang")

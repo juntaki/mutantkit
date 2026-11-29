@@ -42,7 +42,8 @@ struct StrykerReporterTests {
         #expect(StrykerReporter.strykerStatus(for: .survived) == .survived)
         #expect(StrykerReporter.strykerStatus(for: .noCoverage) == .noCoverage)
         #expect(StrykerReporter.strykerStatus(for: .unviable) == .compileError)
-        #expect(StrykerReporter.strykerStatus(for: .timedOut) == .timeout)
+        #expect(StrykerReporter.strykerStatus(for: .timedOut) == .ignored)
+        #expect(StrykerReporter.strykerStatus(for: .verifiedTimeout) == .killed)
         #expect(StrykerReporter.strykerStatus(for: .flaky) == .ignored)
         #expect(StrykerReporter.strykerStatus(for: .skipped) == .ignored)
         #expect(StrykerReporter.strykerStatus(for: .notApplied) == .runtimeError)
@@ -62,6 +63,26 @@ struct StrykerReporterTests {
         let mutant = try #require(parsed.files.values.flatMap(\.mutants).first)
         #expect(mutant.status == .killed)
         #expect(mutant.statusReason?.contains("crash") == true)
+    }
+
+    /// Stryker's documented metric counts Killed + Timeout as detected. An
+    /// unconfirmed `.timedOut` is excluded from our native score, so the export
+    /// must never hand the viewer a `Timeout`: the viewer's detected count must
+    /// equal our native `killed` for a report holding every outcome.
+    @Test("Viewer-side detected count equals native killed; unverified timeout is never Timeout")
+    func unverifiedTimeoutIsNotDetectedByViewerMetric() throws {
+        var detected = 0
+        for outcome in MutationOutcome.allCases {
+            let parsed = try Self.renderAndDecode(try reportWithOutcome(outcome, diagnosis: "d"))
+            let mutant = try #require(parsed.files.values.flatMap(\.mutants).first)
+            if mutant.status == .killed || mutant.status == .timeout { detected += 1 }
+            #expect(mutant.status != .timeout, "\(outcome.rawValue) exported as Timeout")
+            if outcome == .timedOut {
+                #expect(mutant.status == .ignored)
+                #expect(mutant.statusReason?.contains("Unverified timeout") == true)
+            }
+        }
+        #expect(detected == MutationScore.tally(MutationOutcome.allCases).killed)
     }
 
     /// A `flaky` mutant is excluded from our score, which is exactly what

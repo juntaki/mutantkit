@@ -75,6 +75,10 @@ struct VerifyRunCommand: AsyncParsableCommand {
         checks.insert(sourceEvidence, at: Self.anchorInsertionIndex(in: checks) + 1)
         // The two checks inserted here are report-only (Tier A) too.
         let tierAComplete = (reverification.tierAChecks + [anchors, sourceEvidence]).allSatisfy { $0.status == .pass }
+        // Reads retained files, not the report alone: reported, but outside Tier A completeness.
+        if let artifacts = resultArtifactsCheck(report: report, root: root) {
+            checks.insert(artifacts, at: Self.anchorInsertionIndex(in: checks) + 2)
+        }
         return VerifyRunResult(
             planID: report.planID,
             resultCount: report.results.count,
@@ -153,6 +157,12 @@ struct VerifyRunCommand: AsyncParsableCommand {
                     "\(strategy.effectiveCount) effective, \(strategy.fallbackCount) fallback; planner fallback reasons: \(planner)" +
                     (strategy.degradationReason.map { "; whole-run degradation: \($0)" } ?? "") + "."
             )
+            if let coverage = strategy.shardCoverage {
+                print(
+                    "Execution coverage is PARTIAL: only \(coverage.recordedShards) of \(coverage.totalShards) merged shards "
+                        + "recorded a strategy; the counts above do not cover the whole run."
+                )
+            }
         }
         print("This checks internal consistency and re-derivability, not who produced the report.")
         print("\n" + summaryLine(for: result))

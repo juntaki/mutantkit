@@ -17,17 +17,54 @@ enum SwiftPMTestBundleCoverageExport {
     private static let profileFileName = "default.profdata"
     private static let timeoutSeconds: Double = 300
 
-    /// The executable inside every `*.xctest` bundle directly under `productsDirectory`, sorted by path.
-    static func testBundleExecutables(in productsDirectory: URL, fileManager: FileManager = .default) -> [URL] {
-        let entries = (try? fileManager.contentsOfDirectory(at: productsDirectory, includingPropertiesForKeys: nil)) ?? []
-        return entries
-            .filter { $0.pathExtension == "xctest" }
-            .compactMap { bundle -> URL? in
-                let macOSDirectory = bundle.appendingPathComponent("Contents/MacOS", isDirectory: true)
-                return (try? fileManager.contentsOfDirectory(at: macOSDirectory, includingPropertiesForKeys: nil))?
-                    .first { $0.lastPathComponent == bundle.deletingPathExtension().lastPathComponent }
+    /// Every `*.xctest` bundle directly under `productsDirectory`, sorted by path, in three kinds:
+    /// bundles whose executable was found; `emptyBundles`, which have no executable at all (no
+    /// `Contents/MacOS` directory, or an empty one: a leftover that cannot load, so it ran no test);
+    /// and `unreadableBundles`, where an executable may exist but was not identified (a listing
+    /// error, or files under another name). An export that leaves out a bundle that may have run
+    /// tests names no covering test for the lines only it links, so those are kept apart and make
+    /// the export incomplete. `nil` when the directory itself cannot be listed.
+    struct BundleInventory: Equatable {
+        var executables: [URL]
+        var emptyBundles: [URL]
+        var unreadableBundles: [URL]
+    }
+
+    static func testBundleInventory(in productsDirectory: URL, fileManager: FileManager = .default) -> BundleInventory? {
+        guard let entries = try? fileManager.contentsOfDirectory(at: productsDirectory, includingPropertiesForKeys: nil) else {
+            return nil
+        }
+        var inventory = BundleInventory(executables: [], emptyBundles: [], unreadableBundles: [])
+        for bundle in entries.filter({ $0.pathExtension == "xctest" }).sorted(by: { $0.path < $1.path }) {
+            let macOSDirectory = bundle.appendingPathComponent("Contents/MacOS", isDirectory: true)
+            let name = bundle.deletingPathExtension().lastPathComponent
+            let files: [URL]
+            do {
+                files = try fileManager.contentsOfDirectory(at: macOSDirectory, includingPropertiesForKeys: nil)
+            } catch {
+                // Only a directory known not to exist is a bundle with nothing to run; any other
+                // failure (permissions, I/O) leaves it unknown whether an executable is there.
+                if isNoSuchFile(error) { inventory.emptyBundles.append(bundle) } else { inventory.unreadableBundles.append(bundle) }
+                continue
             }
-            .sorted { $0.path < $1.path }
+            if let executable = files.first(where: { $0.lastPathComponent == name }) {
+                inventory.executables.append(executable)
+            } else if files.isEmpty {
+                inventory.emptyBundles.append(bundle)
+            } else {
+                inventory.unreadableBundles.append(bundle)
+            }
+        }
+        return inventory
+    }
+
+    private static func isNoSuchFile(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain {
+            return nsError.code == NSFileReadNoSuchFileError || nsError.code == NSFileNoSuchFileError
+        }
+        if nsError.domain == NSPOSIXErrorDomain { return nsError.code == Int(ENOENT) }
+        return false
     }
 
     /// `xcrun llvm-cov export` arguments with the first bundle as the positional binary and every other as `-object`.
@@ -40,23 +77,74 @@ enum SwiftPMTestBundleCoverageExport {
         return arguments
     }
 
-    /// Replaces the all-bundles export in `codecovDirectory`. Does nothing for fewer than two bundles,
-    /// where SwiftPM's own file already covers the only bundle. A previous export is removed first, so a
-    /// failed export can never leave an older run's coverage to be merged in.
-    static func refresh(productsDirectory: URL, codecovDirectory: URL, fileManager: FileManager = .default) async {
-        let output = codecovDirectory.appendingPathComponent(outputFileName)
-        try? fileManager.removeItem(at: output)
+    /// What `refresh` established about the all-bundles export.
+    enum Outcome: Equatable {
+        /// Fewer than two runnable bundles: SwiftPM's own file covers the only one.
+        /// `skippedBundles` are `.xctest` directories with no executable, left out.
+        case notNeeded(skippedBundles: [String])
+        /// A fresh export of every runnable bundle was written next to SwiftPM's file.
+        /// `skippedBundles` are `.xctest` directories with no executable, left out.
+        case exported(skippedBundles: [String])
+        /// The export could not be produced completely. SwiftPM's file alone covers only the bundle it
+        /// chose, so the coverage directory must not be read as evidence of what the suite executes.
+        case incomplete(reason: String)
+    }
 
-        let executables = testBundleExecutables(in: productsDirectory, fileManager: fileManager)
-        let profile = codecovDirectory.appendingPathComponent(profileFileName)
-        guard executables.count > 1, fileManager.fileExists(atPath: profile.path) else { return }
+    /// Runs the `llvm-cov export` and returns its result, or `nil` when it could not be run.
+    typealias ExportRunner = @Sendable (_ arguments: [String], _ workingDirectory: URL) async -> ProcessResult?
 
-        guard let result = try? await ProcessSupervisor.run(
+    static let defaultExportRunner: ExportRunner = { arguments, workingDirectory in
+        try? await ProcessSupervisor.run(
             executable: ToolPaths.xcrun,
-            arguments: exportArguments(profileData: profile, executables: executables),
-            workingDirectory: productsDirectory,
+            arguments: arguments,
+            workingDirectory: workingDirectory,
             timeoutSeconds: timeoutSeconds
-        ), result.exitCode == 0, !result.standardOutput.isEmpty else { return }
-        try? result.standardOutput.write(to: output)
+        )
+    }
+
+    /// Replaces the all-bundles export in `codecovDirectory`. A previous export is removed first, and a
+    /// removal that fails is `.incomplete`: an older run's coverage must never be merged in. Every
+    /// runnable bundle must be exported, successfully and with complete output, and the result
+    /// written; any shortfall is `.incomplete` with its reason, never a best-effort partial file.
+    ///
+    /// A `.xctest` directory with no executable at all (a leftover of an earlier build) cannot load, so it
+    /// ran no test and its code is linked into nothing that ran: leaving it out loses no coverage.
+    /// It is reported in the outcome rather than disabling coverage for the whole run.
+    static func refresh(
+        productsDirectory: URL, codecovDirectory: URL, fileManager: FileManager = .default,
+        run: ExportRunner = defaultExportRunner
+    ) async -> Outcome {
+        let output = codecovDirectory.appendingPathComponent(outputFileName)
+        if fileManager.fileExists(atPath: output.path) {
+            do { try fileManager.removeItem(at: output) } catch {
+                return .incomplete(reason: "the previous all-bundles export could not be removed: \(error)")
+            }
+        }
+
+        guard let inventory = testBundleInventory(in: productsDirectory, fileManager: fileManager) else {
+            return .incomplete(reason: "the products directory could not be listed")
+        }
+        guard inventory.unreadableBundles.isEmpty else {
+            let names = inventory.unreadableBundles.map(\.lastPathComponent).joined(separator: ", ")
+            return .incomplete(reason: "test bundle executable not identified for: \(names)")
+        }
+        let skipped = inventory.emptyBundles.map(\.lastPathComponent)
+        guard inventory.executables.count > 1 else { return .notNeeded(skippedBundles: skipped) }
+
+        let profile = codecovDirectory.appendingPathComponent(profileFileName)
+        guard fileManager.fileExists(atPath: profile.path) else {
+            return .incomplete(reason: "\(profileFileName) is missing for a \(inventory.executables.count)-bundle export")
+        }
+
+        guard let result = await run(
+            exportArguments(profileData: profile, executables: inventory.executables), productsDirectory
+        ) else { return .incomplete(reason: "llvm-cov export could not be run") }
+        guard result.succeededWithCompleteOutput, !result.standardOutput.isEmpty else {
+            return .incomplete(reason: "llvm-cov export failed or its output was incomplete")
+        }
+        do { try result.standardOutput.write(to: output) } catch {
+            return .incomplete(reason: "the all-bundles export could not be written: \(error)")
+        }
+        return .exported(skippedBundles: skipped)
     }
 }

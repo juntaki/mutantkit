@@ -8,13 +8,11 @@ import Testing
 /// look like a pass.
 ///
 /// This reads the *real*, checked-in `Scripts/ci-fixtures.json` — the
-/// single source of truth for the `acceptance` job's dynamic matrix, read
-/// at CI time by both `Scripts/ci-route.sh` (for the filtered/targeted
-/// case) and, via that same script's `acceptance_matrix` output, the
-/// full-matrix case too (see `.github/workflows/ci.yml`'s own comment
-/// directly above the `acceptance` job) — and the *real* acceptance test
-/// source files, so a future edit to either one is checked against the
-/// other automatically, without anyone having to remember this file exists.
+/// canonical definition from which `.github/workflows/ci.yml`'s `matrix` job
+/// derives both acceptance matrices at CI time — and the *real* acceptance
+/// test source files and workflow, so a future edit to any one of them is
+/// checked against the others automatically, without anyone having to
+/// remember this file exists.
 @Suite("CI acceptance matrix classification")
 struct CIAcceptanceMatrixClassificationTests {
     struct MatrixEntry: Decodable {
@@ -22,10 +20,17 @@ struct CIAcceptanceMatrixClassificationTests {
         let filter: String
         let simulator: String?
         let wave: String?
+        let xcode26: Bool?
+    }
+
+    struct ExcludedSuite: Decodable {
+        let suite: String
+        let reason: String
     }
 
     private struct FixturesFile: Decodable {
         let fixtures: [MatrixEntry]
+        let excluded: [ExcludedSuite]
     }
 
     /// `Scripts/ci-fixtures.json` lives at a different relative path
@@ -60,12 +65,33 @@ struct CIAcceptanceMatrixClassificationTests {
         Acceptance.packageRoot.appendingPathComponent("Tests/MutantKitTests/Acceptance")
     }
 
-    private func loadMatrix() throws -> [MatrixEntry] {
+    private func loadFile() throws -> FixturesFile {
         let url = try Self.fixturesFileURL()
         let data = try Data(contentsOf: url)
         let file = try JSONDecoder().decode(FixturesFile.self, from: data)
         try #require(!file.fixtures.isEmpty, "parsed zero acceptance matrix entries from \(url.path) -- the file's structure changed")
-        return file.fixtures
+        return file
+    }
+
+    private func loadMatrix() throws -> [MatrixEntry] {
+        try loadFile().fixtures
+    }
+
+    private static func suites(of entry: MatrixEntry) -> [String] {
+        entry.filter.split(separator: "|").map(String.init)
+    }
+
+    /// The workflow that consumes `ci-fixtures.json`: the published tree's
+    /// `.github/workflows/ci.yml`, or the development checkout's overlay.
+    private static func ciWorkflowText() throws -> String {
+        let root = Acceptance.packageRoot
+        for candidate in [
+            root.appendingPathComponent(".github/workflows/ci.yml"),
+            root.appendingPathComponent("oss-public/.github/workflows/ci.yml")
+        ] where FileManager.default.fileExists(atPath: candidate.path) {
+            return try String(contentsOf: candidate, encoding: .utf8)
+        }
+        throw ClassificationTestError.fixturesFileNotFound(root.path)
     }
 
     /// Maps every `struct <Name>` declared anywhere under
@@ -179,6 +205,79 @@ struct CIAcceptanceMatrixClassificationTests {
         )
         #expect(entry.fixture == "local-path-dependencies")
         #expect(entry.simulator == "0")
+    }
+
+    /// `ci.yml` derives the expected-suite list for `assert-tests-ran.sh`
+    /// by splitting `filter` on `|`, so a filter must be nothing but plain
+    /// suite names; a regex metacharacter would silently turn an expected
+    /// suite into one that can never match.
+    @Test("Every filter is a plain `|`-joined list of suite names, and fixture names are unique")
+    func filtersArePlainSuiteLists() throws {
+        let matrix = try loadMatrix()
+        for entry in matrix {
+            for suite in Self.suites(of: entry) {
+                #expect(suite.wholeMatch(of: /\w+/) != nil, "fixture '\(entry.fixture)' filter segment '\(suite)' is not a plain suite name")
+            }
+        }
+        let names = matrix.map(\.fixture)
+        #expect(Set(names).count == names.count, "duplicate fixture names: \(names)")
+    }
+
+    /// The inventory of opt-in suites named in the CI-matrix audit: each is
+    /// either run by exactly one fixture or listed in `excluded` with a
+    /// stated reason; none may be both, or neither.
+    @Test("The audited opt-in suites each have a fixture lane or a justified exclusion")
+    func auditedOptInSuitesAreAccountedFor() throws {
+        let file = try loadFile()
+        let declarations = try suiteDeclarationsByName()
+        let audited = [
+            "SwiftPackageMacOSXCTestXUnitAcceptanceTests",
+            "SwiftPackageMacOSXCTestAcceptanceTests",
+            "DependencyResolutionPreflightAcceptanceTests",
+            "RunAlsoReportAcceptanceTests",
+            "XcodeSchemeScopedSchemataAcceptanceTests"
+        ]
+        let excluded = Dictionary(uniqueKeysWithValues: file.excluded.map { ($0.suite, $0.reason) })
+        for suite in audited {
+            let lanes = file.fixtures.filter { Self.suites(of: $0).contains(suite) }
+            #expect(lanes.count <= 1, "\(suite) runs in \(lanes.count) fixtures")
+            if lanes.isEmpty {
+                let reason = excluded[suite] ?? ""
+                #expect(!reason.isEmpty, "\(suite) is neither run by a fixture nor excluded with a reason")
+            } else {
+                #expect(excluded[suite] == nil, "\(suite) is both run by a fixture and listed as excluded")
+            }
+        }
+        for entry in file.excluded {
+            #expect(declarations[entry.suite] != nil, "excluded suite \(entry.suite) does not exist")
+            #expect(!entry.reason.isEmpty, "excluded suite \(entry.suite) has no reason")
+        }
+    }
+
+    /// The defect this pins: the XUnit suite was in the JSON but not in the
+    /// matrix CI really ran, because ci.yml kept its own copy of the list.
+    @Test("The real CI workflow derives its matrices from ci-fixtures.json and declares no fixture list of its own")
+    func workflowIsDrivenByTheCanonicalMatrix() throws {
+        let workflow = try Self.ciWorkflowText()
+        #expect(workflow.contains("fromJSON(needs.matrix.outputs.acceptance)"), "acceptance does not consume the derived matrix")
+        #expect(
+            workflow.contains("fromJSON(needs.matrix.outputs.acceptance-xcode-26)"),
+            "acceptance-xcode-26 does not consume the derived matrix"
+        )
+        #expect(workflow.contains("Scripts/ci-fixtures.json"), "the matrix job does not read ci-fixtures.json")
+        let literal = workflow.split(separator: "\n").filter { $0.contains(/^\s*-\s+fixture:/) }
+        #expect(literal.isEmpty, "ci.yml declares literal fixture entries again: \(literal)")
+        #expect(
+            workflow.split(separator: "\n").contains { $0.trimmingCharacters(in: .whitespaces) == "- matrix" },
+            "merge-gate does not require the matrix job, so a failed derivation would not block merging"
+        )
+    }
+
+    @Test("The Xcode 26.6 subset is a non-empty, simulator-explicit selection of the matrix")
+    func xcode26SubsetIsDeclared() throws {
+        let subset = try loadMatrix().filter { $0.xcode26 == true }
+        #expect(!subset.isEmpty)
+        #expect(subset.contains { $0.fixture == "swift-package" })
     }
 
     /// Every matrix entry must declare a `simulator` value at all — an

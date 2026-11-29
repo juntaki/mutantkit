@@ -76,16 +76,28 @@ public enum ConfigurationValidator {
             ))
         }
 
-        if let maxDuration = configuration.execution.budget.maxDurationSeconds, maxDuration <= 0 {
+        if let maxDuration = configuration.execution.budget.maxDurationSeconds,
+           !ConfigurationLimits.isPositiveDuration(maxDuration) {
             issues.append(ConfigurationIssue(
                 severity: .error,
                 path: "execution.budget.maxDurationSeconds",
-                message: "Must be greater than zero when present."
+                message: "Must be greater than zero and at most \(ConfigurationLimits.maximumDurationText) when present."
+            ))
+        }
+
+        let coverageWorkerRange = 1 ... ConfigurationLimits.maximumCoverageWorkers
+        if let coverageWorkers = configuration.execution.coverageWorkers,
+           !coverageWorkerRange.contains(coverageWorkers) {
+            issues.append(ConfigurationIssue(
+                severity: .error,
+                path: "execution.coverageWorkers",
+                message: "Must be between 1 and \(ConfigurationLimits.maximumCoverageWorkers) when present."
             ))
         }
 
         issues += validateBudgetSampling(configuration.execution.budget) + validateEvidence(configuration.evidence)
         issues += validateTimeouts(configuration.timeouts)
+        issues += validateQualityGate(configuration.qualityGate)
         issues += validateExecutionDependencies(configuration.execution)
 
         // `.schemata` is now consumed — `RunCommand` dispatches to
@@ -98,48 +110,6 @@ public enum ConfigurationValidator {
 
         issues += validateDerivedDataPath(configuration.project.derivedDataPath, projectRoot: projectRoot)
         issues += validateXcodeTestTargets(configuration) + validateProfileCoverageSkip(configuration.execution)
-
-        return issues
-    }
-
-    private static func validateTimeouts(_ timeouts: TimeoutSettings) -> [ConfigurationIssue] {
-        var issues: [ConfigurationIssue] = []
-
-        if timeouts.baselineSeconds <= 0 {
-            issues.append(ConfigurationIssue(
-                severity: .error,
-                path: "timeouts.baseline",
-                message: "Must be greater than zero."
-            ))
-        }
-
-        let mutant = timeouts.mutant
-        if mutant.minimumSeconds <= 0 || mutant.maximumSeconds <= 0 {
-            issues.append(ConfigurationIssue(
-                severity: .error,
-                path: "timeouts.mutant",
-                message: "Minimum and maximum timeout values must be greater than zero."
-            ))
-        }
-        // Only meaningful for `.adaptive`: `.resolve(baselineDuration:)` never
-        // reads `minimumSeconds` under `.fixed` (it returns `maximumSeconds`
-        // outright), so a `.fixed` config that only sets `maximum` and leaves
-        // `minimum` at its default would otherwise be flagged for a
-        // relationship between two numbers that do not interact.
-        if mutant.strategy == .adaptive, mutant.minimumSeconds > mutant.maximumSeconds {
-            issues.append(ConfigurationIssue(
-                severity: .error,
-                path: "timeouts.mutant",
-                message: "minimum must not exceed maximum."
-            ))
-        }
-        if mutant.multiplier <= 0 {
-            issues.append(ConfigurationIssue(
-                severity: .error,
-                path: "timeouts.mutant.multiplier",
-                message: "Must be greater than zero."
-            ))
-        }
 
         return issues
     }
@@ -212,8 +182,16 @@ public enum ConfigurationValidator {
     /// `current` unchanged for it), so setting this without also choosing
     /// `optimized`/`experimental` does nothing.
     private static func validateEvidence(_ evidence: EvidenceSettings?) -> [ConfigurationIssue] {
-        guard let keep = evidence?.keep, keep < 1 else { return [] }
-        return [ConfigurationIssue(severity: .error, path: "evidence.keep", message: "Must be at least 1 when present.")]
+        var issues: [ConfigurationIssue] = []
+        if let keep = evidence?.keep, keep < 1 {
+            issues.append(ConfigurationIssue(severity: .error, path: "evidence.keep", message: "Must be at least 1 when present."))
+        }
+        if evidence?.pruneLegacy == true, evidence?.keep == nil {
+            issues.append(ConfigurationIssue(
+                severity: .error, path: "evidence.pruneLegacy", message: "Only takes effect together with evidence.keep."
+            ))
+        }
+        return issues
     }
 
     private static func validateProfileCoverageSkip(_ execution: ExecutionSettings) -> [ConfigurationIssue] {
@@ -429,14 +407,10 @@ public enum ConfigurationValidator {
         // plain `execution.budget.selection: v2`, in v0.1.0 and v0.2.0. See
         // The budget-selection v2 spec for the specification and the current status.
         //
-        // Rejected here rather than deleted from `BudgetSettings`: this
-        // project's YAML decoding does not reject unknown keys
-        // (`ConfigurationLoader` decodes straight through, and the schema's
-        // `additionalProperties: false` is only ever advertised, never
-        // enforced at load), so removing the key would make an existing
-        // `selection: v2` config *silently* fall back to v1 sampling. A named
-        // error is the honest failure; a silent change of allocator is the
-        // exact class of surprise this codebase refuses everywhere else.
+        // Rejected here with a named, actionable message rather than deleted
+        // from `BudgetSettings`: deleting the key would turn an existing
+        // `selection: v2` config into the generic unknown-key error, which
+        // does not say why it went away.
         //
         // Nothing else is removed. The `.v2` planner dispatch,
         // `BudgetSelectorV2` itself, its test suite and `BudgetV2Eval` all
@@ -532,7 +506,7 @@ public enum ConfigurationJSONSchema {
       "properties": {
         "version": { "type": "integer", "const": 1 },
         "project": {
-          "type": "object",
+          "type": ["object", "null"],
           "additionalProperties": false,
           "properties": {
             "kind": { "enum": ["auto", "swiftPackageMacOS", "swiftPackageApple", "xcodeProject", "xcodeWorkspace"] },
@@ -543,7 +517,7 @@ public enum ConfigurationJSONSchema {
           }
         },
         "sources": {
-          "type": "object",
+          "type": ["object", "null"],
           "additionalProperties": false,
           "properties": {
             "include": { "type": "array", "items": { "type": "string" } },
@@ -551,7 +525,7 @@ public enum ConfigurationJSONSchema {
           }
         },
         "tests": {
-          "type": "object",
+          "type": ["object", "null"],
           "additionalProperties": false,
           "properties": {
             "targets": { "type": "array", "items": { "type": "string" } },
@@ -560,28 +534,33 @@ public enum ConfigurationJSONSchema {
           }
         },
         "operators": {
-          "type": "object",
+          "type": ["object", "null"],
           "additionalProperties": false,
           "properties": {
-            "profile": { "enum": ["default", "stronger", "all", "conservative", "experimental"] },
+            "profile": { "enum": ["default", "stronger", "all", "conservative", "experimental", null] },
             "disable": { "type": "array", "items": { "type": "string" } },
-            "enable": { "type": "array", "items": { "type": "string" } }
+            "enable": { "type": "array", "items": { "type": "string" } },
+            "sideEffectCallRemoval": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "properties": { "excludeCalls": { "type": "array", "items": { "type": "string" } } }
+            }
           }
         },
         "execution": {
-          "type": "object",
+          "type": ["object", "null"],
           "additionalProperties": false,
           "properties": {
             "profile": { "enum": ["reference", "optimized", "experimental"] },
             "strategy": { "enum": ["isolated", "schemata"] },
-            "workers": { "type": ["integer", "null"], "minimum": 1 },
+            "workers": { "anyOf": [{ "type": ["integer", "null"], "minimum": 1 }, { "const": "auto" }] },
             "budget": {
-              "type": "object",
+              "type": ["object", "null"],
               "additionalProperties": false,
               "properties": {
                 "maxMutants": { "type": ["integer", "null"], "minimum": 1 },
-                "maxDurationSeconds": { "type": ["number", "null"], "exclusiveMinimum": 0 },
-                "seed": { "type": ["integer", "null"] },
+                "maxDurationSeconds": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 31622400 },
+                "seed": { "type": ["integer", "null"], "minimum": 0 },
                 "stratifyBy": { "enum": ["subtype", "operatorSubtype", null] },
                 "minimumPerOperator": { "type": ["integer", "null"], "minimum": 1 },
                 "selection": { "enum": ["v1", "v2", null], "description": "v1 only. 'v2' is withdrawn pending evaluation and is rejected at configuration validation." },
@@ -607,26 +586,26 @@ public enum ConfigurationJSONSchema {
             "cleanSubtreeCloning": { "type": "boolean" },
             "profileCoverageSkip": { "type": "boolean" },
             "coverageGranularity": { "enum": ["test", "suite"] },
-            "coverageWorkers": { "type": ["integer", "null"], "minimum": 1 }
+            "coverageWorkers": { "type": ["integer", "null"], "minimum": 1, "maximum": 256, "description": "Concurrent per-test coverage measurements, 1 to 256." }
           }
         },
         "timeouts": {
-          "type": "object",
+          "type": ["object", "null"],
           "additionalProperties": false,
           "properties": {
-            "baseline": { "type": ["number", "string"] },
+            "baseline": { "anyOf": [{ "type": "number", "exclusiveMinimum": 0, "maximum": 31622400 }, { "type": "string" }], "description": "Seconds or a duration such as 90s; greater than 0, at most 366 days." },
             "mutant": {
-              "type": "object",
+              "type": ["object", "null"],
               "additionalProperties": false,
               "properties": {
                 "strategy": { "enum": ["fixed", "adaptive"] },
-                "multiplier": { "type": "number" },
-                "minimum": { "type": ["number", "string"] },
-                "maximum": { "type": ["number", "string"] },
-                "overheadAllowance": { "type": ["number", "string"] }
+                "multiplier": { "type": "number", "exclusiveMinimum": 0 },
+                "minimum": { "anyOf": [{ "type": "number", "exclusiveMinimum": 0, "maximum": 31622400 }, { "type": "string" }], "description": "Seconds or a duration such as 30s; greater than 0, at most 366 days. Must not exceed maximum under the adaptive strategy." },
+                "maximum": { "anyOf": [{ "type": "number", "exclusiveMinimum": 0, "maximum": 31622400 }, { "type": "string" }], "description": "Seconds or a duration such as 5m; greater than 0, at most 366 days." },
+                "overheadAllowance": { "anyOf": [{ "type": "number", "minimum": 0, "maximum": 31622400 }, { "type": "string" }], "description": "Seconds or a duration; 0 or more, at most 366 days." }
               }
             },
-            "terminationGracePeriod": { "type": ["number", "string"] }
+            "terminationGracePeriod": { "anyOf": [{ "type": "number", "minimum": 0, "maximum": 31622400 }, { "type": "string" }], "description": "Seconds or a duration; 0 (SIGKILL immediately) or more, at most 366 days." }
           }
         },
         "reports": {
@@ -635,45 +614,149 @@ public enum ConfigurationJSONSchema {
           "uniqueItems": true
         },
         "qualityGate": {
-          "type": "object",
+          "type": ["object", "null"],
           "additionalProperties": false,
           "properties": {
             "testedScore": {
-              "type": "object",
+              "type": ["object", "null"],
               "additionalProperties": false,
-              "properties": { "minimum": { "type": ["number", "null"] } }
+              "properties": { "minimum": { "type": ["number", "null"], "minimum": 0, "maximum": 100 } }
             },
             "effectiveScore": {
-              "type": "object",
+              "type": ["object", "null"],
               "additionalProperties": false,
-              "properties": { "minimum": { "type": ["number", "null"] } }
+              "properties": { "minimum": { "type": ["number", "null"], "minimum": 0, "maximum": 100 } }
             },
             "regression": {
-              "type": "object",
+              "type": ["object", "null"],
               "additionalProperties": false,
-              "properties": { "maximumDrop": { "type": ["number", "null"] } }
+              "properties": { "maximumDrop": { "type": ["number", "null"], "minimum": 0, "maximum": 100 } }
             },
             "survived": {
-              "type": "object",
+              "type": ["object", "null"],
               "additionalProperties": false,
-              "properties": { "newMaximum": { "type": ["integer", "null"] } }
+              "properties": { "newMaximum": { "type": ["integer", "null"], "minimum": 0 } }
             },
             "integrityViolations": {
-              "type": "object",
+              "type": ["object", "null"],
               "additionalProperties": false,
-              "properties": { "maximum": { "type": ["integer", "null"] } }
+              "properties": { "maximum": { "type": ["integer", "null"], "enum": [0, null], "description": "Only 0 is supported: the gate always fails on an integrity violation." } }
             }
           }
         },
         "evidence": {
-          "type": "object",
+          "type": ["object", "null"],
           "additionalProperties": false,
           "properties": {
             "archive": { "type": "boolean" },
-            "keep": { "type": ["integer", "null"], "minimum": 1 }
+            "keep": { "type": ["integer", "null"], "minimum": 1 },
+            "pruneLegacy": { "type": "boolean" }
           }
         }
       }
     }
     """#
+}
+
+extension ConfigurationValidator {
+    private static func validateQualityGate(_ gate: QualityGateSettings) -> [ConfigurationIssue] {
+        var issues: [ConfigurationIssue] = []
+        func percent(_ value: Double?, _ path: String) {
+            guard let value, !(value.isFinite && (0 ... 100).contains(value)) else { return }
+            issues.append(ConfigurationIssue(
+                severity: .error, path: path, message: "Must be a finite percentage between 0 and 100."
+            ))
+        }
+        percent(gate.testedScore?.minimum, "qualityGate.testedScore.minimum")
+        percent(gate.effectiveScore?.minimum, "qualityGate.effectiveScore.minimum")
+        percent(gate.regression?.maximumDrop, "qualityGate.regression.maximumDrop")
+        if let maximum = gate.integrityViolations?.maximum, maximum != 0 {
+            issues.append(ConfigurationIssue(
+                severity: .error,
+                path: "qualityGate.integrityViolations.maximum",
+                message: "Must be 0 (found \(maximum)): the gate always fails on an integrity violation."
+            ))
+        }
+        if let newMaximum = gate.survived?.newMaximum, newMaximum < 0 {
+            issues.append(ConfigurationIssue(
+                severity: .error, path: "qualityGate.survived.newMaximum", message: "Must be zero or more."
+            ))
+        }
+        return issues
+    }
+
+    private static func validateTimeouts(_ timeouts: TimeoutSettings) -> [ConfigurationIssue] {
+        var issues: [ConfigurationIssue] = []
+
+        if !ConfigurationLimits.isPositiveDuration(timeouts.baselineSeconds) {
+            issues.append(ConfigurationIssue(
+                severity: .error,
+                path: "timeouts.baseline",
+                message: "Must be greater than zero and at most \(ConfigurationLimits.maximumDurationText)."
+            ))
+        }
+        if !ConfigurationLimits.isNonNegativeDuration(timeouts.terminationGracePeriodSeconds) {
+            issues.append(ConfigurationIssue(
+                severity: .error,
+                path: "timeouts.terminationGracePeriod",
+                message: "Must be zero (SIGKILL immediately) or more, and at most \(ConfigurationLimits.maximumDurationText)."
+            ))
+        }
+
+        let mutant = timeouts.mutant
+        if !ConfigurationLimits.isPositiveDuration(mutant.minimumSeconds)
+            || !ConfigurationLimits.isPositiveDuration(mutant.maximumSeconds) {
+            issues.append(ConfigurationIssue(
+                severity: .error,
+                path: "timeouts.mutant",
+                message: "Minimum and maximum timeout values must be greater than zero and at most "
+                    + "\(ConfigurationLimits.maximumDurationText)."
+            ))
+        }
+        if !ConfigurationLimits.isNonNegativeDuration(mutant.overheadAllowanceSeconds) {
+            issues.append(ConfigurationIssue(
+                severity: .error,
+                path: "timeouts.mutant.overheadAllowance",
+                message: "Must be zero or more, and at most \(ConfigurationLimits.maximumDurationText)."
+            ))
+        }
+        // Only meaningful for `.adaptive`: `.resolve(baselineDuration:)` never
+        // reads `minimumSeconds` under `.fixed` (it returns `maximumSeconds`
+        // outright), so a `.fixed` config that only sets `maximum` and leaves
+        // `minimum` at its default would otherwise be flagged for a
+        // relationship between two numbers that do not interact.
+        if mutant.strategy == .adaptive, mutant.minimumSeconds > mutant.maximumSeconds {
+            issues.append(ConfigurationIssue(
+                severity: .error,
+                path: "timeouts.mutant",
+                message: "minimum must not exceed maximum."
+            ))
+        }
+        if !(mutant.multiplier.isFinite && mutant.multiplier > 0) {
+            issues.append(ConfigurationIssue(
+                severity: .error,
+                path: "timeouts.mutant.multiplier",
+                message: "Must be a finite number greater than zero."
+            ))
+        }
+
+        return issues
+    }
+}
+
+/// Finite, meaningful ranges for numeric durations. The upper bound rejects
+/// values that only overflow later when converted to clock units.
+public enum ConfigurationLimits {
+    public static let maximumDurationSeconds: Double = 366 * 24 * 3600
+    static let maximumDurationText = "366 days"
+    /// Ceiling for `execution.coverageWorkers`: each worker clones the build products and runs its own test process.
+    public static let maximumCoverageWorkers = 256
+
+    static func isPositiveDuration(_ value: Double) -> Bool {
+        value.isFinite && value > 0 && value <= maximumDurationSeconds
+    }
+
+    static func isNonNegativeDuration(_ value: Double) -> Bool {
+        value.isFinite && value >= 0 && value <= maximumDurationSeconds
+    }
 }

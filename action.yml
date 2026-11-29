@@ -356,7 +356,7 @@ runs:
     # Scripts/action/orchestrate-ci.sh for the full script and its own
     # extensive doc comments — this step's only job is threading the
     # already-resolved absolute paths into it as env vars. This step's own
-    # exit code is `mutantkit gate`'s (see orchestrate-ci.sh's own tail) and
+    # exit code is `run`'s if it failed, else `mutantkit gate`'s (see orchestrate-ci.sh's own tail) and
     # is this job's authoritative pass/fail signal: nothing after this step
     # recomputes or overrides it.
     - name: Run mutantkit (doctor, plan, run, gate)
@@ -383,6 +383,9 @@ runs:
       shell: bash
       env:
         PROJECT_ROOT: ${{ steps.resolve-paths.outputs.project-root }}
+        # The run step's own outcome is the verdict the job fails on; the
+        # summary must agree with it, never with gate-result.json alone.
+        MUTANTKIT_RUN_STEP_OUTCOME: ${{ steps.run-mutantkit.outcome }}
       run: |
         set -euo pipefail
         "${{ github.action_path }}/Scripts/action/summarize-gate.sh" \

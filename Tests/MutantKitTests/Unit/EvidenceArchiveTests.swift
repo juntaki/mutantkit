@@ -90,7 +90,8 @@ struct EvidenceArchiveTests {
         #expect(manifest.verifierVersion == MutationVerdictVerifier.currentVersion)
         #expect(manifest.executionVersion == ExecutionImplementationVersion.current)
         #expect(report.evidenceArchive == EvidenceArchiveReference(
-            runID: "run-a", manifestHash: try #require(archive.manifestHash), entryCount: 1
+            runID: "run-a", workUnitID: fixture.plan.workUnitID, manifestHash: try #require(archive.manifestHash),
+            entryCount: 1
         ))
 
         let reverification = ReportReverifier.reverify(
@@ -245,7 +246,7 @@ struct EvidenceArchiveTests {
         try fixture.writer.record(survived)
         let reference = try fixture.writer.seal()
         // The report claims a kill; the archived observations say the tests passed.
-        let claimed = makeResult(point: fixture.point, outcome: .killedByAssertion)
+        let claimed = makeResult(point: fixture.point, outcome: .killedByAssertion, workUnitID: fixture.plan.workUnitID)
         let report = makeReport(plan: fixture.plan, results: [claimed]).attachingEvidenceArchive(reference)
 
         let reverification = ReportReverifier.reverify(
@@ -298,16 +299,25 @@ struct EvidenceArchiveTests {
         defer { fixture.cleanup() }
         let second = try makeAnchoredPoint(file: "Sources/Other.swift")
         let plan = makePlan(mutations: [fixture.point, second])
-        let archived = observations(fixture, .survived)
-        try fixture.writer.record(archived)
-        let reference = try fixture.writer.seal()
+        // The archive is for the work unit the report is for, so it is the two-mutation plan's.
+        let writer = EvidenceArchiveWriter(
+            evidenceRoot: fixture.dir.appendingPathComponent("two"), runID: "run-two", plan: plan, policy: Self.policy
+        )
+        let archived = makeObservations(
+            point: fixture.point, outcome: .survived, planID: plan.planID, workUnitID: plan.workUnitID
+        )
+        try writer.record(archived)
+        let reference = try writer.seal()
         let report = makeReport(plan: plan, results: [
-            try result(fixture, observations: archived),
-            makeResult(point: second, outcome: .survived)
+            try MutationResult.projected(
+                from: MutationVerdictVerifier.verify(archived, policy: Self.policy), point: fixture.point,
+                planID: plan.planID, workUnitID: plan.workUnitID, durationSeconds: 1
+            ),
+            makeResult(point: second, outcome: .survived, workUnitID: plan.workUnitID)
         ]).attachingEvidenceArchive(reference)
 
         let reverification = ReportReverifier.reverify(
-            report: report, plan: plan, evidence: EvidenceArchiveReader.load(directory: fixture.writer.directory)
+            report: report, plan: plan, evidence: EvidenceArchiveReader.load(directory: writer.directory)
         )
         #expect(reverification.tierB?.reverifiedCount == 1)
         #expect(reverification.tierB?.notVerifiableCount == 1)

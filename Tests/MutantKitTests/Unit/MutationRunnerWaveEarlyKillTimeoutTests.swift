@@ -251,6 +251,13 @@ struct MutationRunnerWaveEarlyKillTimeoutTests {
 
         #expect(report.results.count == 1)
         #expect(report.results[0].outcome == .survived)
+        // The expiry branch was really reached: two waves ran, then the one
+        // outstanding test went through the unbatched path. Without this the
+        // survival above would also hold if the budget never expired.
+        let calls = await outcome.adapter.runBatchCalls
+        #expect(calls.count == 2)
+        let standaloneCalls = await outcome.adapter.runMutantSelectedTestsCalls
+        #expect(standaloneCalls.last ?? nil == [testC])
     }
 
     /// Codex review finding on this branch: a wave detection is only ever

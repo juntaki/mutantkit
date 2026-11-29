@@ -83,12 +83,17 @@ public enum HybridExecutionEngine {
         /// observations through it too, so `verify-run`/`trust` can re-derive a
         /// schemata verdict offline (Tier B) instead of reporting it unverifiable.
         public let evidenceArchive: EvidenceArchiveWriter?
+        /// The run's loaded priority history. The engine drains its load issues into the
+        /// report itself, so a run with no isolated portion still reports them.
+        public let priorityStore: TestPriorityStore?
 
         public init(
             plan: MutationPlan, configuration: Configuration, projectRoot: URL, adapter: any ProjectAdapter,
-            testAdapter: any TestAdapter, toolchain: ToolchainFingerprint, coverageCache: CoverageProfileCache,
-            coverageCacheKey: CoverageProfileCache.Key?, evidenceArchive: EvidenceArchiveWriter? = nil
+            testAdapter: any TestAdapter, toolchain: ToolchainFingerprint, priorityStore: TestPriorityStore? = nil,
+            coverageCache: CoverageProfileCache, coverageCacheKey: CoverageProfileCache.Key?,
+            evidenceArchive: EvidenceArchiveWriter? = nil
         ) {
+            self.priorityStore = priorityStore
             self.evidenceArchive = evidenceArchive
             self.plan = plan
             self.configuration = configuration
@@ -121,6 +126,14 @@ public enum HybridExecutionEngine {
         let embedded: Int
         let fallback: Int
         let plannerFallbackReasonCounts: [String: Int]
+    }
+
+    /// The one shared baseline's outcome together with the operational issues
+    /// observed while establishing it: both are run-level facts `merge`
+    /// reports, and neither portion's own report can carry them.
+    struct SharedBaselineResult {
+        let outcome: SharedBaselineEstablisher.Outcome
+        let issues: [OperationalIssue]
     }
 
     /// What `SchemataRunOrchestration.classify(_:)` determined about a
@@ -232,6 +245,13 @@ public enum HybridExecutionEngine {
         let sharedBaseline: SharedBaselineEstablisher.Outcome
     }
 
+    /// The plan and work-unit IDs the schemata portion stamps on its results:
+    /// the plan's own, the same ones `MutationRunner` stamps and the evidence
+    /// archive is bound to (never the plan ID standing in for the work unit).
+    static func schemataRunnerIdentity(_ plan: MutationPlan) -> (planID: String, workUnitID: String) {
+        (plan.planID, plan.workUnitID)
+    }
+
     private static func runSchemataPortion(
         _ context: Context, inputs: SchemataPortionInputs, workspaces: WorkspaceManager
     ) async throws -> SchemataPortionResult {
@@ -239,15 +259,16 @@ public enum HybridExecutionEngine {
         let points = Dictionary(
             uniqueKeysWithValues: context.plan.mutations.filter { inputs.embeddedIDs.contains($0.id) }.map { ($0.id, $0) }
         )
+        let identity = schemataRunnerIdentity(context.plan)
         let runner = SchemataMutationRunner(
-            planID: context.plan.planID, workUnitID: context.plan.planID,
+            planID: identity.planID, workUnitID: identity.workUnitID,
             programs: inputs.programs, points: points, originalSources: inputs.sources,
             build: inputs.build, test: inputs.test, workspaces: workspaces,
             // Both limits, from the same configuration isolated mode reads
             // — never one pre-resolved number standing in for both (see
             // `SchemataMutationRunner.timeouts`).
             timeouts: context.configuration.timeouts,
-            toolchainHash: toolchainHash(context.toolchain), buildArgumentsHash: context.configuration.buildIdentityHash,
+            toolchainHash: toolchainHash(context.toolchain), buildArgumentsHash: try context.configuration.buildIdentityHash,
             policy: inputs.policy,
             selectCoveringTests: context.configuration.execution.selectCoveringTests,
             // Same bound isolated mode's own worker pool already resolves
@@ -327,11 +348,8 @@ public enum HybridExecutionEngine {
     ) async throws -> RunReport? {
         guard !fallbackIDs.isEmpty else { return nil }
         let plan = context.plan
-        let fallbackPlan = MutationPlan(
-            planID: plan.planID, createdAt: plan.createdAt, projectRoot: plan.projectRoot, toolchain: plan.toolchain,
-            configurationHash: plan.configurationHash, sourceFileHashes: plan.sourceFileHashes,
-            mutations: plan.mutations.filter { fallbackIDs.contains($0.id) }, skipped: plan.skipped,
-            operators: plan.operators, planningHash: plan.planningHash
+        let fallbackPlan = plan.narrowed(
+            mutations: plan.mutations.filter { fallbackIDs.contains($0.id) }, skipped: plan.skipped
         )
         return try await MutationRunner(
             plan: fallbackPlan, configuration: context.configuration, projectRoot: context.projectRoot,
@@ -394,7 +412,7 @@ public enum HybridExecutionEngine {
     /// passing runs.
     private static func merge(
         _ context: Context, startedAt: Date, schemataPortion: SchemataPortionResult,
-        fallbackReport: RunReport?, counts: PortionCounts, baselineIssues: [OperationalIssue]
+        fallbackReport: RunReport?, counts: PortionCounts, sharedBaseline: SharedBaselineResult
     ) throws -> RunReport {
         let (embeddedCount, fallbackCount) = (counts.embedded, counts.fallback)
         let plannerFallbackReasonCounts = counts.plannerFallbackReasonCounts
@@ -406,7 +424,7 @@ public enum HybridExecutionEngine {
 
         let resolved = resolveBaseline(
             schemataPortion, schemataBaseline: schemataOutcome?.baseline, fallbackBaseline: fallbackReport?.baseline,
-            embeddedCount: embeddedCount, fallbackCount: fallbackCount
+            sharedBaseline: sharedBaseline.outcome, embeddedCount: embeddedCount, fallbackCount: fallbackCount
         )
         let (baselinePassed, baseline, degradationReason) = (resolved.passed, resolved.record, resolved.degradationReason)
         let integrity = IntegrityChecker.check(plan: context.plan, ledger: ledger, baselinePassed: baselinePassed)
@@ -416,7 +434,10 @@ public enum HybridExecutionEngine {
         )
 
         return RunReport(
-            planID: context.plan.planID, startedAt: startedAt, finishedAt: Date(), projectRoot: context.projectRoot.path,
+            planID: context.plan.planID, workUnitID: context.plan.workUnitID,
+            configurationHash: context.plan.configurationHash,
+            executionImplementationVersion: ExecutionImplementationVersion.current, startedAt: startedAt, finishedAt: Date(),
+            projectRoot: context.projectRoot.path,
             toolchain: context.toolchain, baseline: baseline, ledger: ledger, integrity: integrity,
             executionStrategy: executionStrategy,
             // The one shared baseline's own issues first of all — it is the
@@ -428,7 +449,7 @@ public enum HybridExecutionEngine {
             // failure is a run-level, many-mutant event, and it must not be
             // buried under whatever per-mutation issues the fallback pass it
             // caused went on to produce.
-            operationalIssues: baselineIssues
+            operationalIssues: sharedBaseline.issues
                 + sharedChunkBuildFailureIssues(schemataOutcome?.sharedChunkBuildFailureEvents ?? [])
                 + schemataInfrastructureFallbackIssues(schemataOutcome?.infrastructureFallbackEvents ?? [])
                 + (fallbackReport?.operationalIssues ?? [])
@@ -517,13 +538,16 @@ public enum HybridExecutionEngine {
         //
         // A pre-engine helper that tripped the run-level abort (dependency
         // preflight, target resolution) means nothing is built.
-        try monitor.throwIfAborted()
-        let sharedBaselineStart = GateTimingRecorder.shared.now()
         // Neither portion establishes this baseline, so neither portion's
         // own issue log can record what establishing it observed. This one
         // is handed to the establisher and merged into the final report
         // below.
         let baselineIssues = OperationalIssueLog()
+        // The store's load issue exists from construction: drain it before the first abort check so a
+        // run that throws `RunAbortedError` (no report) still prints it.
+        await context.priorityStore?.drainIssues(into: baselineIssues)
+        try monitor.throwIfAborted()
+        let sharedBaselineStart = GateTimingRecorder.shared.now()
         let sharedBaseline = await establishSharedBaseline(context, workspaces: workspaces, operationalIssues: baselineIssues)
         await GateTimingRecorder.shared.record("sharedBaseline.total", start: sharedBaselineStart)
         try monitor.throwIfAborted()
@@ -562,6 +586,9 @@ public enum HybridExecutionEngine {
         )
         await GateTimingRecorder.shared.record("fallback.portion.total", start: fallbackPortionStart)
         if case let .established(shared) = sharedBaseline { await shared.control?.teardown() }
+        // Run-level, like the shared baseline's own issues: it must reach the report
+        // whether or not an isolated portion ran.
+        await context.priorityStore?.drainIssues(into: baselineIssues)
 
         let mergeStart = GateTimingRecorder.shared.now()
         let report = try merge(
@@ -581,16 +608,16 @@ public enum HybridExecutionEngine {
                     Array(classification.plannerFallbackReasons.values)
                 )
             ),
-            baselineIssues: await baselineIssues.snapshot()
+            sharedBaseline: SharedBaselineResult(outcome: sharedBaseline, issues: await baselineIssues.snapshot())
         )
         await GateTimingRecorder.shared.record("merge", start: mergeStart)
         return report
     }
+}
 
-    // MARK: - Step 5: IsolatedRunOptions, runIsolated — moved verbatim from
-
-    // `RunCommand+ExecutionContext.swift`/`RunCommand.swift`'s own
-    // `.isolated` branch.
+// Outside the enum body only to keep it within `type_body_length`.
+public extension HybridExecutionEngine {
+    // MARK: - IsolatedRunOptions, runIsolated
 
     /// The isolated-mode-only pieces `runIsolated` threads into
     /// `MutationRunner` — none of these participate in schemata mode v1 (no
@@ -599,7 +626,7 @@ public enum HybridExecutionEngine {
     /// `RunCommand+ExecutionContext.swift`'s own `IsolatedRunOptions` (plan
     /// §3 Step 5), made `public`: constructed in `RunCommand.swift`, a
     /// different module.
-    public struct IsolatedRunOptions {
+    struct IsolatedRunOptions {
         public let checkpoints: CheckpointStore
         public let artifactsRoot: URL
         public let coverageCache: CoverageProfileCache
@@ -630,10 +657,7 @@ public enum HybridExecutionEngine {
             self.progress = progress
         }
     }
-}
 
-// Outside the enum body only to keep it within `type_body_length`.
-public extension HybridExecutionEngine {
     /// Moved verbatim from `RunCommand.execute`'s own `.isolated` case (plan
     /// §3 Step 5) — the existing, unmodified `MutationRunner`'s construction
     /// and `run()` call, parameter-for-parameter unchanged. `MutationRunner
@@ -682,22 +706,28 @@ public extension HybridExecutionEngine {
         public let degradationReason: String?
     }
 
-    /// An all-`nil` record is a statement that nothing about the baseline is
-    /// known — used only where that is genuinely true, never in place of a
-    /// record that exists.
-    private static var unknownBaseline: BaselineRecord {
-        BaselineRecord(
-            passed: false, testSummary: nil, durationSeconds: 0, buildProductHash: nil, buildCommand: nil, testCommand: nil
-        )
+    /// The baseline `runHybrid` established once for both portions. It is the
+    /// only baseline that exists when neither portion produced one (a plan
+    /// with nothing to run), so the decision reads it directly instead of
+    /// inventing an "unknown" record that contradicts the integrity verdict.
+    private static func record(of sharedBaseline: SharedBaselineEstablisher.Outcome) -> BaselineRecord {
+        switch sharedBaseline {
+        case let .established(shared): shared.record
+        case let .failed(record, _): record
+        }
     }
 
-    /// Takes the two candidate records rather than the reports they came
-    /// from: those are all this decision reads, and naming them directly is
-    /// what keeps it a pure function of its inputs.
+    /// Takes the candidate records rather than the reports they came from:
+    /// those are all this decision reads, and naming them directly is what
+    /// keeps it a pure function of its inputs. `passed` is always the
+    /// attached record's own `passed` (or stricter), so the report's baseline
+    /// and its integrity verdict cannot disagree.
     static func resolveBaseline(
         _ schemataPortion: SchemataPortionResult, schemataBaseline: BaselineRecord?,
-        fallbackBaseline: BaselineRecord?, embeddedCount: Int, fallbackCount: Int
+        fallbackBaseline: BaselineRecord?, sharedBaseline: SharedBaselineEstablisher.Outcome,
+        embeddedCount: Int, fallbackCount: Int
     ) -> BaselineResolution {
+        let shared = record(of: sharedBaseline)
         switch schemataPortion {
         case let .baselineFailed(record, diagnosis):
             // The baseline the schemata portion actually observed, not a
@@ -705,22 +735,25 @@ public extension HybridExecutionEngine {
             // shared-baseline failure" `merge`'s doc comment promises
             // attaches the failed record, and a synthesized all-`nil` one
             // told a reader nothing about whether the project even built.
-            BaselineResolution(
+            return BaselineResolution(
                 passed: false, record: record,
                 degradationReason: "the schemata baseline did not pass: \(diagnosis)"
             )
         case .notApplicable:
-            BaselineResolution(
-                passed: fallbackBaseline?.passed ?? true,
-                record: fallbackBaseline ?? unknownBaseline,
+            // No fallback report means the plan had nothing to run (an empty
+            // plan): the shared baseline is then the run's one baseline, and
+            // it is reported as measured, pass or fail.
+            let record = fallbackBaseline ?? shared
+            return BaselineResolution(
+                passed: record.passed, record: record,
                 degradationReason: embeddedCount == 0 && fallbackCount > 0
                     ? "no mutation in this plan was embeddable under the currently registered schemata lowerers"
                     : nil
             )
         case .succeeded:
-            BaselineResolution(
+            return BaselineResolution(
                 passed: (schemataBaseline?.passed ?? true) && (fallbackBaseline?.passed ?? true),
-                record: fallbackBaseline ?? schemataBaseline ?? unknownBaseline,
+                record: fallbackBaseline ?? schemataBaseline ?? shared,
                 degradationReason: nil
             )
         }
@@ -872,7 +905,7 @@ extension HybridExecutionEngine {
     ///
     /// Checked by `MutationID`, not left to `ResultLedger.insert`: the
     /// ledger keys on the whole `PlannedMutationRef`, and the two portions
-    /// stamp different `workUnitID`s (schemata: `plan.planID`; the fallback
+    /// stamp different `workUnitID`s (schemata: the whole plan's; the fallback
     /// `MutationRunner`: its own `fallbackPlan.workUnitID`). A MutationID
     /// arriving from both portions has two distinct refs, which the ledger
     /// alone would accept. `PlanSharding.merge` guards shards the same way.

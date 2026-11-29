@@ -127,6 +127,7 @@ public enum ReportReverifier {
         checks.append(resultCountCheck(report))
         checks.append(contentsOf: planChecks(report: report, plan: plan))
         checks.append(contentsOf: resultChecks(report: report, plan: plan))
+        checks.append(baselineConsistencyCheck(report))
         checks.append(integrityCheck(report: report, plan: plan))
         checks.append(scoreCheck(report))
         // Everything above is Tier A; the archive-derived checks follow it.
@@ -134,6 +135,109 @@ public enum ReportReverifier {
         let tierB = tierBChecks(report: report, evidence: evidence, expectedPolicy: expectedPolicy)
         checks.append(contentsOf: tierB.checks)
         return ReportReverification(checks: checks, tierB: tierB.summary, tierACheckCount: tierACount)
+    }
+
+    /// The checks a single report can answer about itself with no plan and no
+    /// evidence archive, for consumers (the quality gate) that must not act on
+    /// a self-contradicting report. The score and ledger checks are the ones
+    /// `reverify` runs; the classified-count and duplicate-ID checks are
+    /// report-only and not part of `reverify`. `.notVerifiable` means the report cannot
+    /// say (legacy or absent evidence) and is not a contradiction; only
+    /// `.fail` is. Passing proves internal consistency, not that the raw
+    /// evidence exists or is authentic. Per-result identity/provenance checks
+    /// are deliberately not part of this set: they judge stored evidence, not
+    /// the aggregate the gate consumes.
+    public static func reportOnlyChecks(_ report: RunReport) -> [ReverificationCheck] {
+        var checks: [ReverificationCheck] = []
+        if case let .failure(failure) = buildLedger(report) {
+            checks.append(ReverificationCheck(
+                name: "report.ledger", status: .fail,
+                detail: "The report's results do not form a valid ledger: \(failure.error)", mutationIDs: [failure.mutationID]
+            ))
+        }
+        checks.append(duplicateMutationIDCheck(report))
+        checks.append(baselineConsistencyCheck(report))
+        checks.append(classifiedCountCheck(report))
+        checks.append(scoreCheck(report))
+        return checks
+    }
+
+    /// The same mutation may not be reported twice, whatever its work unit or
+    /// plan identity: `ResultLedger` keys on the whole `PlannedMutationRef`, so
+    /// it alone misses a second result for one `MutationID`.
+    private static func duplicateMutationIDCheck(_ report: RunReport) -> ReverificationCheck {
+        var seen = Set<MutationID>()
+        let repeated = report.results.map(\.id).filter { !seen.insert($0).inserted }
+        if repeated.isEmpty {
+            return ReverificationCheck(name: "report.duplicates", status: .pass, detail: "No mutation is reported twice.")
+        }
+        return ReverificationCheck(
+            name: "report.duplicates", status: .fail,
+            detail: "\(repeated.count) mutation(s) are reported more than once.", mutationIDs: repeated.map(\.rawValue).sorted()
+        )
+    }
+
+    /// `IntegrityChecker` sets `classified` to the ledger size, and a passing
+    /// integrity means every planned mutation has a result and no result is
+    /// unplanned (so `planned` equals it) and no `notApplied` result exists
+    /// (each one is a `phantomMutant` violation). A stored integrity that says
+    /// otherwise contradicts the stored results.
+    private static func classifiedCountCheck(_ report: RunReport) -> ReverificationCheck {
+        let integrity = report.integrity
+        var problems: [String] = []
+        if integrity.classified != report.results.count {
+            problems.append("classified \(integrity.classified) result(s) but the report holds \(report.results.count)")
+        }
+        if integrity.passed, integrity.planned != integrity.classified {
+            problems.append("passed with \(integrity.planned) planned but \(integrity.classified) classified")
+        }
+        if integrity.passed, report.results.contains(where: { $0.outcome == .notApplied }) {
+            problems.append("passed although a result was never applied")
+        }
+        if problems.isEmpty {
+            return ReverificationCheck(
+                name: "integrity.classified", status: .pass, detail: "Stored integrity counts agree with the stored results."
+            )
+        }
+        return ReverificationCheck(
+            name: "integrity.classified", status: .fail,
+            detail: "Stored integrity " + problems.joined(separator: "; ") + "."
+        )
+    }
+
+    /// The baseline record decides whether any mutant verdict may stand:
+    /// `IntegrityChecker` raises `baselineMismatch` exactly when the baseline
+    /// did not pass, and a failed integrity withholds the score. A report whose
+    /// baseline record disagrees with its integrity or score (a failed baseline
+    /// next to a passing integrity or a score; a passing baseline next to a
+    /// baseline violation) was edited or stitched together, whichever side is
+    /// the wrong one. Killed/survived results beside a failed baseline are not
+    /// a contradiction by themselves: a merged report's baseline fails when any
+    /// shard's did, and it keeps the other shards' results.
+    private static func baselineConsistencyCheck(_ report: RunReport) -> ReverificationCheck {
+        let name = "baseline.consistency"
+        let integrity = report.integrity
+        let recordsBaselineViolation = integrity.violations.contains { $0.kind == .baselineMismatch }
+        var problems: [String] = []
+        if report.baseline.passed {
+            if recordsBaselineViolation {
+                problems.append("integrity records a baseline mismatch although the baseline passed")
+            }
+        } else {
+            if integrity.passed { problems.append("integrity passed") }
+            if !recordsBaselineViolation { problems.append("integrity records no baseline mismatch") }
+            if report.score != nil { problems.append("a score is stored") }
+        }
+        if problems.isEmpty {
+            return ReverificationCheck(
+                name: name, status: .pass, detail: "The baseline record agrees with the stored integrity and score."
+            )
+        }
+        let which = report.baseline.passed ? "passed" : "failed"
+        return ReverificationCheck(
+            name: name, status: .fail,
+            detail: "The baseline \(which) but " + problems.joined(separator: "; ") + "."
+        )
     }
 
     // MARK: - Whole-report checks
@@ -164,17 +268,7 @@ public enum ReportReverifier {
             ]
         }
 
-        var checks: [ReverificationCheck] = []
-        if report.planID == plan.planID {
-            checks.append(ReverificationCheck(
-                name: "plan.identity", status: .pass, detail: "planID \(plan.planID) matches the supplied plan."
-            ))
-        } else {
-            checks.append(ReverificationCheck(
-                name: "plan.identity", status: .fail,
-                detail: "The report's planID is \(report.planID) but the supplied plan's is \(plan.planID)."
-            ))
-        }
+        var checks: [ReverificationCheck] = [identityCheck(report: report, plan: plan)]
 
         let violations = IntegrityChecker.validatePlan(plan)
         if violations.isEmpty {
@@ -192,6 +286,47 @@ public enum ReportReverifier {
         return checks
     }
 
+    /// `planID` names only the parent plan: every shard and subset carries the
+    /// same one, so it cannot tell a shard's report from the whole plan's. The
+    /// work set (`workUnitID`) and the `configurationHash` (the same work unit
+    /// planned under another configuration) are cross-checked too. A different
+    /// value fails and outranks a legacy report that never recorded one, which
+    /// is `notVerifiable`, never accepted.
+    private static func identityCheck(report: RunReport, plan: MutationPlan) -> ReverificationCheck {
+        func fail(_ detail: String) -> ReverificationCheck {
+            ReverificationCheck(name: "plan.identity", status: .fail, detail: detail)
+        }
+        guard report.planID == plan.planID else {
+            return fail("The report's planID is \(report.planID) but the supplied plan's is \(plan.planID).")
+        }
+        if let reported = report.workUnitID, reported != plan.workUnitID {
+            return fail(
+                "The report covers work unit \(reported) but the supplied plan's is \(plan.workUnitID). "
+                    + "A shard's report binds only to that shard's plan, a merged report only to the whole plan."
+            )
+        }
+        if let reported = report.configurationHash, reported != plan.configurationHash {
+            return fail(
+                "The report ran under configuration \(reported) but the supplied plan was made under "
+                    + "\(plan.configurationHash), so its results are not for this plan's configuration."
+            )
+        }
+        var unrecorded: [String] = []
+        if report.workUnitID == nil { unrecorded.append("workUnitID") }
+        if report.configurationHash == nil { unrecorded.append("configurationHash") }
+        guard unrecorded.isEmpty else {
+            return ReverificationCheck(
+                name: "plan.identity", status: .notVerifiable,
+                detail: "The report predates plan binding (no recorded \(unrecorded.joined(separator: " or "))), "
+                    + "so it cannot be tied to this plan's work set and configuration."
+            )
+        }
+        return ReverificationCheck(
+            name: "plan.identity", status: .pass,
+            detail: "planID \(plan.planID), work unit \(plan.workUnitID) and configuration match the supplied plan."
+        )
+    }
+
     private static func integrityCheck(report: RunReport, plan: MutationPlan?) -> ReverificationCheck {
         guard let plan else {
             return ReverificationCheck(
@@ -200,19 +335,19 @@ public enum ReportReverifier {
             )
         }
 
-        var ledger = ResultLedger<MutationResult>()
-        for result in report.results {
-            do {
-                try ledger.insert(result)
-            } catch {
-                return ReverificationCheck(
-                    name: "integrity.recompute", status: .fail,
-                    detail: "The report's results do not form a valid ledger: \(error)", mutationIDs: [result.id.rawValue]
-                )
-            }
+        let ledger: ResultLedger<MutationResult>
+        switch buildLedger(report) {
+        case let .success(built): ledger = built
+        case let .failure(failure):
+            return ReverificationCheck(
+                name: "integrity.recompute", status: .fail,
+                detail: "The report's results do not form a valid ledger: \(failure.error)", mutationIDs: [failure.mutationID]
+            )
         }
 
-        let recomputed = IntegrityChecker.check(plan: plan, ledger: ledger, baselinePassed: report.baseline.passed)
+        let recomputed = IntegrityChecker.check(
+            plan: plan, ledger: ledger, baselinePassed: report.baseline.passed, interruptedBy: report.interruption
+        )
         let differences = integrityDifferences(stored: report.integrity, recomputed: recomputed)
         if differences.isEmpty {
             return ReverificationCheck(
@@ -224,6 +359,27 @@ public enum ReportReverifier {
             name: "integrity.recompute", status: .fail,
             detail: "Stored integrity differs from the recomputed one: " + differences.joined(separator: "; ") + "."
         )
+    }
+
+    private struct LedgerFailure: Error {
+        let error: ResultLedger<MutationResult>.InsertError
+        let mutationID: String
+    }
+
+    /// The one place a report's stored results become a ledger; a duplicate
+    /// result is a contradiction wherever it is found.
+    private static func buildLedger(_ report: RunReport) -> Result<ResultLedger<MutationResult>, LedgerFailure> {
+        var ledger = ResultLedger<MutationResult>()
+        for result in report.results {
+            do {
+                try ledger.insert(result)
+            } catch let error as ResultLedger<MutationResult>.InsertError {
+                return .failure(LedgerFailure(error: error, mutationID: result.id.rawValue))
+            } catch {
+                preconditionFailure("ResultLedger.insert throws only InsertError")
+            }
+        }
+        return .success(ledger)
     }
 
     private static func integrityDifferences(stored: IntegrityReport, recomputed: IntegrityReport) -> [String] {
@@ -315,7 +471,7 @@ extension ReportReverifier {
     ) -> [Finding] {
         let id = result.id.rawValue
         let name = "result.identity"
-        if result.point.recomputedID != result.point.id {
+        if result.point.recomputedID(under: .current) != result.point.id {
             return [Finding(name: name, status: .fail, mutationID: id, reason: "its ID does not recompute from its own components")]
         }
         if result.mutationRef.mutationID != result.point.id {
@@ -471,6 +627,23 @@ extension ReportReverifier {
                 return [Finding(
                     name: name, status: .fail, mutationID: id,
                     reason: "verifiedTimeout without a recorded confirmation that timed out again"
+                )]
+            }
+            guard let basis = result.evidence?.confirmationChain
+                .last(where: { $0.kind == "timeout" && $0.outcomeAfter == .verifiedTimeout })?.timeoutBasis
+            else {
+                // A verifier that records the basis always writes it, so its absence at the current version is
+                // a stripped record; only a result judged before the basis existed is merely not verifiable.
+                let stripped = result.verificationVersion == MutationVerdictVerifier.currentVersion
+                return [Finding(
+                    name: name, status: stripped ? .fail : .notVerifiable, mutationID: id,
+                    reason: "verifiedTimeout whose report records no origin and limit for the primary and confirming runs"
+                )]
+            }
+            if let mismatch = basis.mismatch {
+                return [Finding(
+                    name: name, status: .fail, mutationID: id,
+                    reason: "verifiedTimeout although \(mismatch)"
                 )]
             }
             return [Finding(name: name, status: .pass, mutationID: id, reason: "")]

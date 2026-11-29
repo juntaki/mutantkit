@@ -23,7 +23,7 @@ extension EvidenceArchiveTests {
         // <root>/.mutantkit/evidence/../escape == <root>/.mutantkit/escape
         let escape = root.appendingPathComponent(".mutantkit/escape")
         try FileManager.default.createDirectory(at: escape, withIntermediateDirectories: true)
-        let reference = EvidenceArchiveReference(runID: "../escape", manifestHash: "x", entryCount: 0)
+        let reference = EvidenceArchiveReference(runID: "../escape", workUnitID: nil, manifestHash: "x", entryCount: 0)
         let report = makeReport(plan: fixture.plan, results: [makeResult(point: fixture.point, outcome: .survived)])
             .attachingEvidenceArchive(reference)
         try FileManager.default.createDirectory(

@@ -53,7 +53,7 @@ public struct MultiTargetVerdict: Encodable, Sendable, Hashable {
 
     /// The current aggregation policy:
     ///
-    /// 1. A kill in any placement (`isKillLike`) wins: the mutation is killed overall and needs nothing
+    /// 1. A kill in any placement (`isKilled`) wins: the mutation is killed overall and needs nothing
     ///    further.
     /// 2. With no kill, if every placement is scorable (`isScorable`), the usual ranking applies:
     ///    `.survived` over `.noCoverage`.
@@ -116,8 +116,8 @@ public struct MultiTargetVerdict: Encodable, Sendable, Hashable {
     public var aggregateOutcome: MutationOutcome {
         let outcomes = perTarget.map(\.record.outcome)
         let byRank: (MutationOutcome, MutationOutcome) -> Bool = { Self.rank($0) < Self.rank($1) }
-        if let kill = outcomes.filter(Self.isKillLike).max(by: byRank) { return kill }
-        if let unscorable = outcomes.filter({ !Self.isScorable($0) }).max(by: byRank) { return unscorable }
+        if let kill = outcomes.filter(\.isKilled).max(by: byRank) { return kill }
+        if let unscorable = outcomes.filter({ !$0.isScorable }).max(by: byRank) { return unscorable }
         return outcomes.max(by: byRank) ?? .infrastructureFailure
     }
 
@@ -127,26 +127,7 @@ public struct MultiTargetVerdict: Encodable, Sendable, Hashable {
     public var requiresIsolatedFallback: Bool {
         guard perTarget.count > 1 else { return false }
         let outcomes = perTarget.map(\.record.outcome)
-        return !outcomes.contains(where: Self.isKillLike) && !outcomes.allSatisfy(Self.isScorable)
-    }
-
-    /// An outcome that settles the mutation as caught.
-    public static func isKillLike(_ outcome: MutationOutcome) -> Bool {
-        switch outcome {
-        case .killedByAssertion, .killedByCrash, .verifiedTimeout: true
-        case .survived, .noCoverage, .unviable, .timedOut, .flaky, .notApplied, .baselineMismatch, .notMaterialized,
-             .infrastructureFailure, .skipped: false
-        }
-    }
-
-    /// An outcome that is evidence about the test suite either way. Every other outcome says nothing about
-    /// whether the tests would catch the mutation in that placement.
-    public static func isScorable(_ outcome: MutationOutcome) -> Bool {
-        switch outcome {
-        case .killedByAssertion, .killedByCrash, .verifiedTimeout, .survived, .noCoverage: true
-        case .unviable, .timedOut, .flaky, .notApplied, .baselineMismatch, .notMaterialized, .infrastructureFailure,
-             .skipped: false
-        }
+        return !outcomes.contains(where: \.isKilled) && !outcomes.allSatisfy(\.isScorable)
     }
 
     private static func rank(_ outcome: MutationOutcome) -> Int {

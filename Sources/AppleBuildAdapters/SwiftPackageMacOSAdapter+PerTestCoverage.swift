@@ -52,12 +52,14 @@ extension SwiftPackageMacOSAdapter {
             timeoutSeconds: timeoutSeconds,
             terminationGracePeriodSeconds: configuration.timeouts.terminationGracePeriodSeconds
         )
-        let tests = Self.scope(enumerated, toConfiguredTargets: configuration.tests.targets)
-        guard !tests.isEmpty else { return nil }
+        // An unproven inventory is no attribution at all (whole-suite fallback), never a narrower one.
+        guard let proven = enumerated.reconciled(withConfiguredTargets: configuration.tests.targets).tests
+        else { return nil }
+        let tests = proven.sorted { ($0.target, $0.qualifiedName) < ($1.target, $1.qualifiedName) }
 
         // A static initializer has no coverage record of its own; wrapped, the build records it.
         let instrumentation = await instrumentStaticInitializers(in: workspace, timeoutSeconds: timeoutSeconds)
-        defer { instrumentation?.restore() }
+        defer { instrumentation?.restoreReportingFailures() }
 
         // The loop, the retry policy and what becomes of a test that cannot
         // be proven are all `PerTestCoverageAttribution`'s -- see its doc
@@ -110,7 +112,9 @@ extension SwiftPackageMacOSAdapter {
         granularity: CoverageGranularity, suiteSizes: [String: Int], attempts: Int
     ) -> @Sendable (TestIdentifier, Int, Int) async -> CoverageMap? {
         let suiteMemo = SuiteCoverageMemo()
-        let measure = coverageUnitMeasurer(workspace: workspace, timeoutSeconds: timeoutSeconds, slots: slots)
+        let measure = coverageUnitMeasurer(
+            workspace: workspace, timeoutSeconds: timeoutSeconds, slots: slots, warnings: CoverageWarningOnce()
+        )
         return { test, attemptNumber, slot in
             let unit = Self.coverageUnit(for: test, granularity: granularity, suiteSizes: suiteSizes)
             guard let suiteKey = unit.suiteKey else { return await measure(unit, slot) }
@@ -135,7 +139,7 @@ extension SwiftPackageMacOSAdapter {
     /// slot runs the same already-built products from its own clone, so concurrent runs never share
     /// coverage output.
     private func coverageUnitMeasurer(
-        workspace: URL, timeoutSeconds: Double, slots: CoverageSlots
+        workspace: URL, timeoutSeconds: Double, slots: CoverageSlots, warnings: CoverageWarningOnce
     ) -> @Sendable (CoverageUnit, Int) async -> CoverageMap? {
         let packageDirectory = resolvedWorkspace(workspace)
         return { unit, slot in
@@ -171,10 +175,13 @@ extension SwiftPackageMacOSAdapter {
 
             let map: CoverageMap? = if let scratch {
                 await self.readCoverage(
-                    productsDirectory: scratch.appendingPathComponent("debug", isDirectory: true), projectRoot: workspace
+                    productsDirectory: scratch.appendingPathComponent("debug", isDirectory: true), projectRoot: workspace,
+                    warnings: warnings
                 )
             } else {
-                await self.readCoverage(in: workspace, projectRoot: workspace)
+                await self.readCoverage(
+                    productsDirectory: self.productsDirectory(in: packageDirectory), projectRoot: workspace, warnings: warnings
+                )
             }
             guard let map else { return nil }
             if scratch == nil { slots.markBuilt() }

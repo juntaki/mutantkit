@@ -239,20 +239,21 @@ The public repo's `.github/workflows/ci.yml`, run on every push/PR (no
   cognitive-complexity gate, `swiftlint analyze`).
 - **`unit`** — the full `swift test` unit suite, once, no fast/system
   split.
-- **`acceptance`** — a matrix of all 19 fixtures from
-  `Scripts/ci-fixtures.json` (6 host-only SwiftPM, 13 requiring a real iOS
-  Simulator), each job doing its own build; there is no shared `build` job
-  and no path-based narrowing — every fixture runs on every push.
+- **`matrix`** — reads `Scripts/ci-fixtures.json`, the one definition of the
+  acceptance matrix, and hands its fixtures to `acceptance` (all of them)
+  and `acceptance-xcode-26` (those flagged `xcode26`).
+- **`acceptance`** — one job per fixture in that file, each doing its own
+  build; there is no shared `build` job and no path-based narrowing — every
+  fixture runs on every push. Each job passes only if every suite named in
+  its fixture's `filter` executed at least one test (read from SwiftPM's
+  structured xunit results, not a log line count).
 - **`ror-schemata-differential`** and **`ios-simulator-schemata-runtime`**
   prove the schemata runtime's real linked behavior (not just lowered
   source), on macOS and iOS Simulator respectively.
-- **`merge-gate`** — the one required status. With no `route` job there is
-  no execution plan to derive an expectation from, so it instead asserts,
-  unconditionally, that `lint`, `complexity`, `unit`, `acceptance`,
-  `ror-schemata-differential`, and `ios-simulator-schemata-runtime` all
-  report `success` — a skip or cancellation on any of them fails the gate,
-  by the same "no plan, so nothing here is ever a deliberate skip"
-  reasoning as its own comment states.
+- **`merge-gate`** — the one required status. It reads the result of every
+  job in its own `needs:` list and requires each to be `success` — a skip
+  or cancellation (including the `matrix` job failing, which skips the
+  acceptance jobs) fails the gate.
 
 Separately, `.github/workflows/release-validation.yml` (`workflow_dispatch`
 only — deliberately not run on every push, since it costs real minutes on

@@ -37,7 +37,8 @@ struct RunContextProbeOutputCompletenessTests {
     /// mismatch here rather than passing silently.
     @Test("worktreeContentState throws, rather than returning a digest, when subprocess output could not be confirmed complete")
     func worktreeContentStateRejectsIncompleteOutput() async throws {
-        let root = FileManager.default.temporaryDirectory
+        let (root, _) = try emptyProject()
+        defer { try? FileManager.default.removeItem(at: root) }
 
         do {
             _ = try await RunContextProbe.worktreeContentState(in: root, processRunner: forcedIncompleteRunner())
@@ -57,15 +58,16 @@ struct RunContextProbeOutputCompletenessTests {
     /// own, and the run then derives no identity at all.
     @Test("The run input state propagates the same rejection, never silently substituting a partial digest")
     func runInputStatePropagatesTheRejection() async throws {
-        let root = FileManager.default.temporaryDirectory
+        let (root, closure) = try emptyProject()
+        defer { try? FileManager.default.removeItem(at: root) }
 
         await #expect(throws: RunContextProbeError.self) {
             _ = try await RunInputState.compute(
-                projectRoot: root, layout: .projectOnly(root), processRunner: forcedIncompleteRunner()
+                projectRoot: root, closure: closure, processRunner: forcedIncompleteRunner()
             )
         }
         let state = await RunCommand.runInputState(
-            root: root, layout: .projectOnly(root), scratchRoots: [],
+            root: root, closure: closure,
             toolchainCacheIdentityComplete: true, processRunner: forcedIncompleteRunner()
         )
         #expect(state == nil)

@@ -162,109 +162,78 @@ struct XcodeSimulatorPoolAcceptanceTests {
         #expect(after.isEmpty, "expected every mutantkit-clone-* device to be deleted after the run, found \(after)")
     }
 
-    @Test("A stray clone from a prior interrupted run is swept before a new run provisions its own")
-    func orphanClonesAreSweptBeforeProvisioning() throws {
-        // Simulates exactly what a SIGKILLed prior run leaves behind:
-        // a real mutantkit-clone-* device that nothing ever deleted.
+    /// A device that merely carries the clone prefix is not proof this tool created it:
+    /// a run must leave it alone (the old name-prefix sweep would have deleted it).
+    @Test("A hand-made device named like a clone is never deleted by a run")
+    func nameOnlyLookalikeSurvivesTheRun() throws {
         let base = try Acceptance.iPhoneDestination()
         let resolvedUDID = try AppleAdapterFactoryTestHelpers.udid(inDestination: base) ?? Self.resolveNamedDeviceUDID(base)
         let baseUDID = try #require(resolvedUDID)
+        try Self.simctl(["shutdown", baseUDID])
 
-        // `simctl clone` refuses a currently-booted source (see
-        // `SimulatorPool.provisionWorkerPool`'s own doc comment) -- a real
-        // constraint this test's own direct `simctl clone` call below must
-        // work around itself, since it bypasses `SimulatorPool` entirely.
-        // A prior test in this (`.serialized`) suite may well have left
-        // `base` booted. Best-effort, exit code ignored: shutting down an
-        // already-shutdown device is a harmless no-op.
-        let shutdown = Process()
-        shutdown.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-        shutdown.arguments = ["simctl", "shutdown", baseUDID]
-        try shutdown.run()
-        shutdown.waitUntilExit()
-
-        let clone = Process()
-        clone.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-        clone.arguments = ["simctl", "clone", baseUDID, "mutantkit-clone-orphan-test"]
-        let pipe = Pipe()
-        clone.standardOutput = pipe
-        try clone.run()
-        clone.waitUntilExit()
-        let orphanUDID = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        #expect(clone.terminationStatus == 0, "test setup: could not create the orphan clone to sweep")
-
-        let before = try Self.currentClones()
-        #expect(before.contains { $0.udid == orphanUDID }, "test setup: orphan clone not visible before the run")
+        let lookalikeUDID = try Self.simctl(["clone", baseUDID, "mutantkit-clone-orphan-test"])
+        defer { _ = try? Self.simctl(["delete", lookalikeUDID]) }
+        #expect(try Self.currentClones().contains { $0.udid == lookalikeUDID }, "test setup: lookalike not visible")
 
         let run = try Acceptance.planAndRun(fixture: "XcodeProject", configuration: try Self.configuration())
         run.cleanUp()
 
         let after = try Self.currentClones()
-        #expect(!after.contains { $0.udid == orphanUDID }, "the pre-existing orphan clone should have been swept, found \(after)")
+        #expect(after.contains { $0.udid == lookalikeUDID }, "a device only named like a clone must not be deleted, found \(after)")
     }
 
-    /// Real-world motivation (2026-08-26): a genuine disk-full crash killed
-    /// a live `mutantkit run` mid-benchmark, leaving 3 real
-    /// `mutantkit-clone-<pid>-*` devices behind with no MutantKit process
-    /// left running to clean them up. They were removed manually before
-    /// this exact code path ever got to prove itself against them. The
-    /// test above (`orphanClonesAreSweptBeforeProvisioning`) only exercises
-    /// `cleanupOrphanClones`'s *unparseable-name* fallback — its clone name
-    /// carries no embedded PID at all, so it never reaches the PID-liveness
-    /// check (`parseOwnerPID`/`kill(pid, 0)`) that is the actual mechanism
-    /// meant to handle exactly the scenario above. This test calls
-    /// `SimulatorPool.cleanupOrphanClones()` directly, against two real
-    /// clones whose names *do* embed a PID: one confirmed dead (a real
-    /// process this test spawns and waits out, so its PID is real and
-    /// definitely no longer running), one confirmed alive (this test
-    /// process's own PID) — proving the dead one is swept and the live one
-    /// is not, the exact distinction the real incident needed.
-    @Test("cleanupOrphanClones sweeps a clone whose embedded PID is confirmed dead, and leaves one whose PID is alive")
-    func cleanupOrphanClonesDistinguishesDeadFromLiveOwnerPID() async throws {
+    /// Real incident (2026-08-26): a disk-full crash left real clones behind. Ownership is
+    /// now the ledger, not the name: an owner that is gone (its session lock released) has
+    /// its recorded clones swept; a live owner's clone and a lookalike are left alone.
+    @Test("Recovery deletes a real abandoned clone, and leaves a live owner's clone and a lookalike")
+    func recoveryDeletesOnlyAbandonedOwnedClones() async throws {
         let base = try Acceptance.iPhoneDestination()
         let resolvedUDID = try AppleAdapterFactoryTestHelpers.udid(inDestination: base) ?? Self.resolveNamedDeviceUDID(base)
         let baseUDID = try #require(resolvedUDID)
+        try Self.simctl(["shutdown", baseUDID])
 
-        let shutdown = Process()
-        shutdown.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-        shutdown.arguments = ["simctl", "shutdown", baseUDID]
-        try shutdown.run()
-        shutdown.waitUntilExit()
-
-        // A real process, spawned and awaited to completion here, so its
-        // PID is guaranteed to have actually existed and to be dead by the
-        // time `cleanupOrphanClones` looks at it -- not a made-up constant.
-        let shortLived = Process()
-        shortLived.executableURL = URL(fileURLWithPath: "/usr/bin/true")
-        try shortLived.run()
-        let deadPID = shortLived.processIdentifier
-        shortLived.waitUntilExit()
-
-        let alivePID = ProcessInfo.processInfo.processIdentifier
         let baseDevice = SimctlFixtures.device("base", udid: baseUDID, identifier: "unused").device
-        let pool = SimulatorPool(workingDirectory: Acceptance.packageRoot)
+        let ledgerDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mk-accept-ledger-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: ledgerDirectory) }
 
-        let deadOwnerClone = try await pool.cloneDevice(from: baseDevice, label: "\(deadPID)-real-dead-owner-test")
-        let liveOwnerClone = try await pool.cloneDevice(from: baseDevice, label: "\(alivePID)-real-live-owner-test")
-        // `cleanupOrphanClones` never touches a live-owner clone (that is
-        // exactly what this test proves), so it is never deleted as a
-        // side effect of the sweep under test -- this test must clean it
-        // up itself, unconditionally, regardless of how the expectations
-        // below turn out.
-        defer {
-            let delete = Process()
-            delete.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-            delete.arguments = ["simctl", "delete", liveOwnerClone.udid]
-            try? delete.run()
-            delete.waitUntilExit()
-        }
+        // Everything this test creates is deleted on every exit path.
+        var created: [String] = []
+        defer { for udid in created { _ = try? Self.simctl(["delete", udid]) } }
 
-        _ = await pool.cleanupOrphanClones()
+        let lookalikeUDID = try Self.simctl(["clone", baseUDID, "mutantkit-clone-lookalike-test"])
+        created.append(lookalikeUDID)
+        let deadOwner = SimulatorPool(workingDirectory: Acceptance.packageRoot, cloneLedgerDirectory: ledgerDirectory)
+        let abandoned = try await deadOwner.cloneDevice(from: baseDevice, label: "real-dead-owner-test")
+        created.append(abandoned.udid)
+        await deadOwner.endCloneSession() // the lock is released, as when its process dies
+
+        let liveOwner = SimulatorPool(workingDirectory: Acceptance.packageRoot, cloneLedgerDirectory: ledgerDirectory)
+        let live = try await liveOwner.cloneDevice(from: baseDevice, label: "real-live-owner-test")
+        created.append(live.udid)
+
+        let report = await SimulatorPool(workingDirectory: Acceptance.packageRoot, cloneLedgerDirectory: ledgerDirectory)
+            .recoverAbandonedClones()
 
         let after = try Self.currentClones()
-        #expect(!after.contains { $0.udid == deadOwnerClone.udid }, "a clone owned by a confirmed-dead PID must be swept")
-        #expect(after.contains { $0.udid == liveOwnerClone.udid }, "a clone owned by this live test process's own PID must NOT be swept")
+        #expect(report.deleted == [abandoned.udid], "report: \(report)")
+        #expect(!after.contains { $0.udid == abandoned.udid }, "an abandoned, recorded clone must be swept")
+        #expect(after.contains { $0.udid == live.udid }, "a clone whose owner is alive must not be swept")
+        #expect(after.contains { $0.udid == lookalikeUDID }, "a device only named like a clone must not be swept")
+    }
+
+    /// Runs `xcrun simctl <arguments>`, returning trimmed stdout.
+    @discardableResult
+    private static func simctl(_ arguments: [String]) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        process.arguments = ["simctl"] + arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run()
+        let output = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// `iPhoneDestination()` returns an `id=`-qualified destination; the

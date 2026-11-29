@@ -27,7 +27,7 @@ struct XccovCoverageReaderTests {
 
         let parsed = try #require(XccovCoverageReader.parse(json, projectRoot: projectRoot))
 
-        #expect(parsed["Sources/Foo.swift"] == [1])
+        #expect(parsed.executed["Sources/Foo.swift"] == [1])
     }
 
     @Test("A non-executable line (no executionCount key) is never covered")
@@ -59,8 +59,8 @@ struct XccovCoverageReaderTests {
 
         let parsed = try #require(XccovCoverageReader.parse(json, projectRoot: projectRoot))
 
-        #expect(parsed["Sources/Inside.swift"] == [1])
-        #expect(parsed["Sources/Outside.swift"] == nil)
+        #expect(parsed.executed["Sources/Inside.swift"] == [1])
+        #expect(parsed.executed["Sources/Outside.swift"] == nil)
     }
 
     @Test("Malformed JSON yields nil rather than throwing")
@@ -148,7 +148,7 @@ struct XccovCoverageReaderTests {
         """.utf8)
 
         let parsed = try #require(XccovCoverageReader.parse(json, projectRoot: projectRoot))
-        #expect(parsed["Sources/Foo.swift"] == [1])
+        #expect(parsed.executed["Sources/Foo.swift"] == [1])
     }
 
     @Test("One valid covered line alongside one malformed executable line yields nil, not a partial map")
@@ -194,5 +194,89 @@ struct XccovCoverageReaderTests {
             map == nil,
             "even a well-formed, fully-covered document must be discarded when outputComplete is false"
         )
+    }
+
+    // MARK: - Mapped-line domain
+
+    private let gappedDocument = Data("""
+    {
+      "/Users/demo/project/Sources/Foo.swift": [
+        {"line": 1, "isExecutable": true, "executionCount": 3},
+        {"line": 2, "isExecutable": true, "executionCount": 0},
+        {"line": 3, "isExecutable": false},
+        {"line": 4, "isExecutable": false}
+      ]
+    }
+    """.utf8)
+
+    @Test("Executable lines are mapped whatever their count; non-executable lines are unmeasured")
+    func mappedLinesAreTheExecutableOnes() throws {
+        let parsed = try #require(XccovCoverageReader.parse(gappedDocument, projectRoot: projectRoot))
+
+        #expect(parsed.executed["Sources/Foo.swift"] == [1])
+        #expect(parsed.mapped["Sources/Foo.swift"] == [1, 2])
+    }
+
+    @Test("read keeps the mapped domain: an unmeasured line is neither covered nor known uncovered")
+    func readCarriesMappedDomainIntoCoverageMap() async throws {
+        let bundle = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mutantkit-xccov-\(UUID().uuidString).xcresult")
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        let document = gappedDocument
+
+        let map = try #require(await XccovCoverageReader.read(
+            archive: bundle, projectRoot: projectRoot,
+            processRunner: { _, _, _, _ in
+                ProcessResult(
+                    exitCode: 0, standardOutput: document, standardError: Data(), durationSeconds: 0.1,
+                    timedOut: false, terminatingSignal: nil, outputComplete: true
+                )
+            }
+        ))
+
+        let file = "Sources/Foo.swift"
+        #expect(map.observation(forFile: file, line: 2)?.mutatedLineWasExecuted == false, "mapped, count zero: measured and never run")
+        #expect(map.observation(forFile: file, line: 1)?.mutatedLineWasExecuted == true)
+        #expect(map.observation(forFile: file, line: 3) == nil, "no counter for this line: no claim, so the mutant is run")
+    }
+
+    // MARK: - Lazy static initializer (recorded from a real Xcode run of the XcodeProject fixture)
+
+    private static let fixtureHead = """
+    {"isExecutable": false, "line": 1}, {"isExecutable": false, "line": 2}, {"isExecutable": false, "line": 3},
+    {"isExecutable": false, "line": 4}, {"isExecutable": false, "line": 5}, {"isExecutable": false, "line": 6},
+    {"executionCount": 3, "isExecutable": true, "line": 7}, {"executionCount": 3, "isExecutable": true, "line": 8},
+    {"executionCount": 3, "isExecutable": true, "line": 9}, {"isExecutable": false, "line": 10},
+    {"isExecutable": false, "line": 11}, {"executionCount": 0, "isExecutable": true, "line": 12},
+    {"executionCount": 0, "isExecutable": true, "line": 13}, {"executionCount": 0, "isExecutable": true, "line": 14}
+    """
+
+    /// `public static var expressCheckoutEnabled: Bool = true` on line 16 of a 17-line file, xccov of
+    /// the plain coverage build: the constant is folded into global data, there is no code, no
+    /// function region, and the report ends at line 14.
+    @Test("A constant static initializer has no xccov counter: its line is not mapped")
+    func plainStaticInitializerIsUnmapped() throws {
+        let document = Data("""
+        {"/Users/demo/project/Sources/Checkout.swift": [\(Self.fixtureHead)]}
+        """.utf8)
+        let parsed = try #require(XccovCoverageReader.parse(document, projectRoot: projectRoot))
+
+        #expect(parsed.mapped["Sources/Checkout.swift"] == [7, 8, 9, 12, 13, 14])
+        #expect(parsed.mapped["Sources/Checkout.swift"]?.contains(16) == false)
+    }
+
+    /// The same file after `StaticInitializerCoverageWrapper` (`= { true }()`): the closure carries a
+    /// counter on the same line 16, zero because no test evaluated the initializer.
+    @Test("A wrapped static initializer is mapped on its own line, and unexecuted when no test reached it")
+    func wrappedStaticInitializerIsMappedAndUnexecuted() throws {
+        let document = Data("""
+        {"/Users/demo/project/Sources/Checkout.swift": [\(Self.fixtureHead),
+         {"isExecutable": false, "line": 15}, {"executionCount": 0, "isExecutable": true, "line": 16}]}
+        """.utf8)
+        let parsed = try #require(XccovCoverageReader.parse(document, projectRoot: projectRoot))
+
+        #expect(parsed.mapped["Sources/Checkout.swift"] == [7, 8, 9, 12, 13, 14, 16])
+        #expect(parsed.executed["Sources/Checkout.swift"] == [7, 8, 9])
     }
 }

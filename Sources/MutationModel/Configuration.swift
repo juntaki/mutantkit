@@ -51,14 +51,14 @@ public struct Configuration: Codable, Sendable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        version = try container.decodeNonNullIfPresent(Int.self, forKey: .version) ?? 1
         project = try container.decodeIfPresent(ProjectSettings.self, forKey: .project) ?? ProjectSettings()
         sources = try container.decodeIfPresent(SourceSettings.self, forKey: .sources) ?? SourceSettings()
         tests = try container.decodeIfPresent(TestSettings.self, forKey: .tests) ?? TestSettings()
         operators = try container.decodeIfPresent(OperatorSettings.self, forKey: .operators) ?? OperatorSettings()
         execution = try container.decodeIfPresent(ExecutionSettings.self, forKey: .execution) ?? ExecutionSettings()
         timeouts = try container.decodeIfPresent(TimeoutSettings.self, forKey: .timeouts) ?? TimeoutSettings()
-        reports = try container.decodeIfPresent([ReportKind].self, forKey: .reports) ?? [.console, .json]
+        reports = try container.decodeNonNullIfPresent([ReportKind].self, forKey: .reports) ?? [.console, .json]
         qualityGate = try container.decodeIfPresent(QualityGateSettings.self, forKey: .qualityGate) ?? QualityGateSettings()
         evidence = try container.decodeIfPresent(EvidenceSettings.self, forKey: .evidence)
     }
@@ -70,13 +70,44 @@ public struct Configuration: Codable, Sendable, Hashable {
     /// otherwise-identical plan look different just because a threshold
     /// changed.
     public var configurationHash: String {
-        var hashed = self
-        hashed.qualityGate = QualityGateSettings()
-        hashed.evidence = nil
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        guard let data = try? encoder.encode(hashed) else { return ContentHash.of("<unencodable>") }
-        return ContentHash.of(data)
+        get throws {
+            var hashed = self
+            hashed.qualityGate = QualityGateSettings()
+            hashed.evidence = nil
+            return try ConfigurationIdentity.hash(hashed)
+        }
+    }
+
+    /// Identity of the settings a run was *configured with*, recorded in `RunReport`
+    /// so a shard merge can see execution-only drift that `configurationHash`
+    /// (the plan's, taken at `plan` time) cannot. Call it on the configuration
+    /// as loaded and overridden, *before* `execution.profile` is resolved: the
+    /// resolution is a per-plan decision (a shard with no schemata-eligible
+    /// mutation resolves differently from its sibling), so hashing its output
+    /// would make shards of one configuration look different.
+    ///
+    /// Like `buildIdentityHash` it names what it *drops*, so a setting added
+    /// later is folded in by default (a false refusal, never a missed drift).
+    /// Dropped: `qualityGate` and `evidence` (never affect what a run computes),
+    /// `reports` (output formatting), `execution.workers` and
+    /// `execution.coverageWorkers` (derived from each host's processor count
+    /// when unset, so shards on differently sized machines would otherwise
+    /// never merge) and `project.derivedDataPath` (a host path). Everything
+    /// else is kept, including `project.destination` (a different device or OS
+    /// can change verdicts, so differing shards are refused rather than merged):
+    /// timeouts, verification/confirmation policy, test
+    /// selection, batching, incremental build and the rest of `execution`.
+    public var runtimeIdentityHash: String {
+        get throws {
+            var hashed = self
+            hashed.qualityGate = QualityGateSettings()
+            hashed.evidence = nil
+            hashed.reports = []
+            hashed.execution.workers = nil
+            hashed.execution.coverageWorkers = nil
+            hashed.project.derivedDataPath = nil
+            return try ConfigurationIdentity.hash(hashed)
+        }
     }
 
     /// Hash of only the settings that can reach a build command — the
@@ -120,17 +151,16 @@ public struct Configuration: Codable, Sendable, Hashable {
     /// cost of one that turns out not to matter is a re-lowering, never a
     /// lowered plan accepted against build arguments it was not built with.
     public var buildIdentityHash: String {
-        var hashed = self
-        hashed.sources = SourceSettings()
-        hashed.operators = OperatorSettings()
-        hashed.timeouts = TimeoutSettings()
-        hashed.reports = []
-        hashed.qualityGate = QualityGateSettings()
-        hashed.evidence = nil
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        guard let data = try? encoder.encode(hashed) else { return ContentHash.of("<unencodable>") }
-        return ContentHash.of(data)
+        get throws {
+            var hashed = self
+            hashed.sources = SourceSettings()
+            hashed.operators = OperatorSettings()
+            hashed.timeouts = TimeoutSettings()
+            hashed.reports = []
+            hashed.qualityGate = QualityGateSettings()
+            hashed.evidence = nil
+            return try ConfigurationIdentity.hash(hashed)
+        }
     }
 
     /// Hash of only the settings that decide *what gets planned* — which
@@ -163,20 +193,19 @@ public struct Configuration: Codable, Sendable, Hashable {
     /// execution field added later that does change what gets planned must be
     /// preserved here too.
     public var planningHash: String {
-        var hashed = self
-        hashed.tests = TestSettings()
-        hashed.timeouts = TimeoutSettings()
-        hashed.reports = []
-        hashed.qualityGate = QualityGateSettings()
-        hashed.evidence = nil
-        let planningExecution = (budget: execution.budget, diffBase: execution.diffBase)
-        hashed.execution = ExecutionSettings()
-        hashed.execution.budget = planningExecution.budget
-        hashed.execution.diffBase = planningExecution.diffBase
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        guard let data = try? encoder.encode(hashed) else { return ContentHash.of("<unencodable>") }
-        return ContentHash.of(data)
+        get throws {
+            var hashed = self
+            hashed.tests = TestSettings()
+            hashed.timeouts = TimeoutSettings()
+            hashed.reports = []
+            hashed.qualityGate = QualityGateSettings()
+            hashed.evidence = nil
+            let planningExecution = (budget: execution.budget, diffBase: execution.diffBase)
+            hashed.execution = ExecutionSettings()
+            hashed.execution.budget = planningExecution.budget
+            hashed.execution.diffBase = planningExecution.diffBase
+            return try ConfigurationIdentity.hash(hashed)
+        }
     }
 }
 
@@ -218,7 +247,7 @@ public struct ProjectSettings: Codable, Sendable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        kind = try container.decodeIfPresent(ProjectKind.self, forKey: .kind) ?? .auto
+        kind = try container.decodeNonNullIfPresent(ProjectKind.self, forKey: .kind) ?? .auto
         path = try container.decodeIfPresent(String.self, forKey: .path)
         scheme = try container.decodeIfPresent(String.self, forKey: .scheme)
         destination = try container.decodeIfPresent(String.self, forKey: .destination)
@@ -239,8 +268,8 @@ public struct SourceSettings: Codable, Sendable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        include = try container.decodeIfPresent([String].self, forKey: .include) ?? ["Sources/**"]
-        exclude = try container.decodeIfPresent([String].self, forKey: .exclude) ?? Self.defaultExcludes
+        include = try container.decodeNonNullIfPresent([String].self, forKey: .include) ?? ["Sources/**"]
+        exclude = try container.decodeNonNullIfPresent([String].self, forKey: .exclude) ?? Self.defaultExcludes
     }
 
     /// Generated and mock code produces mutants nobody will ever act on, which
@@ -294,9 +323,9 @@ public struct TestSettings: Codable, Sendable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        targets = try container.decodeIfPresent([String].self, forKey: .targets) ?? []
-        extraArguments = try container.decodeIfPresent([String].self, forKey: .extraArguments) ?? []
-        parallel = try container.decodeIfPresent(Bool.self, forKey: .parallel) ?? false
+        targets = try container.decodeNonNullIfPresent([String].self, forKey: .targets) ?? []
+        extraArguments = try container.decodeNonNullIfPresent([String].self, forKey: .extraArguments) ?? []
+        parallel = try container.decodeNonNullIfPresent(Bool.self, forKey: .parallel) ?? false
     }
 }
 
@@ -335,8 +364,8 @@ public struct OperatorSettings: Codable, Sendable, Hashable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         profile = try container.decodeIfPresent(OperatorProfile.self, forKey: .profile) ?? .default
-        disable = try container.decodeIfPresent([String].self, forKey: .disable) ?? []
-        enable = try container.decodeIfPresent([String].self, forKey: .enable) ?? []
+        disable = try container.decodeNonNullIfPresent([String].self, forKey: .disable) ?? []
+        enable = try container.decodeNonNullIfPresent([String].self, forKey: .enable) ?? []
         sideEffectCallRemoval = try container.decodeIfPresent(
             SideEffectCallRemovalSettings.self, forKey: .sideEffectCallRemoval
         )
@@ -368,7 +397,7 @@ public struct SideEffectCallRemovalSettings: Codable, Sendable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        excludeCalls = try container.decodeIfPresent([String].self, forKey: .excludeCalls) ?? []
+        excludeCalls = try container.decodeNonNullIfPresent([String].self, forKey: .excludeCalls) ?? []
     }
 }
 
@@ -563,8 +592,8 @@ public struct MutantTimeoutSettings: Codable, Sendable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        strategy = try container.decodeIfPresent(TimeoutStrategy.self, forKey: .strategy) ?? .adaptive
-        multiplier = try container.decodeIfPresent(Double.self, forKey: .multiplier) ?? 3
+        strategy = try container.decodeNonNullIfPresent(TimeoutStrategy.self, forKey: .strategy) ?? .adaptive
+        multiplier = try container.decodeNonNullIfPresent(Double.self, forKey: .multiplier) ?? 3
         minimumSeconds = try DurationDecoding.seconds(container, .minimum) ?? 30
         maximumSeconds = try DurationDecoding.seconds(container, .maximum) ?? 300
         overheadAllowanceSeconds = try DurationDecoding.seconds(container, .overheadAllowance) ?? 60
@@ -622,9 +651,7 @@ public struct TimeoutSettings: Codable, Sendable, Hashable {
         baselineSeconds = try DurationDecoding.seconds(container, .baseline) ?? 600
         mutant = try container.decodeIfPresent(MutantTimeoutSettings.self, forKey: .mutant)
             ?? MutantTimeoutSettings()
-        terminationGracePeriodSeconds = try container.decodeIfPresent(
-            Double.self, forKey: .terminationGracePeriod
-        ) ?? 5
+        terminationGracePeriodSeconds = try DurationDecoding.seconds(container, .terminationGracePeriod) ?? 5
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -648,13 +675,35 @@ enum DurationDecoding {
         _ container: KeyedDecodingContainer<Key>,
         _ key: Key
     ) throws -> Double? {
+        // The schema says number|string: an explicit null is neither, and must
+        // not quietly become the default (an absent key still does).
+        if container.contains(key), try container.decodeNil(forKey: key) {
+            throw DecodingError.valueNotFound(
+                Double.self,
+                DecodingError.Context(
+                    codingPath: container.codingPath + [key],
+                    debugDescription: "\(key.stringValue) must be a number of seconds or a duration string, not null"
+                )
+            )
+        }
         // A numeric value decodes directly; a string one makes this throw, which
         // is the signal to try parsing it as a duration literal instead.
         if let value = try? container.decodeIfPresent(Double.self, forKey: key) {
+            guard value.isFinite else { throw malformed(container, key, "\(value)") }
             return value
         }
         guard let text = try container.decodeIfPresent(String.self, forKey: key) else { return nil }
-        return DurationParser.seconds(from: text)
+        guard let seconds = DurationParser.seconds(from: text) else { throw malformed(container, key, text) }
+        return seconds
+    }
+
+    private static func malformed<Key: CodingKey>(
+        _ container: KeyedDecodingContainer<Key>, _ key: Key, _ text: String
+    ) -> DecodingError {
+        DecodingError.dataCorruptedError(
+            forKey: key, in: container,
+            debugDescription: "\"\(text)\" is not a finite number of seconds or a duration such as 90s, 10m or 1h30m"
+        )
     }
 }
 
@@ -662,7 +711,7 @@ enum DurationDecoding {
 public enum DurationParser {
     public static func seconds(from text: String) -> Double? {
         let trimmed = text.trimmingCharacters(in: .whitespaces).lowercased()
-        if let bare = Double(trimmed) { return bare }
+        if let bare = Double(trimmed) { return bare.isFinite ? bare : nil }
 
         var total: Double = 0
         var current = ""
@@ -686,7 +735,7 @@ public enum DurationParser {
             matched = true
         }
 
-        return matched && current.isEmpty ? total : nil
+        return matched && current.isEmpty && total.isFinite ? total : nil
     }
 }
 
@@ -793,6 +842,18 @@ public struct QualityGateSettings: Codable, Sendable, Hashable {
         if let maximum = integrityViolations?.maximum, maximum != 0 {
             throw QualityGateSettingsError.nonzeroIntegrityTolerance(maximum)
         }
+        for (path, value) in [
+            ("qualityGate.testedScore.minimum", testedScore?.minimum),
+            ("qualityGate.effectiveScore.minimum", effectiveScore?.minimum),
+            ("qualityGate.regression.maximumDrop", regression?.maximumDrop)
+        ] {
+            if let value, !(value.isFinite && (0 ... 100).contains(value)) {
+                throw QualityGateSettingsError.invalidPercentage(path: path, value: value)
+            }
+        }
+        if let newMaximum = survived?.newMaximum, newMaximum < 0 {
+            throw QualityGateSettingsError.negativeCount(path: "qualityGate.survived.newMaximum", value: newMaximum)
+        }
         return QualityGateThresholds(
             minimumTested: testedScore?.minimum.map { $0 / 100 },
             minimumEffective: effectiveScore?.minimum.map { $0 / 100 },
@@ -805,12 +866,59 @@ public struct QualityGateSettings: Codable, Sendable, Hashable {
 
 public enum QualityGateSettingsError: Error, CustomStringConvertible {
     case nonzeroIntegrityTolerance(Int)
+    case invalidPercentage(path: String, value: Double)
+    case negativeCount(path: String, value: Int)
 
     public var description: String {
         switch self {
+        case let .invalidPercentage(path, value):
+            "\(path) must be a finite percentage between 0 and 100 (found \(value))."
+        case let .negativeCount(path, value):
+            "\(path) must be zero or more (found \(value))."
         case let .nonzeroIntegrityTolerance(value):
             "qualityGate.integrityViolations.maximum must be 0 (found \(value)): MutantKit always "
                 + "fails closed on an integrity violation, and this cannot be configured to tolerate one."
         }
+    }
+}
+
+/// The one canonical identity primitive for `Configuration`: sorted-key JSON,
+/// hashed. Encoding failure is an explicit error. It used to collapse to one
+/// shared digest of a fixed sentinel string, which made every distinct
+/// unencodable configuration look identical.
+public enum ConfigurationIdentity {
+    public struct EncodingFailure: Error, CustomStringConvertible {
+        public let underlying: String
+        public var description: String {
+            "The configuration cannot be encoded, so it has no identity: \(underlying)"
+        }
+    }
+
+    public static func hash(_ configuration: Configuration) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        do {
+            return ContentHash.of(try encoder.encode(configuration))
+        } catch {
+            throw EncodingFailure(underlying: "\(error)")
+        }
+    }
+}
+
+extension KeyedDecodingContainer {
+    /// For a key whose schema type has no `null`: an absent key takes the
+    /// caller's default, but an explicit `null` is an error rather than a quiet
+    /// default (the JSON Schema flags it, so the loader must too).
+    func decodeNonNullIfPresent<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> T? {
+        if contains(key), try decodeNil(forKey: key) {
+            throw DecodingError.valueNotFound(
+                type,
+                DecodingError.Context(
+                    codingPath: codingPath + [key],
+                    debugDescription: "\(key.stringValue) must not be null; omit the key to use the default"
+                )
+            )
+        }
+        return try decodeIfPresent(type, forKey: key)
     }
 }

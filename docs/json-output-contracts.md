@@ -52,7 +52,7 @@ each carry their own `schemaVersion` — see
 | `result` | 2 | `report.json` (written by `mutantkit run`), a.k.a. `RunReport` | object |
 | `schemataPlan` | 2 | The schemata-mode execution plan (`SchemataPlan`), internal to schemata execution | object |
 | `agentEvidenceReport` | 1 | `mutantkit inspect --json` (`AgentEvidenceReport`) | object |
-| `runHistoryRecord` | 1 | `mutantkit history --json` (`RunHistoryRecord`) | **bare array**, per-element `schemaVersion` |
+| `runHistoryRecord` | 2 | `mutantkit history --json` (`RunHistoryRecord`; v2 adds `runID`, `workUnitID` and `scope`: `whole`, `diff`, `partial` or `unknown`) | **bare array**, per-element `schemaVersion`; a record written before v2 is still listed with `scope: "unknown"` |
 | `operatorCatalogEntry` | 2 | `mutantkit operator-catalog --json` (`OperatorCatalogEntry`) | **bare array** with no operator ID given (per-element `schemaVersion`); a single **object** when an operator ID is given |
 | `qualityGateResult` | 1 | `mutantkit gate --json` (`QualityGateResult`) | object |
 | `buildDiagnosis` | 1 | `mutantkit doctor --json` (`BuildDiagnosis`) | object |
@@ -70,7 +70,11 @@ each carry their own `schemaVersion` — see
 `trustworthy` is fail-closed: `true` only when the stored `integrity.passed` is
 true, no check failed, and every required check (`report.results`,
 `plan.identity`, `plan.mutationIDs`, `result.identity`, `result.provenance`,
-`integrity.recompute`, `score.recompute`) was verifiable and passed. The new
+`baseline.consistency`, `integrity.recompute`, `score.recompute`) was
+verifiable and passed. `baseline.consistency` refuses a report whose baseline
+record contradicts it: a failed baseline with a passing integrity, no
+`baselineMismatch` violation or a stored score, or a passing baseline with a
+`baselineMismatch` violation. The new
 `trustStatus` says which case applies: `trustworthy`, `mismatch` (a check
 failed, or the stored integrity did not pass; exit code `2`) or
 `notFullyVerified` (nothing failed but a required check could not be verified,
@@ -81,7 +85,11 @@ checks are not verifiable and a clean report is `notFullyVerified`, never
 `trustworthy`. A mismatch outranks `notFullyVerified`. A report whose results were verified by an
 older verifier version than the current one is also `notFullyVerified` (exit
 code `5`), even with `--plan`: `result.provenance` is then not verifiable,
-because a report cannot be re-judged without its observations. The required
+because a report cannot be re-judged without its observations. `plan.identity`
+also compares the report's `workUnitID` and `configurationHash` with the plan's:
+a shard's report fails against the whole plan (or another shard), a report run
+under another configuration of the same work unit fails, and a report that never
+recorded either is `notFullyVerified`, never accepted. The required
 checks are not relaxed for it; `trust` prints "report was produced by an older
 verifier" with the versions and says to re-run for a verifiable report.
 `trustworthy` therefore means "every required check re-verified". That is a
@@ -98,6 +106,22 @@ failed), so `passed: true, complete: false` is a PARTIAL verification, and the
 `verify-run` text output ends with `PARTIAL: ...` instead of
 `Fully verified: every check passed.` A partial report must never be read as
 fully verified.
+
+`verify-run` also adds, only when the report cites a preserved result bundle, the
+check `evidence.resultArtifacts`. Each cited bundle (a result's `evidence.resultArtifact`
+and its `testAttempts[].resultArtifact`) is re-checked: the file is still retained under
+`.mutantkit/artifacts`, still has the digest recorded with its reference
+(`resultArtifactDigest`, additive and optional; a file's SHA-256 or a directory's
+tree digest), and its run record names the report's `planID` and `workUnitID`.
+A file missing from a run that is still retained, changed content, or a run record of
+another plan or work unit is a `fail`. `notVerifiable`: a reference with no recorded
+digest (written by an earlier version) or not in the current layout, a run whose
+artifacts retention has removed, a run record that cannot link it to the report, and a
+resumed or cache-served result (its bundle belongs to an earlier run; its digest is
+still checked). The check is not one of the
+required checks, so it never changes `trustworthy`, and it is not part of
+`tierAComplete`; it does change `passed` and `complete`. `inspect` prints a bundle
+that fails any of these as "not verifiable", never as the artifact.
 
 Completeness is split explicitly, additively and optionally (older output
 omits these keys). `tierAComplete` is computed from the report-only (Tier A)
@@ -118,7 +142,8 @@ changes which checks pass or fail. The `verify-run` text output reports both
 `verify-run --json` also carries an optional `executionStrategy`: the bound
 report's `executionStrategy` copied verbatim (`requested`, `effectiveCount`,
 `fallbackCount`, `degradationReason`, dynamic `fallbackReasonCounts` and
-planner-time `plannerFallbackReasonCounts`). `report.json` is the authoritative
+planner-time `plannerFallbackReasonCounts`, and `shardCoverage` when present).
+`report.json` is the authoritative
 artifact for execution provenance; verify-run adds no interpretation of its own.
 Treat report + verify-run as one required pair: an all-fallback run has
 `effectiveCount: 0` and is not schemata-qualified merely because its isolated
@@ -266,3 +291,18 @@ onto `JSONErrorEnvelope` now would be a breaking change to an existing,
 real `--json` consumer for a cosmetic consistency gain — not planned. A
 consumer of `inspect --json`'s error path must handle this one shape
 specially; every other command's error path is `JSONErrorEnvelope`.
+
+## Merged (sharded) reports
+
+A report produced by merging shard reports can carry three additional optional
+fields. All are absent from a single-run report and from older reports.
+
+- `interruption.shardReportIndexes`: present only when at least one shard
+  report was interrupted. The 0-based positions, in merge input order, of the
+  interrupted shard reports. `interruption.signal` joins the distinct signals;
+  `completedMutants` and `plannedMutants` are the merged report's own counts.
+- `executionStrategy.shardCoverage` and `batchExecution.shardCoverage`:
+  `{recordedShards, totalShards}`, present only when some merged shards did not
+  record that block. The block's counts then cover only the recording shards and
+  must not be read as the whole run; a schemata qualification check treats it as
+  not qualified. Absent when every shard recorded the block.

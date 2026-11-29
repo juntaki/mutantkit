@@ -76,7 +76,7 @@ struct RunCommand: AsyncParsableCommand {
         var settings = try ConfigurationLoader.load(explicitPath: common.configPath, projectRoot: root)
         try overrides.apply(to: &settings)
 
-        try ConfigurationPreflight.run(settings)
+        try ConfigurationPreflight.run(settings, projectRoot: root)
 
         settings.reports = try Self.resolvedFinalReports(configured: settings.reports, report: report, alsoReport: alsoReport)
 
@@ -107,13 +107,9 @@ struct RunCommand: AsyncParsableCommand {
         let settingsAsConfigured = settings
 
         // Independent MutantKit processes are not allowed to compete for the same
-        // project/destination — see `Self.acquireRunLock`'s own doc comment for
-        // why, and for the exact locking rule (pulled out of this already-large
-        // function so it stays testable and under this project's own line-count
-        // limits, not because the reasoning belongs anywhere else).
-        let lockAcquisition = try Self.acquireRunLock(
-            root: root, resolution: resolution, configuredDestination: settings.project.destination, runDirectory: runDirectory
-        )
+        // project/destination — see `DestinationLock`'s doc comment. Taken
+        // before any simulator side effect.
+        let lockAcquisition = try DestinationLock.acquire(context: resolution.context, runDirectory: runDirectory)
         let runLock = lockAcquisition.lock
         defer { runLock.release() }
 
@@ -261,23 +257,6 @@ struct RunCommand: AsyncParsableCommand {
         return resolution
     }
 
-    /// v0.5 Stable Contracts: diagnostics go to stderr, not stdout — both
-    /// lines here are the failure report itself (why the simulator was not
-    /// ready, and the consequence of failing closed), not separate success
-    /// output, so both move together. Pulled out of `run()` purely to keep
-    /// that function under this project's `function_body_length` limit, the
-    /// same motive as `acquireRunLock`/`PostProvisioningInputs` nearby.
-    private static func failClosedForSimulatorPreparationFailure(_ preparation: SimulatorPreparationRecord) throws -> Never {
-        FileHandle.standardError.write(Data(
-            "Simulator \(preparation.name ?? "(unknown)") did not pass bootstatus: \(preparation.detail ?? "unknown failure").\n".utf8
-        ))
-        FileHandle.standardError.write(Data(
-            ("Failing closed before the baseline: a simulator that cannot be verified ready "
-                + "would surface as infrastructure failures mid-run.\n").utf8
-        ))
-        throw ExitCode(MutantKitExit.operationalError)
-    }
-
     /// Everything `run()` does from this point on, given a (possibly
     /// simulator-pool-provisioned) `resolution` — split out purely so the
     /// simulator-pool cleanup above can wrap it in a single `do`/`catch`
@@ -305,6 +284,20 @@ struct RunCommand: AsyncParsableCommand {
     }
 
     private func runAfterSimulatorPoolProvisioned(_ inputs: PostProvisioningInputs) async throws {
+        let priorityStoreURL = inputs.runDirectory.appendingPathComponent("test-priority.json")
+        let (testAdapter, runnerPriorityStore) = Self.resolveTestAdapter(
+            inputs.settings.resolved, base: inputs.resolution.adapter.test, priorityStoreURL: priorityStoreURL
+        )
+        // A throw before an engine owns the store (dependency preflight, input capture, workspace manager,
+        // runtime identity, the schemata capability guard) builds no report; the load warning goes to stderr.
+        try await Self.draining(runnerPriorityStore) {
+            try await runWithPriorityStore(inputs, testAdapter: testAdapter, runnerPriorityStore: runnerPriorityStore)
+        }
+    }
+
+    private func runWithPriorityStore(
+        _ inputs: PostProvisioningInputs, testAdapter: any TestAdapter, runnerPriorityStore: TestPriorityStore?
+    ) async throws {
         let root = inputs.root
         let settings = inputs.settings
         let loadedPlan = inputs.loadedPlan
@@ -316,17 +309,22 @@ struct RunCommand: AsyncParsableCommand {
         let artifacts = runDirectory.appendingPathComponent("artifacts")
         try FileManager.default.createDirectory(at: artifacts, withIntermediateDirectories: true)
 
-        let priorityStoreURL = runDirectory.appendingPathComponent("test-priority.json")
-        let (testAdapter, runnerPriorityStore) = Self.resolveTestAdapter(
-            settings.resolved, base: resolution.adapter.test, priorityStoreURL: priorityStoreURL
+        try await Self.resolveDependenciesForConfirmationRetestIfNeeded(
+            settings.resolved, testAdapter: testAdapter, context: resolution.context
         )
 
-        try await Self.resolveDependenciesForConfirmationRetestIfNeeded(
-            settings.resolved, testAdapter: testAdapter, root: root
+        // The one capture of what every sandbox of this run is built from,
+        // proven against the sources the plan was made from. Both workspace
+        // managers materialize from it and the run's identities hash it, so
+        // an edit after this point fails the sandbox that would have carried
+        // it instead of being built, cached or resumed as the planned tree.
+        let inputClosure = try Self.captureInputClosure(
+            resolution: resolution, plan: loadedPlan, runDirectory: runDirectory
         )
 
         let executionContext = await prepareRunExecutionContext(
-            root: root, settings: settings, loadedPlan: loadedPlan, resolution: resolution, runDirectory: runDirectory, noResume: noResume
+            settings: settings, loadedPlan: loadedPlan, resolution: resolution, inputClosure: inputClosure,
+            runDirectory: runDirectory, noResume: noResume
         )
         let toolchain = executionContext.toolchain
         let checkpoints = executionContext.checkpoints
@@ -343,7 +341,8 @@ struct RunCommand: AsyncParsableCommand {
         let workspaces = try LocalPackageLayout.workspaceManager(
             layout: resolution.sandboxLayout ?? .projectOnly(root), kind: resolution.detection.kind,
             projectPath: settings.resolved.project.path,
-            scratchRoot: scratch, cleanSubtreeCloning: settings.resolved.execution.cleanSubtreeCloning
+            scratchRoot: scratch, cleanSubtreeCloning: settings.resolved.execution.cleanSubtreeCloning,
+            inputClosure: inputClosure
         )
         if await workspaces.supportsAPFSClone() {
             print("Sandboxes: APFS clone (copy-on-write)")
@@ -372,9 +371,14 @@ struct RunCommand: AsyncParsableCommand {
         let strategy = settings.resolved.execution.strategy
         let stop = strategy == .isolated ? RunStopRequest() : nil
         let progress = ProgressReporter(total: loadedPlan.mutations.count, label: "mutants")
+        // The run-time identity, derived once and before any work so an encoding failure costs nothing. From the
+        // as-configured settings, not `.resolved`: profile resolution decides from this (shard's) plan alone, so two
+        // shards of one configuration can legitimately resolve different strategies. The profile and the user's
+        // fields are the identity; the per-plan decisions follow from them.
+        let runtimeIdentity = try settings.asConfigured.runtimeIdentityHash
         let engineContext = HybridExecutionEngine.Context(
             plan: loadedPlan, configuration: settings.resolved, projectRoot: root,
-            adapter: resolution.adapter, testAdapter: testAdapter, toolchain: toolchain,
+            adapter: resolution.adapter, testAdapter: testAdapter, toolchain: toolchain, priorityStore: runnerPriorityStore,
             // Deliberately the same two values passed to
             // `HybridExecutionEngine.IsolatedRunOptions` below, not a
             // second cache instance or a second digest computation:
@@ -396,15 +400,19 @@ struct RunCommand: AsyncParsableCommand {
         )
         let executed = try await Self.withInterruptHandling(stop: stop) {
             try await Self.execute(
-                strategy: strategy, context: engineContext, workspaces: workspaces,
-                runDirectory: runDirectory, isolatedOptions: isolatedOptions
+                strategy: strategy, context: engineContext,
+                scope: SchemataScope(invocation: resolution.context, inputClosure: inputClosure, runDirectory: runDirectory),
+                workspaces: workspaces, isolatedOptions: isolatedOptions
             )
         }
         await progress.finish()
-        let report = Self.sealEvidenceArchive(evidenceArchive, in: executed, keep: settings.resolved.evidence?.keep)
+        let report = Self.sealEvidenceArchive(evidenceArchive, in: executed, retention: settings.resolved.evidence)
+            .recordingRuntimeConfigurationHash(runtimeIdentity)
+        Self.pruneResultArtifacts(in: artifacts, plan: loadedPlan, keep: settings.resolved.evidence?.keep, report: report)
 
         try await publish(
-            report, stop: stop, checkpointURL: checkpoints.fileURL, settings: settings.resolved, runDirectory: runDirectory
+            report, runPlan: loadedPlan, stop: stop, checkpointURL: checkpoints.fileURL, settings: settings.resolved,
+            runDirectory: runDirectory
         ) {
             // Rewritten with the *measured* baseline-adaptive timeout once the
             // baseline has actually run — the pre-run write above used
@@ -418,7 +426,8 @@ struct RunCommand: AsyncParsableCommand {
     /// What follows a finished (or interrupted) execution: the interruption exit, the reports, the optional
     /// timing file, the history entry, and the integrity, qualification and survivor exits.
     private func concludeRun(
-        _ report: RunReport, stop: RunStopRequest?, checkpointURL: URL, settings: Configuration, runDirectory: URL
+        _ report: RunReport, runPlan: MutationPlan, stop: RunStopRequest?, checkpointURL: URL, settings: Configuration,
+        runDirectory: URL
     ) async throws {
         // An interrupted run: write what exists (a report marked partial when
         // any mutant has a result), say how to resume, and exit with a code of
@@ -441,7 +450,7 @@ struct RunCommand: AsyncParsableCommand {
             print("Wrote \(timingOutputPath) (timing spans)")
         }
         if !noHistory {
-            Self.recordHistory(report, to: RunHistoryStore(root: runDirectory.appendingPathComponent("history")))
+            Self.recordHistory(report, plan: runPlan, to: RunHistoryStore(root: runDirectory.appendingPathComponent("history")))
         }
 
         // Integrity outranks everything: a run whose invariants did not reconcile
@@ -483,10 +492,19 @@ struct RunCommand: AsyncParsableCommand {
     /// does not decide *how* the two
     /// backends are sequenced, merged, or how a dynamic fallback is detected
     /// — that is 100% `HybridExecutionEngine` now.
+    /// What the schemata side of `execute` needs beyond the engine context: the resolved invocation (root,
+    /// package, container, scheme), the input capture and where the run's sandboxes live.
+    struct SchemataScope {
+        let invocation: ResolvedInvocationContext
+        let inputClosure: SandboxInputClosure
+        let runDirectory: URL
+    }
+
     private static func execute(
-        strategy: ExecutionMode, context: HybridExecutionEngine.Context, workspaces: WorkspaceManager,
-        runDirectory: URL, isolatedOptions: HybridExecutionEngine.IsolatedRunOptions
+        strategy: ExecutionMode, context: HybridExecutionEngine.Context, scope: SchemataScope,
+        workspaces: WorkspaceManager, isolatedOptions: HybridExecutionEngine.IsolatedRunOptions
     ) async throws -> RunReport {
+        let (invocation, inputClosure, runDirectory) = (scope.invocation, scope.inputClosure, scope.runDirectory)
         switch strategy {
         case .isolated:
             return try await HybridExecutionEngine.runIsolated(context: context, workspaces: workspaces, options: isolatedOptions)
@@ -518,7 +536,8 @@ struct RunCommand: AsyncParsableCommand {
                 kind: context.adapter.kind,
                 projectPath: context.configuration.project.path,
                 scratchRoot: schemataScratch,
-                cleanSubtreeCloning: context.configuration.execution.cleanSubtreeCloning
+                cleanSubtreeCloning: context.configuration.execution.cleanSubtreeCloning,
+                inputClosure: inputClosure
             )
             // Same "classify" timing span `SchemataRunOrchestration
             // .run`'s own former wrapper body used to wrap this call in
@@ -535,7 +554,7 @@ struct RunCommand: AsyncParsableCommand {
             // `context.configuration.timeouts` itself and resolves each
             // limit separately.
             let classifyStart = GateTimingRecorder.shared.now()
-            let classification = try await SchemataRunOrchestration.classify(context)
+            let classification = try await SchemataRunOrchestration.classify(context, invocation: invocation)
             await GateTimingRecorder.shared.record("classify", start: classifyStart)
             return try await HybridExecutionEngine.runHybrid(
                 context: context, classification: classification, workspaces: workspaces,
@@ -571,8 +590,9 @@ extension RunCommand {
     /// or manifest refresh could then be read as a result. What the run
     /// persisted is discarded here, while the run lock is still held, not
     /// only when the scope ends.
-    func publish(
-        _ report: RunReport, stop: RunStopRequest?, checkpointURL: URL, settings: Configuration, runDirectory: URL,
+    func publish( // swiftlint:disable:this function_parameter_count
+        _ report: RunReport, runPlan: MutationPlan, stop: RunStopRequest?, checkpointURL: URL, settings: Configuration,
+        runDirectory: URL,
         refreshManifest: () -> Void
     ) async throws {
         if let monitor = RunContainmentMonitor.current, monitor.isAborted {
@@ -582,6 +602,8 @@ extension RunCommand {
         if report.baseline.passed {
             refreshManifest()
         }
-        try await concludeRun(report, stop: stop, checkpointURL: checkpointURL, settings: settings, runDirectory: runDirectory)
+        try await concludeRun(
+            report, runPlan: runPlan, stop: stop, checkpointURL: checkpointURL, settings: settings, runDirectory: runDirectory
+        )
     }
 }

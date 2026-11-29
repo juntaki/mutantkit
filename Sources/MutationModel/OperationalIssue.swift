@@ -62,6 +62,21 @@ public struct OperationalIssue: Codable, Sendable, Hashable {
         /// or embedded by the schemata strategy have no observations to
         /// archive in this run.
         case evidenceArchiveIncomplete
+        /// Evidence retention (`evidence.keep`) could not list or remove archives, or left legacy
+        /// archives of unknown age in place. Never affects a verdict.
+        case evidenceRetentionIncomplete
+        /// A result bundle the run meant to retain could not be published
+        /// (copy/move failure, or the run-scoped destination already existed).
+        /// The mutant's evidence then carries no artifact reference; the
+        /// verdict is unaffected.
+        case resultArtifactNotPreserved
+        /// The test-priority history file could not be used (unreadable, no or
+        /// unknown version, invalid contents) and was ignored as a whole: test
+        /// order falls back to the stable default. Never affects a verdict.
+        case priorityHistoryIgnored
+        /// The test-priority history could not be persisted; learning from this
+        /// run may be lost. Never affects ordering within the run or any verdict.
+        case priorityHistoryWriteFailed
     }
 
     public let severity: Severity

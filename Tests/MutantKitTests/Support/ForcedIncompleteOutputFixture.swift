@@ -104,13 +104,8 @@ enum ForcedIncompleteOutputFixture {
             BoundedProcessWait.wait(holder, timeoutSeconds: 10)
         }
 
-        let readyDeadline = Date().addingTimeInterval(10)
-        while !FileManager.default.fileExists(atPath: readyPath), Date() < readyDeadline {
-            usleep(10000)
-        }
-        guard FileManager.default.fileExists(atPath: readyPath) else {
-            throw SetupFailure(description: "the fd-holder process never became ready to receive the descriptor")
-        }
+        // Ends on the holder's readiness file, or on the holder having died.
+        try ReadinessHandshake.waitForFile(at: readyPath) { holder.isRunning }
 
         // The drain wait is shortened from its 5 s default to 1 s: the holder keeps its copy of the pipe
         // open for `holderSleepSeconds` (60), so the drain still cannot reach EOF, and every caller no

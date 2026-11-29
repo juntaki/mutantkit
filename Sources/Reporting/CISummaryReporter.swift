@@ -19,7 +19,7 @@ public struct CISummaryReporter: Reporter {
         var out = ["## Mutation testing"]
         if let interruption = report.interruption {
             out.append(
-                "> [!WARNING]\n> **Partial result** — interrupted by \(interruption.signal) after "
+                "> [!WARNING]\n> **Partial result** — interrupted by \(interruption.cause) after "
                     + "\(interruption.completedMutants) of \(interruption.plannedMutants) mutants. "
                     + "Not a trustworthy measurement; resume the run to finish it."
             )

@@ -447,9 +447,10 @@ jobs:
           # composite step's own rendering, against this real pipeline's
           # real output, without depending on cross-step $GITHUB_STEP_SUMMARY
           # sharing that GitHub Actions does not provide.
+          # Outcome of the whole composite action (a superset of its inner run step): fails safe, never reads a failure as a pass.
           local_summary="$RUNNER_TEMP/reproduced-job-summary.md"
           : > "$local_summary"
-          GITHUB_STEP_SUMMARY="$local_summary" mutantkit-src/Scripts/action/summarize-gate.sh gate-result.json .mutantkit/summary.md
+          MUTANTKIT_RUN_STEP_OUTCOME="${{ steps.mutantkit.outcome }}" GITHUB_STEP_SUMMARY="$local_summary" mutantkit-src/Scripts/action/summarize-gate.sh gate-result.json .mutantkit/summary.md
           cat "$local_summary"
           grep -q ':white_check_mark: Mutation quality gate passed' "$local_summary" \
             || { echo "::error::job summary is missing the expected pass banner"; exit 1; }
@@ -508,9 +509,11 @@ jobs:
       - run: chmod +x test-binary/mutantkit
         shell: bash
 
-      # `effectiveScore.minimum: 101` cannot be met by any report (a
-      # percentage cannot exceed 100) — deterministic, without needing an
-      # actually-uncovered mutant.
+      # `effectiveScore.minimum: 100` is a VALID config (a percentage must be
+      # within 0...100) that this fixture provably cannot meet: it
+      # deliberately carries surviving mutants (an untested `isFreeShipping`,
+      # an unpinned `bulkDiscountRate` boundary), so the effective score is
+      # below 100 — the gate fails deterministically.
       - name: Stage the fixture project with an unmeetable quality gate
         shell: bash
         run: |
@@ -530,8 +533,14 @@ jobs:
           reports: [console]
           qualityGate:
             effectiveScore:
-              minimum: 101
+              minimum: 100
           YAML
+
+      # The gate must fail at the GATE, not at config loading: an invalid
+      # config stops the run before gate-result.json exists.
+      - name: Assert the staged config is valid
+        shell: bash
+        run: test-binary/mutantkit config
 
       - name: "Run mutantkit via action.yml (mode: ci) — expected to fail"
         id: mutantkit
@@ -564,9 +573,10 @@ jobs:
           # gate-result.json this pipeline produced re-proves the same
           # rendering without relying on cross-step file sharing GitHub
           # Actions does not provide.
+          # Outcome of the whole composite action (a superset of its inner run step): fails safe, never reads a failure as a pass.
           local_summary="$RUNNER_TEMP/reproduced-job-summary.md"
           : > "$local_summary"
-          GITHUB_STEP_SUMMARY="$local_summary" mutantkit-src/Scripts/action/summarize-gate.sh gate-result.json
+          MUTANTKIT_RUN_STEP_OUTCOME="${{ steps.mutantkit.outcome }}" GITHUB_STEP_SUMMARY="$local_summary" mutantkit-src/Scripts/action/summarize-gate.sh gate-result.json
           cat "$local_summary"
           grep -q ':x: Mutation quality gate failed' "$local_summary" \
             || { echo "::error::job summary is missing the expected failure banner"; exit 1; }
@@ -599,6 +609,17 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Exit contract of the CI orchestration against a fake `mutantkit`: a
+      # failing `run` is never turned into success by a passing gate.
+      - name: orchestrate-ci exit contract (fake mutantkit)
+        shell: bash
+        run: Scripts/action/orchestrate-ci-selftest.sh
+
+      # The job summary's verdict must agree with the run step's outcome.
+      - name: summarize-gate verdict contract
+        shell: bash
+        run: Scripts/action/summarize-gate-selftest.sh
 
       # Drives Scripts/action/summarize-gate.sh directly, against
       # hand-crafted gate-result.json fixtures — the operational-failure and
@@ -639,7 +660,7 @@ jobs:
           printf '{"schemaVersion":1,"passed":false,"violations":[{"kind":"effectiveScore","detail":"62%% < 70%% minimum"}]}' > gate-result.json
           export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/summary-fail.md"
           : > "$GITHUB_STEP_SUMMARY"
-          Scripts/action/summarize-gate.sh gate-result.json
+          MUTANTKIT_RUN_STEP_OUTCOME=failure Scripts/action/summarize-gate.sh gate-result.json
           cat "$GITHUB_STEP_SUMMARY"
           grep -q ':x: Mutation quality gate failed' "$GITHUB_STEP_SUMMARY"
           grep -q 'effectiveScore' "$GITHUB_STEP_SUMMARY"
@@ -651,7 +672,7 @@ jobs:
           printf '{"schemaVersion":1,"passed":true,"violations":[]}' > gate-result.json
           export GITHUB_STEP_SUMMARY="$RUNNER_TEMP/summary-pass.md"
           : > "$GITHUB_STEP_SUMMARY"
-          Scripts/action/summarize-gate.sh gate-result.json
+          MUTANTKIT_RUN_STEP_OUTCOME=success Scripts/action/summarize-gate.sh gate-result.json
           grep -q ':white_check_mark: Mutation quality gate passed' "$GITHUB_STEP_SUMMARY"
 
       - name: A missing gate-result.json is reported honestly, not silently

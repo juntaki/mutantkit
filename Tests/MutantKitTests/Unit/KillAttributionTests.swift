@@ -46,7 +46,10 @@ struct KillAttributionTests {
     }
 
     private func timeoutConfirmation(_ status: TestRunStatus) -> ConfirmationObservation {
-        ConfirmationObservation(kind: .timeout, run: run(status), activation: proven, confirmingBuildProductHash: "h1")
+        // The confirmation records the limit it ran under (the primary `run` timed out under 30s), as the runner does.
+        ConfirmationObservation(
+            kind: .timeout, run: run(status).recordingRunLimit(30), activation: proven, confirmingBuildProductHash: "h1"
+        )
     }
 
     private func restricted(_ tests: [String], _ attribution: TestExecutionRecord.Attribution = .standalone) -> TestExecutionRecord {

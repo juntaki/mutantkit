@@ -24,7 +24,7 @@ extension EvidenceArchiveTests {
         let log = OperationalIssueLog()
         func assembler(archive: EvidenceArchiveWriter?) -> MutationEvidenceAssembler {
             MutationEvidenceAssembler(
-                plan: fixture.plan, policy: Self.policy, checkpoints: nil, artifactsRoot: nil, resultCache: nil,
+                plan: fixture.plan, policy: Self.policy, checkpoints: nil, artifactStore: nil, resultCache: nil,
                 resultCacheDigest: nil, progress: nil, operationalIssues: log, evidenceArchive: archive
             )
         }

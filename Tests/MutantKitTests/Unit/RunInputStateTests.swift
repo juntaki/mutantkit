@@ -41,12 +41,17 @@ struct RunInputStateTests {
         return Fixture(parent: parent, projectRoot: core, siblingRoot: mapper, layout: layout, scratchRoot: scratch)
     }
 
+    static func closure(_ fixture: Fixture) throws -> SandboxInputClosure {
+        try SandboxInputClosure.capture(layout: fixture.layout, scratchRoots: [fixture.scratchRoot])
+    }
+
+    /// The digest the run input state folds in. The project root is unchanged
+    /// in every test that compares two of these, so a difference is the
+    /// external root's.
     static func externalDigest(_ fixture: Fixture) throws -> String {
-        let inputs = try RunInputState.externalPackageInputs(
-            of: fixture.layout, scratchRoots: [fixture.scratchRoot], excludes: WorkspaceManager.defaultExcludes
-        )
-        try #require(inputs.map(\.relativeIdentity) == ["SwiftMapper"])
-        return inputs[0].contentDigest
+        let closure = try closure(fixture)
+        try #require(closure.roots.dropFirst().map(\.containerRelativePath) == ["SwiftMapper"])
+        return closure.digest(excludingProjectRelativePaths: [])
     }
 
     @Test("An external root in no repository is digested from its files, without git")
@@ -124,9 +129,9 @@ struct RunInputStateTests {
             atPath: mapper.appendingPathComponent("Link").path, withDestinationPath: "Sources"
         )
 
-        let digested = try RunInputState.contentEntries(
-            of: mapper, scratchRoots: [fixture.scratchRoot], excludes: WorkspaceManager.defaultExcludes
-        ).map { String($0.prefix { $0 != "=" }) }
+        let digested = try Self.closure(fixture).roots[1].entries.map {
+            $0.kind == .directory ? $0.relativePath + "/" : $0.relativePath
+        }
 
         let workspaces = try WorkspaceManager(layout: fixture.layout, scratchRoot: fixture.scratchRoot)
         let sandbox = try await workspaces.createSandbox(id: "baseline")
@@ -144,8 +149,38 @@ struct RunInputStateTests {
         #expect(!digested.contains { $0.hasPrefix(".build") || $0.hasSuffix(".log") })
     }
 
-    @Test("An unreadable file in an external root disables the checkpoint and both caches")
-    func unreadableExternalFileDisablesAllIdentities() async throws {
+    /// The state describes the tree the sandboxes carry, which includes
+    /// ignored generated files that git's listing of the project never shows.
+    @Test("An ignored generated file in the project moves the input state; an excluded config edit does not")
+    func projectInputStateIsTheMaterializedTree() async throws {
+        let repo = try GitFixture.makeRepository(named: "MutantKit-InputState-project")
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let canonical = repo.resolvingSymlinksInPath()
+        try GitFixture.write("Generated.swift\n", at: canonical.appendingPathComponent(".gitignore"))
+        try GitFixture.write("version: 1\n", at: canonical.appendingPathComponent(ConfigurationLoader.fileName))
+        try GitFixture.write("let a = 1\n", at: canonical.appendingPathComponent("Sources/a.swift"))
+        try GitFixture.write("let g = 1\n", at: canonical.appendingPathComponent("Sources/Generated.swift"))
+        try GitFixture.run(["add", "."], in: canonical)
+        try GitFixture.run(["commit", "-m", "baseline"], in: canonical)
+        let excluded: Set = [ConfigurationLoader.fileName]
+        func state() async throws -> RunInputState {
+            try await RunInputState.compute(
+                projectRoot: canonical, closure: SandboxInputClosure.capture(layout: .projectOnly(canonical)),
+                excludingProjectRelativePaths: excluded
+            )
+        }
+
+        let before = try await state()
+        try GitFixture.write("version: 2\n", at: canonical.appendingPathComponent(ConfigurationLoader.fileName))
+        #expect(try await state() == before)
+        try GitFixture.write("let g = 2\n", at: canonical.appendingPathComponent("Sources/Generated.swift"))
+        let after = try await state()
+        #expect(after.worktreeContentState == before.worktreeContentState, "git cannot see the ignored file")
+        #expect(after.sandboxInputDigest != before.sandboxInputDigest)
+    }
+
+    @Test("An unreadable file in an external root fails the run's input capture")
+    func unreadableExternalFileDisablesAllIdentities() throws {
         let fixture = try Self.makeFixture()
         defer {
             try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: Self.lockedPath(fixture))
@@ -156,20 +191,9 @@ struct RunInputStateTests {
         try GitFixture.write("secret\n", at: URL(fileURLWithPath: Self.lockedPath(fixture)))
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: Self.lockedPath(fixture))
 
-        #expect(throws: RunContextProbeError.self) {
-            _ = try RunInputState.externalPackageInputs(
-                of: fixture.layout, scratchRoots: [fixture.scratchRoot], excludes: WorkspaceManager.defaultExcludes
-            )
-        }
-        let state = await RunCommand.runInputState(
-            root: fixture.projectRoot, layout: fixture.layout, scratchRoots: [fixture.scratchRoot],
-            toolchainCacheIdentityComplete: true
-        )
-        #expect(state == nil)
-        #expect(
-            RunCommand.runIdentities(inputState: state, configuration: Configuration(), toolchain: makeToolchain(), workUnitID: "wu")
-                == RunCommand.RunIdentities(checkpoint: nil, coverageCacheDigest: nil, resultCacheDigest: nil)
-        )
+        // The run captures its closure before any identity: an unreadable
+        // input is an explicit error, never an identity over a partial tree.
+        #expect(throws: SandboxInputClosureError.self) { _ = try Self.closure(fixture) }
     }
 
     static func lockedPath(_ fixture: Fixture) -> String {
@@ -182,29 +206,18 @@ struct RunInputStateTests {
         defer { try? FileManager.default.removeItem(at: fixture.parent) }
         try FileManager.default.removeItem(at: fixture.siblingRoot)
 
-        #expect(throws: RunContextProbeError.self) {
-            _ = try RunInputState.externalPackageInputs(
-                of: fixture.layout, scratchRoots: [fixture.scratchRoot], excludes: WorkspaceManager.defaultExcludes
-            )
-        }
+        #expect(throws: SandboxInputClosureError.self) { _ = try Self.closure(fixture) }
     }
 
     /// Every identity folds in the whole state, not only the worktree: the
     /// project's place in the sandbox reaches compiled paths, and each
     /// external package's content reaches the build.
-    @Test("Every identity moves with the workspace path and with each external input", arguments: [
-        RunInputState(worktreeContentState: "w", workspaceRelativePath: "Apps/Core", externalPackageInputs: []),
-        RunInputState(
-            worktreeContentState: "w", workspaceRelativePath: "",
-            externalPackageInputs: [ExternalPackageInput(relativeIdentity: "SwiftMapper", contentDigest: "d")]
-        ),
-        RunInputState(
-            worktreeContentState: "w", workspaceRelativePath: "",
-            externalPackageInputs: [ExternalPackageInput(relativeIdentity: "Mapper", contentDigest: "d")]
-        )
+    @Test("Every identity moves with the workspace path and with the sandbox input digest", arguments: [
+        RunInputState(worktreeContentState: "w", workspaceRelativePath: "Apps/Core", sandboxInputDigest: "d"),
+        RunInputState(worktreeContentState: "w", workspaceRelativePath: "", sandboxInputDigest: "e")
     ])
     func everyIdentityFoldsInTheWholeState(changed: RunInputState) {
-        let base = RunInputState(worktreeContentState: "w", workspaceRelativePath: "", externalPackageInputs: [])
+        let base = RunInputState(worktreeContentState: "w", workspaceRelativePath: "", sandboxInputDigest: "d")
         let identities = { (state: RunInputState) in
             RunCommand.runIdentities(inputState: state, configuration: Configuration(), toolchain: makeToolchain(), workUnitID: "wu")
         }

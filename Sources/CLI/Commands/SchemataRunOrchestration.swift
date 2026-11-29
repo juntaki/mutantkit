@@ -75,13 +75,12 @@ enum SchemataRunOrchestration {
     /// only the CLI layer can compute (per this plan's §0 module-boundary
     /// finding), still handed to `HybridExecutionEngine.runHybrid` as an
     /// explicit parameter.
-    static func classify(_ context: Context) async throws -> Classification {
+    static func classify(_ context: Context, invocation: ResolvedInvocationContext) async throws -> Classification {
         try await classify(
             Inputs(
-                plan: context.plan, projectRoot: context.projectRoot, kind: context.adapter.kind,
-                scheme: context.configuration.project.scheme,
+                plan: context.plan, invocation: invocation,
                 toolchainHash: HybridExecutionEngine.toolchainHash(context.toolchain),
-                buildArgumentsHash: context.configuration.buildIdentityHash
+                buildArgumentsHash: try context.configuration.buildIdentityHash
             ),
             warn: { print($0) }
         )
@@ -92,22 +91,16 @@ enum SchemataRunOrchestration {
     /// which mutations embed.
     struct Inputs {
         let plan: MutationPlan
-        let projectRoot: URL
-        let kind: ProjectKind
-        let scheme: String?
+        /// The project root, package, container and scheme every resolver below reads.
+        let invocation: ResolvedInvocationContext
         let toolchainHash: String
         let buildArgumentsHash: String
 
         /// The same inputs over only `mutations`.
         func replacingMutations(_ mutations: [MutationPoint]) -> Inputs {
             Inputs(
-                plan: MutationPlan(
-                    planID: plan.planID, createdAt: plan.createdAt, projectRoot: plan.projectRoot,
-                    toolchain: plan.toolchain, configurationHash: plan.configurationHash,
-                    sourceFileHashes: plan.sourceFileHashes, mutations: mutations, skipped: plan.skipped,
-                    operators: plan.operators, planningHash: plan.planningHash
-                ),
-                projectRoot: projectRoot, kind: kind, scheme: scheme,
+                plan: plan.narrowed(mutations: mutations, skipped: plan.skipped),
+                invocation: invocation,
                 toolchainHash: toolchainHash, buildArgumentsHash: buildArgumentsHash
             )
         }
@@ -221,7 +214,7 @@ enum SchemataRunOrchestration {
 
     private static func classify(_ inputs: Inputs, warn: (String) -> Void) async throws -> Classification {
         var sources: [String: Data] = [:]
-        try read(files: Set(inputs.plan.mutations.map(\.file)), projectRoot: inputs.projectRoot, into: &sources)
+        try read(files: Set(inputs.plan.mutations.map(\.file)), projectRoot: inputs.invocation.projectRoot, into: &sources)
 
         let empty = Classification(programs: [], embeddedIDs: [], sources: sources, plannerFallbackReasons: [:])
 
@@ -229,21 +222,17 @@ enum SchemataRunOrchestration {
         let backendID: String
         var filesOutsideBuild: [String: String] = [:]
         do {
-            switch inputs.kind {
+            switch inputs.invocation.kind {
             case .swiftPackageMacOS, .swiftPackageApple:
-                targetInfo = try await SwiftPMTargetResolver.resolveTargetInfo(projectRoot: inputs.projectRoot)
+                targetInfo = try await SwiftPMTargetResolver.resolveTargetInfo(in: inputs.invocation)
                 backendID = "swiftpm-schemata-v1"
             case .xcodeProject:
-                let scoped = try await XcodeTargetResolver.resolveSchemeScopedTargetInfo(
-                    projectRoot: inputs.projectRoot, scheme: inputs.scheme
-                )
+                let scoped = try await XcodeTargetResolver.resolveSchemeScopedTargetInfo(in: inputs.invocation)
                 targetInfo = scoped.targetInfo
                 filesOutsideBuild = outsideSchemeReasons(scoped.filesOutsideScheme)
                 backendID = "xcode-schemata-v1"
             case .xcodeWorkspace:
-                let scoped = try await XcodeTargetResolver.resolveSchemeScopedWorkspaceTargetInfo(
-                    projectRoot: inputs.projectRoot, scheme: inputs.scheme
-                )
+                let scoped = try await XcodeTargetResolver.resolveSchemeScopedWorkspaceTargetInfo(in: inputs.invocation)
                 targetInfo = scoped.targetInfo
                 filesOutsideBuild = outsideSchemeReasons(scoped.filesOutsideScheme)
                 backendID = "xcode-schemata-v1"
@@ -258,7 +247,7 @@ enum SchemataRunOrchestration {
                 // resolution failure below, just without pretending an
                 // attempt was made.
                 warn(
-                    "! Schemata target resolution is not yet implemented for \(inputs.kind.rawValue); "
+                    "! Schemata target resolution is not yet implemented for \(inputs.invocation.kind.rawValue); "
                         + "every mutation will run in isolated mode this run."
                 )
                 return empty
@@ -271,9 +260,9 @@ enum SchemataRunOrchestration {
         // One scheme build compiles every target it reaches from the same sandbox, so a lowered file that
         // two of those targets compile must declare the schemata runtime in both modules; a chunk is
         // planned per target and only declares it in its own. Such files run isolated, per mutation.
-        if inputs.kind == .xcodeProject || inputs.kind == .xcodeWorkspace {
+        if inputs.invocation.kind == .xcodeProject || inputs.invocation.kind == .xcodeWorkspace {
             let mutatedFiles = Set(inputs.plan.mutations.map(\.file))
-            for (file, infos) in targetInfo where mutatedFiles.contains(file) && Set(infos.map(\.target)).count > 1 {
+            for (file, infos) in targetInfo where mutatedFiles.contains(file) && Set(infos.map { "\($0.projectIdentity)\u{0}\($0.target)" }).count > 1 {
                 targetInfo[file] = nil
                 filesOutsideBuild[file] = "the file is compiled by several targets that one scheme build compiles together"
             }
@@ -295,7 +284,7 @@ enum SchemataRunOrchestration {
         // closed on it (`.missingSource`), degrading a real, otherwise-
         // embeddable target to isolated fallback for no structural reason.
         let targetFiles = Set(targetInfo.keys).subtracting(sources.keys)
-        try read(files: targetFiles, projectRoot: inputs.projectRoot, into: &sources)
+        try read(files: targetFiles, projectRoot: inputs.invocation.projectRoot, into: &sources)
 
         let backend = SchemataBackendInfo(
             backendID: backendID, backendVersion: 1,

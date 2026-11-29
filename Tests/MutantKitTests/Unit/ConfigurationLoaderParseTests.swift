@@ -105,40 +105,16 @@ struct ConfigurationLoaderParseTests {
         #expect(configuration.execution.workers == 3)
     }
 
-    /// v0.5 Stable Contracts: an unrecognized key, at any level, is
-    /// currently ignored rather than rejected by the decoder itself — the
-    /// JSON Schema's `additionalProperties: false` is only ever advertised
-    /// to a schema-aware editor (`ConfigurationSchemaParityTests
-    /// .typoNestedKeyIsRejectedByTheSchema` pins that half), never enforced
-    /// by `ConfigurationLoader`/`mutantkit config` at load time (see
-    /// `ConfigurationValidation.swift`'s own comment on this exact gap).
-    /// That behavior was previously correct-but-unpinned: nothing failed if
-    /// it silently changed (e.g. a Yams/Codable version bump adding strict
-    /// unknown-key rejection). This locks it in as an explicit, enforced
-    /// contract rather than an artifact of how `Codable` happens to behave
-    /// today.
-    @Test("An unrecognized key, top-level or nested, is silently ignored rather than rejected")
-    func unrecognizedKeysAreIgnored() throws {
-        let configuration = try ConfigurationLoader.parse("""
-        version: 1
-        bogusTopLevelKey: 1
-        project:
-          kind: xcodeProject
-          scheme: MyApp
-        execution:
-          workerz: 4
-        tests:
-          targets:
-            - MyAppTests
-        """, environment: [:])
-
-        #expect(configuration.project.kind == .xcodeProject)
-        #expect(configuration.project.scheme == "MyApp")
-        #expect(configuration.tests.targets == ["MyAppTests"])
-        #expect(
-            configuration.execution.workers == Configuration().execution.workers,
-            "the typo'd 'workerz' must not affect the real 'workers' default"
-        )
+    /// Unrecognized keys at any level are rejected at load, so a typo can never
+    /// silently fall back to a default; the allowed set is the published schema.
+    @Test("An unrecognized key, top-level or nested, is rejected rather than ignored")
+    func unrecognizedKeysAreRejected() {
+        #expect(throws: ConfigurationError.self) {
+            try ConfigurationLoader.parse("version: 1\nbogusTopLevelKey: 1\n", environment: [:])
+        }
+        #expect(throws: ConfigurationError.self) {
+            try ConfigurationLoader.parse("version: 1\nexecution:\n  workerz: 4\n", environment: [:])
+        }
     }
 
     @Test("ProjectDetectionPlan's own generated template always parses back cleanly")
@@ -147,6 +123,39 @@ struct ConfigurationLoaderParseTests {
             let template = ConfigurationLoader.template(for: kind, scheme: nil, destination: nil, testTargets: [])
             let configuration = try ConfigurationLoader.parse(template, environment: [:])
             #expect(configuration.project.kind == kind)
+        }
+    }
+
+    /// An explicit null on a list/scalar key is a load error, so a starter config must
+    /// never write a key with an empty value (a bare `key:` that nothing is nested under).
+    @Test("The generated template has no uncommented key with an empty or null value")
+    func templateHasNoEmptyValues() throws {
+        let kinds: [ProjectKind] = [.auto, .swiftPackageMacOS, .swiftPackageApple, .xcodeProject, .xcodeWorkspace]
+        for kind in kinds {
+            for (scheme, destination, targets) in [
+                (String?.none, String?.none, [String]()),
+                ("App", "platform=iOS Simulator,name=iPhone 16", ["AppTests"])
+            ] {
+                let template = ConfigurationLoader.template(
+                    for: kind, scheme: scheme, destination: destination, testTargets: targets
+                )
+                let lines = template.split(separator: "\n", omittingEmptySubsequences: false)
+                    .map(String.init)
+                    .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && !$0.trimmingCharacters(in: .whitespaces).hasPrefix("#") }
+                func indent(_ line: String) -> Int { line.prefix { $0 == " " }.count }
+                for (index, line) in lines.enumerated() {
+                    let value = line.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).dropFirst().first
+                        .map { $0.split(separator: "#", omittingEmptySubsequences: false).first.map(String.init) ?? "" }?
+                        .trimmingCharacters(in: .whitespaces)
+                    guard let value, !line.trimmingCharacters(in: .whitespaces).hasPrefix("-") else { continue }
+                    if ["null", "~"].contains(value) {
+                        Issue.record("\(kind): null value in `\(line)`")
+                    } else if value.isEmpty {
+                        let nested = lines.indices.contains(index + 1) && indent(lines[index + 1]) > indent(line)
+                        #expect(nested, "\(kind): empty value in `\(line)`")
+                    }
+                }
+            }
         }
     }
 

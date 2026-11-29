@@ -31,7 +31,7 @@ struct MutationEvidenceAssembler: Sendable {
     let plan: MutationPlan
     let policy: MutationVerdictVerifier.VerdictVerificationPolicy
     let checkpoints: CheckpointStore?
-    let artifactsRoot: URL?
+    let artifactStore: ResultArtifactStore?
     let resultCache: MutationResultCache?
     let resultCacheDigest: String?
     let progress: MutationModel.ProgressReporter?
@@ -216,7 +216,7 @@ struct MutationEvidenceAssembler: Sendable {
         activation: ActivationEvidence? = nil,
         buildCommand: CommandRecord? = nil,
         testCommand: CommandRecord? = nil,
-        resultArtifact: String? = nil,
+        resultArtifact: ResultArtifactStore.Published? = nil,
         crashConfirmation: CrashConfirmation? = nil,
         timeoutConfirmation: TimeoutConfirmation? = nil,
         testAttempts: [TestAttemptEvidence] = []
@@ -229,7 +229,8 @@ struct MutationEvidenceAssembler: Sendable {
             applicationEvidence: activation.map(MutationApplicationEvidence.isolated),
             buildCommand: artifact?.command ?? buildCommand,
             testCommand: testCommand,
-            resultArtifact: resultArtifact,
+            resultArtifact: resultArtifact?.reference,
+            resultArtifactDigest: resultArtifact?.digest,
             crashConfirmation: crashConfirmation,
             timeoutConfirmation: timeoutConfirmation,
             testAttempts: testAttempts
@@ -247,31 +248,27 @@ struct MutationEvidenceAssembler: Sendable {
     /// kill preserves one artifact per wave it survived, plus its final
     /// one): without a distinguishing label, a later wave's identically-named
     /// bundle would land at the same destination path as an earlier one.
-    func preserve(_ url: URL?, for point: MutationPoint, in sandbox: URL, label: String? = nil) -> String? {
-        guard let url, let artifactsRoot, FileManager.default.fileExists(atPath: url.path) else { return nil }
+    ///
+    /// `existing`: `url` restates an attempt already published when it ended, possibly from a
+    /// sandbox that no longer exists; that publication is the answer, nothing is published again.
+    func preserve(
+        _ url: URL?, for point: MutationPoint, in sandbox: URL, label: String? = nil, reusing existing: ResultArtifactStore.Published? = nil
+    ) async -> ResultArtifactStore.Published? {
+        if let existing { return existing }
+        guard let url, let artifactStore, FileManager.default.fileExists(atPath: url.path) else { return nil }
 
-        let filename = label.map { "\($0)-\(url.lastPathComponent)" } ?? url.lastPathComponent
-        let relative = point.id.rawValue + "/" + filename
-        let destination = artifactsRoot.appendingPathComponent(relative)
-
+        // Copy rather than move when the bundle lives outside the sandbox:
+        // there it may be a directory the adapter still owns.
+        let move = url.resolvingSymlinksInPath().path.hasPrefix(sandbox.path + "/")
         do {
-            try FileManager.default.createDirectory(
-                at: destination.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try? FileManager.default.removeItem(at: destination)
-
-            // Copy rather than move when the bundle lives outside the sandbox:
-            // there it may be a directory the adapter still owns.
-            if url.resolvingSymlinksInPath().path.hasPrefix(sandbox.path + "/") {
-                try FileManager.default.moveItem(at: url, to: destination)
-            } else {
-                try FileManager.default.copyItem(at: url, to: destination)
-            }
+            return try artifactStore.publish(url, mutationID: point.id.rawValue, label: label, moveSource: move)
         } catch {
+            let diagnosis = "result artifact for \(point.id) was not preserved: \(error)"
+            FileHandle.standardError.write(Data("warning: \(diagnosis)\n".utf8))
+            await operationalIssues.append(
+                OperationalIssue(severity: .warning, kind: .resultArtifactNotPreserved, mutationID: point.id, diagnosis: diagnosis)
+            )
             return nil
         }
-
-        return relative
     }
 }

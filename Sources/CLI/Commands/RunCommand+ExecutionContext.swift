@@ -1,4 +1,5 @@
 import AppleBuildAdapters
+import ArgumentParser
 import Foundation
 import MutationExecution
 import MutationModel
@@ -30,49 +31,6 @@ extension RunCommand {
     struct RunConfiguration {
         let resolved: Configuration
         let asConfigured: Configuration
-    }
-
-    /// Acquires `RunIsolationLock` for this run and returns the lock root
-    /// `run()` also needs for `ResourceSnapshot.capture(lockRoot:)` right
-    /// afterward — pulled out of `run()` itself purely to keep that
-    /// already-large function's own body under this project's
-    /// `function_body_length` limit.
-    ///
-    /// Independent MutantKit processes are not allowed to compete for the
-    /// same project/destination. Real-project validation demonstrated that
-    /// severe resource contention and shared simulator pressure can change
-    /// a mutant's observable failure mode (crash vs timeout), which
-    /// changes scoring if the two processes are allowed to interfere.
-    /// Internal workers remain allowed: they share this one owning process
-    /// and therefore this one lock.
-    ///
-    /// Acquired before simulator preparation, not after: a codex review
-    /// found the original ordering booted/prepared the simulator *before*
-    /// this lock, so two independent processes racing for the same
-    /// destination could both boot/prepare it concurrently — CoreSimulator
-    /// contention, one process's environment changes bleeding into the
-    /// other's — before either noticed the collision. Lock first means a
-    /// losing process fails here, before it has touched the simulator at
-    /// all.
-    ///
-    /// Keyed on the *resolved* destination, not the raw config string: two
-    /// `mutantkit.yml`s that spell the same physical simulator differently
-    /// — destination unset (implicit "auto") in one, an explicit
-    /// `platform=iOS Simulator,name=iPhone 17 Pro` in the other, both
-    /// resolving to the same booted device — would otherwise take
-    /// different lock keys and race that one simulator concurrently,
-    /// exactly what this lock exists to prevent. `resolvedDestination`
-    /// already pins that answer once, before `run()` calls this (see
-    /// `AppleAdapterFactory.resolve`); reusing it here means "same device"
-    /// and "same lock key" are the same fact, not two facts that can drift
-    /// apart.
-    static func acquireRunLock(
-        root: URL, resolution: AppleAdapterFactory.Resolution, configuredDestination: String?, runDirectory: URL
-    ) throws -> (lock: RunIsolationLock, lockRoot: URL) {
-        let destinationIdentity = Self.lockIdentity(for: resolution.adapter, configuredDestination: configuredDestination)
-        let lockRoot = runDirectory.appendingPathComponent("run-locks")
-        let lock = try RunIsolationLock.acquire(projectRoot: root, lockRoot: lockRoot, destination: destinationIdentity)
-        return (lock, lockRoot)
     }
 
     /// The outcome of `provisionSimulatorWorkerPoolIfNeeded`: a
@@ -124,9 +82,14 @@ extension RunCommand {
         // in-memory bookkeeping, not something provisioning needs at all
         // (nothing here is leased).
         let provisioningPool = SimulatorPool(workingDirectory: projectRoot)
-        let orphans = await provisioningPool.cleanupOrphanClones()
-        if !orphans.isEmpty {
-            print("Simulator pool: cleaned up \(orphans.count) orphaned clone(s) left by a previous interrupted run.")
+        let recovery = await provisioningPool.recoverAbandonedClones()
+        if !recovery.deleted.isEmpty {
+            print("Simulator pool: cleaned up \(recovery.deleted.count) clone(s) left by a previous interrupted run.")
+        }
+        if !recovery.failures.isEmpty {
+            FileHandle.standardError.write(Data(
+                "warning: could not recover abandoned simulator clone(s): \(recovery.failures.joined(separator: "; "))\n".utf8
+            ))
         }
 
         let devices: [SimulatorDevice]
@@ -153,20 +116,19 @@ extension RunCommand {
         }
 
         let newAdapter = AppleAdapterFactory.adapter(
-            for: resolution.detection,
+            for: resolution.context,
             configuration: configuration,
-            projectRoot: projectRoot,
-            resolvedDestination: projectAdapter.resolvedDestination,
             workerDevicesByWorkspace: devicesByWorkspace,
             sandboxLayout: resolution.sandboxLayout
         )
 
         return SimulatorWorkerPoolProvision(
             resolution: AppleAdapterFactory.Resolution(
-                adapter: newAdapter, detection: resolution.detection, sandboxLayout: resolution.sandboxLayout
+                adapter: newAdapter, context: resolution.context, sandboxLayout: resolution.sandboxLayout
             ),
             cleanup: {
                 let failures = await provisioningPool.releaseWorkerPool(devices, base: baseDevice)
+                await provisioningPool.endCloneSession()
                 if !failures.isEmpty {
                     FileHandle.standardError.write(Data(
                         "warning: could not delete simulator clone(s): \(failures.joined(separator: ", "))\n".utf8
@@ -196,9 +158,10 @@ extension RunCommand {
     /// had already built would date the run by whichever mutant happened to
     /// be in flight when it ran.
     func prepareRunExecutionContext(
-        root: URL, settings: RunConfiguration, loadedPlan: MutationPlan,
-        resolution: AppleAdapterFactory.Resolution, runDirectory: URL, noResume: Bool
+        settings: RunConfiguration, loadedPlan: MutationPlan,
+        resolution: AppleAdapterFactory.Resolution, inputClosure: SandboxInputClosure, runDirectory: URL, noResume: Bool
     ) async -> RunExecutionContext {
+        let root = resolution.context.projectRoot
         let toolchainProbe = await ToolchainProbe.fingerprint(
             workingDirectory: root, resolvedDestination: (resolution.adapter as? XcodeBuildProjectAdapter)?.resolvedDestination
         )
@@ -224,11 +187,7 @@ extension RunCommand {
         // disables all three, and the reason is printed once here.
         let identities = Self.runIdentities(
             inputState: await Self.runInputState(
-                root: root, layout: resolution.sandboxLayout ?? .projectOnly(root),
-                scratchRoots: [
-                    runDirectory.appendingPathComponent("sandboxes"),
-                    runDirectory.appendingPathComponent("schemata-sandboxes")
-                ],
+                root: root, closure: inputClosure,
                 toolchainCacheIdentityComplete: toolchainProbe.identityEvidenceComplete,
                 planProjectRelativePath: Self.projectRelativePath(of: URL(fileURLWithPath: plan), in: root)
             ),
@@ -321,6 +280,29 @@ extension RunCommand {
         let resultCacheDigest: String?
     }
 
+    /// The closure of what the run's sandboxes carry, captured once against
+    /// the sources `plan` was made from. An edit between planning and now (or
+    /// a planned source the sandbox copy would not carry) is an operational
+    /// error on stderr, not a silently different tree.
+    static func captureInputClosure(
+        resolution: AppleAdapterFactory.Resolution, plan: MutationPlan, runDirectory: URL
+    ) throws -> SandboxInputClosure {
+        do {
+            return try SandboxInputClosure.capture(
+                context: resolution.context,
+                layout: resolution.sandboxLayout ?? .projectOnly(resolution.context.projectRoot),
+                plannedFileHashes: plan.sourceFileHashes,
+                scratchRoots: [
+                    runDirectory.appendingPathComponent("sandboxes"),
+                    runDirectory.appendingPathComponent("schemata-sandboxes")
+                ]
+            )
+        } catch {
+            FileHandle.standardError.write(Data("The sandbox inputs cannot be captured: \(error)\n".utf8))
+            throw ExitCode(MutantKitExit.operationalError)
+        }
+    }
+
     /// The run's input state, or `nil` with the reason printed once.
     ///
     /// Not computed at all when the toolchain identity is already known to
@@ -328,8 +310,7 @@ extension RunCommand {
     /// worktree and package walks are the slow part.
     static func runInputState(
         root: URL,
-        layout: SandboxLayout,
-        scratchRoots: [URL],
+        closure: SandboxInputClosure,
         toolchainCacheIdentityComplete: Bool,
         planProjectRelativePath: String? = nil,
         processRunner: RunContextProbe.ProcessRunner = RunContextProbe.defaultProcessRunner
@@ -348,7 +329,7 @@ extension RunCommand {
             // through the work unit ID, and neither cache keys on which mutants were planned.
             let excluded = Set([ConfigurationLoader.fileName] + [planProjectRelativePath].compactMap { $0 })
             return try await RunInputState.compute(
-                projectRoot: root, layout: layout, scratchRoots: scratchRoots,
+                projectRoot: root, closure: closure,
                 excludingProjectRelativePaths: excluded, processRunner: processRunner
             )
         } catch {
@@ -437,13 +418,14 @@ extension RunCommand {
             workUnitID: plan.workUnitID,
             startedAt: Date(),
             resolvedDestination: (context.resolution.adapter as? XcodeBuildProjectAdapter)?.resolvedDestination,
-            scheme: context.settings.project.scheme,
+            scheme: context.resolution.context.scheme,
+            schemeSource: context.resolution.context.schemeSource,
             testTargets: context.settings.tests.targets,
             extraTestArguments: context.settings.tests.extraArguments,
             mutantTimeoutSeconds: context.settings.timeouts.mutant.resolve(baselineDuration: baselineDuration),
             baselineTimeoutSeconds: context.settings.timeouts.baselineSeconds,
             toolchain: context.toolchain,
-            configurationHash: context.settings.configurationHash,
+            configurationHash: try context.settings.configurationHash,
             resourceSnapshot: context.resourceSnapshot,
             simulatorPreparation: context.simulatorPreparation
         ).write(to: url)

@@ -53,11 +53,24 @@ struct TrustCommand: ParsableCommand {
         var loadedPlan = try plan.map { path in try load(path: path, role: "plan", code: "plan") { try MutationPlan.decode(from: $0) } }
         var planSource = loadedPlan == nil ? TrustReport.VerificationSection.PlanSource.none : .supplied
         var planPath = plan
-        if loadedPlan == nil,
-           let found = PlanLocator.discover(for: runReport, reportPath: report, root: common.resolvedProjectRoot) {
-            loadedPlan = found.plan
-            planSource = .discovered
-            planPath = found.path
+        if loadedPlan == nil {
+            switch PlanLocator.discover(for: runReport, reportPath: report, root: common.resolvedProjectRoot) {
+            case let .found(found):
+                loadedPlan = found.plan
+                planSource = .discovered
+                planPath = found.path
+            case .absent:
+                break
+            case let .incompatible(paths):
+                FileHandle.standardError.write(Data(
+                    ("No plan matches this report's work set (parent plan found in \(paths.joined(separator: ", ")), "
+                        + "but none is the plan this report ran); pass --plan.\n").utf8
+                ))
+            case let .ambiguous(paths):
+                FileHandle.standardError.write(Data(
+                    "Several plans fit this report (\(paths.joined(separator: ", "))); pass --plan.\n".utf8
+                ))
+            }
         }
         let archive = try EvidenceArchiveLocator.resolve(
             for: runReport, explicit: evidence, root: common.resolvedProjectRoot, json: json

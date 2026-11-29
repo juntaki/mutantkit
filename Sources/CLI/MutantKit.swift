@@ -65,7 +65,8 @@ struct MutantKit: AsyncParsableCommand {
             ShardCommand.self,
             MergeCommand.self,
             MigrateCommand.self,
-            OperatorCatalogCommand.self
+            OperatorCatalogCommand.self,
+            CleanLegacySimulatorClonesCommand.self
         ],
         defaultSubcommand: nil
     )

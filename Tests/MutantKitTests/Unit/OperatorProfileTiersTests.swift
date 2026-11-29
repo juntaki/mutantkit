@@ -104,8 +104,8 @@ struct OperatorProfileTiersTests {
         #expect(json.contains("\"profile\":\"\(raw)\""))
 
         let redecoded = try JSONDecoder().decode(Configuration.self, from: encoder.encode(configuration))
-        #expect(redecoded.configurationHash == configuration.configurationHash)
-        #expect(configuration.configurationHash == expectedHash)
+        #expect(try redecoded.configurationHash == configuration.configurationHash)
+        #expect(try configuration.configurationHash == expectedHash)
     }
 
     // MARK: - Canonical vs legacy presentation
@@ -167,7 +167,8 @@ struct OperatorProfileTiersTests {
         let root = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         let operators = try #require((root["properties"] as? [String: Any])?["operators"] as? [String: Any])
         let profile = try #require((operators["properties"] as? [String: Any])?["profile"] as? [String: Any])
-        let values = try #require(profile["enum"] as? [String])
+        // `profile: null` is "not set" (the environment profile applies), so the enum lists null too.
+        let values = try #require(profile["enum"] as? [Any]).compactMap { $0 as? String }
         #expect(Set(values) == Set(OperatorProfile.allCases.map(\.rawValue)))
     }
 }

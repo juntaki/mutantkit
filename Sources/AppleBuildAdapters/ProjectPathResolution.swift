@@ -8,7 +8,23 @@ import MutationExecution
 /// example a monorepo umbrella with the package one level down. Plan-time
 /// discovery, the sandboxed build and test, sandbox layout discovery and the
 /// containment proof must all agree on this location, so they all ask here.
-enum ProjectPathResolution {
+public enum ProjectPathResolution {
+    /// `packageDirectory`'s position below the project root, "/"-separated:
+    /// "" for the root itself (and for a path that cannot name a place
+    /// inside it), "pkg" for `project.path: ./pkg/`.
+    public static func packageRelativePath(projectPath: String?) -> String {
+        guard let projectPath, !projectPath.isEmpty, !projectPath.hasPrefix("/") else { return "" }
+        var parts: [Substring] = []
+        for part in projectPath.split(separator: "/") where part != "." {
+            if part == ".." {
+                guard parts.popLast() != nil else { return "" }
+            } else {
+                parts.append(part)
+            }
+        }
+        return parts.joined(separator: "/")
+    }
+
     /// `directory` itself when `projectPath` is unset, empty, `"."` or
     /// absolute; `directory` plus `projectPath` otherwise.
     ///

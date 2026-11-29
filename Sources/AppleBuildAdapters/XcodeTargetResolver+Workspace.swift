@@ -1,17 +1,22 @@
 import Foundation
 
 extension XcodeTargetResolver {
-    /// The `.xcodeproj` files a workspace references, in document order. `group:` paths are
-    /// relative to the enclosing `Group` (itself `group:`-relative), `container:` to the
-    /// workspace's directory, `absolute:` as written; `self:` (the workspace's own project) and
-    /// anything that is not an `.xcodeproj` are skipped. Exposed for unit testing.
+    /// The `.xcodeproj` files a workspace references, in document order. A location is `group:`
+    /// (relative to the enclosing `Group`'s own resolved location), `container:` (relative to the
+    /// workspace's directory) or `absolute:`; a `Group` may itself use any of the three. `self:` and
+    /// non-project files are skipped. A project or workspace named through any other form, or a nested
+    /// `.xcworkspace`, throws `unsupportedWorkspaceLocation` instead of being dropped. Exposed for unit testing.
     static func parseWorkspaceMemberProjects(
         workspaceData: Data, workspaceContainer: URL, workspacePath: String
     ) throws -> [URL] {
         let collector = WorkspaceDataCollector(container: workspaceContainer)
         let parser = XMLParser(data: workspaceData)
         parser.delegate = collector
-        guard parser.parse() else {
+        let parsed = parser.parse()
+        if let failure = collector.failure {
+            throw ResolutionError.unsupportedWorkspaceLocation(path: workspacePath, detail: failure)
+        }
+        guard parsed else {
             throw ResolutionError.workspaceUnreadable(
                 path: workspacePath, underlying: parser.parserError.map { "\($0)" } ?? "not valid XML"
             )
@@ -23,23 +28,29 @@ extension XcodeTargetResolver {
     private final class WorkspaceDataCollector: NSObject, XMLParserDelegate {
         let container: URL
         var projects: [URL] = []
-        private var groupStack: [String] = []
+        var failure: String?
+        /// Resolved directory of each enclosing `Group`; empty at the workspace's top level.
+        private var groupStack: [URL] = []
 
         init(container: URL) { self.container = container }
 
-        private func resolve(_ location: String, groups: [String]) -> URL? {
-            guard let colon = location.firstIndex(of: ":") else { return nil }
-            let kind = location[..<colon]
+        private var currentBase: URL { groupStack.last ?? container }
+
+        private enum Resolved {
+            case url(URL)
+            case selfReference
+            case unsupported
+        }
+
+        private func resolve(_ location: String) -> Resolved {
+            guard let colon = location.firstIndex(of: ":") else { return .unsupported }
             let path = String(location[location.index(after: colon)...])
-            switch kind {
-            case "group":
-                return (groups + [path]).reduce(container) { $0.appendingPathComponent($1) }
-            case "container":
-                return container.appendingPathComponent(path)
-            case "absolute":
-                return URL(fileURLWithPath: path)
-            default:
-                return nil
+            switch location[..<colon] {
+            case "group": return .url(currentBase.appendingPathComponent(path))
+            case "container": return .url(container.appendingPathComponent(path))
+            case "absolute": return .url(URL(fileURLWithPath: path))
+            case "self": return .selfReference
+            default: return .unsupported
             }
         }
 
@@ -47,25 +58,52 @@ extension XcodeTargetResolver {
             _ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?,
             attributes attributeDict: [String: String] = [:]
         ) {
-            guard let location = attributeDict["location"] else {
-                if elementName == "Group" { groupStack.append("") }
+            switch elementName {
+            case "Group": startGroup(attributeDict["location"], parser)
+            case "FileRef": startFileRef(attributeDict["location"], parser)
+            default: break
+            }
+        }
+
+        private func startGroup(_ location: String?, _ parser: XMLParser) {
+            // A group without a location of its own does not move its children.
+            guard let location, !location.isEmpty else {
+                groupStack.append(currentBase)
                 return
             }
-            switch elementName {
-            case "Group":
-                // A group's own location is `group:<dir>` relative to its parent group.
-                groupStack.append(location.hasPrefix("group:") ? String(location.dropFirst("group:".count)) : "")
-            case "FileRef":
-                if let url = resolve(location, groups: groupStack.filter { !$0.isEmpty }), url.pathExtension == "xcodeproj" {
+            switch resolve(location) {
+            case let .url(url): groupStack.append(url)
+            case .selfReference: groupStack.append(currentBase)
+            case .unsupported:
+                fail("Group location '\(location)'", parser)
+                groupStack.append(currentBase)
+            }
+        }
+
+        private func startFileRef(_ location: String?, _ parser: XMLParser) {
+            guard let location else { return }
+            let named = location.split(separator: ".").last.map(String.init) ?? ""
+            switch resolve(location) {
+            case let .url(url):
+                if url.pathExtension == "xcodeproj" {
                     projects.append(url.standardizedFileURL)
+                } else if url.pathExtension == "xcworkspace" {
+                    fail("nested workspace reference '\(location)'", parser)
                 }
-            default:
+            case .selfReference:
                 break
+            case .unsupported:
+                if named == "xcodeproj" || named == "xcworkspace" { fail("project or workspace location '\(location)'", parser) }
             }
         }
 
         func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
             if elementName == "Group" { _ = groupStack.popLast() }
+        }
+
+        private func fail(_ detail: String, _ parser: XMLParser) {
+            if failure == nil { failure = detail }
+            parser.abortParsing()
         }
     }
 }

@@ -51,7 +51,7 @@ struct MergeCommand: AsyncParsableCommand {
         do {
             try RunHistoryStore(
                 root: common.resolvedProjectRoot.appendingPathComponent(".mutantkit/history")
-            ).record(merged)
+            ).record(merged, plan: loadedPlan)
         } catch {
             let diagnosis = "history write failed for \(merged.planID): \(error)"
             FileHandle.standardError.write(Data("warning: \(diagnosis)\n".utf8))

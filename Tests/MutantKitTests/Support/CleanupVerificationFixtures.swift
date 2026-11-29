@@ -37,11 +37,14 @@ extension TestRunResult {
         resultArtifactPath: URL?,
         diagnosis: String,
         isBatchAttributedTimeout: Bool = false,
+        timeoutLimitSeconds: Double? = 30,
         crashProvenance: CrashProvenance? = nil
     ) {
         self.init(
             status: status, summary: summary, command: command, resultArtifactPath: resultArtifactPath, diagnosis: diagnosis,
-            isBatchAttributedTimeout: isBatchAttributedTimeout, crashProvenance: crashProvenance, cleanupVerified: true
+            timeoutOrigin: status == .timedOut ? (isBatchAttributedTimeout ? .sharedBatch : .process) : nil,
+            timeoutLimitSeconds: status == .timedOut ? timeoutLimitSeconds : nil,
+            crashProvenance: crashProvenance, cleanupVerified: true
         )
     }
 }

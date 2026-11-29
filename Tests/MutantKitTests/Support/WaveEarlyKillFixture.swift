@@ -73,7 +73,8 @@ struct WaveEarlyKillFixture {
         // timeout shape (`false` — this one configuration was individually,
         // trustworthily identified).
         batchAttributedTimeouts: (_ points: [MutationPoint]) -> Set<MutationID> = { _ in [] },
-        incrementalBuild: Bool = false
+        incrementalBuild: Bool = false,
+        artifactsRoot: URL? = nil
     ) async throws -> WaveRun {
         try writeMutantProject(count: count)
 
@@ -114,7 +115,8 @@ struct WaveEarlyKillFixture {
             waveDurationSeconds: waveDurationSeconds,
             unbatchedOverride: unbatchedOverride(points),
             batchAttributedTimeouts: batchAttributedTimeouts(points),
-            clock: clock
+            clock: clock,
+            writesBundlesInBatchWorkspace: artifactsRoot != nil
         )
 
         let priorityStoreURL = scratchRoot.appendingPathComponent("priority-\(UUID().uuidString).json")
@@ -126,6 +128,7 @@ struct WaveEarlyKillFixture {
             build: WaveStubBuildAdapter(),
             test: adapter,
             workspaces: workspaces,
+            artifactsRoot: artifactsRoot,
             priorityStore: TestPriorityStore(url: priorityStoreURL),
             monotonicNow: clock.now
         )
@@ -235,6 +238,9 @@ actor SpyWaveAdapter: TestSelecting, BatchTestable {
     /// default for every mutant) means the native-XCTest-timeout shape —
     /// `false`, this one configuration individually identified.
     private let batchAttributedTimeouts: Set<MutationID>
+    /// Each batch member gets a result bundle inside the batch workspace, like a real adapter's, so
+    /// it dies with that workspace unless the runner preserved it.
+    private let writesBundlesInBatchWorkspace: Bool
     private(set) var runBatchCalls: [[BatchMutantItem]] = []
     private(set) var runBatchTimeouts: [Double] = []
     private(set) var runBatchNativeTimeoutAllowances: [Double?] = []
@@ -247,8 +253,10 @@ actor SpyWaveAdapter: TestSelecting, BatchTestable {
         waveDurationSeconds: Double = 0,
         unbatchedOverride: [MutationID: TestRunStatus] = [:],
         batchAttributedTimeouts: Set<MutationID> = [],
-        clock: ManualClock? = nil
+        clock: ManualClock? = nil,
+        writesBundlesInBatchWorkspace: Bool = false
     ) {
+        self.writesBundlesInBatchWorkspace = writesBundlesInBatchWorkspace
         self.perTestCoverage = perTestCoverage
         self.waveOutcomes = waveOutcomes
         self.fullSuiteOutcomes = fullSuiteOutcomes
@@ -313,16 +321,30 @@ actor SpyWaveAdapter: TestSelecting, BatchTestable {
             let isBatchAttributedTimeout = batchAttributedTimeouts.contains(item.id)
             if let tests = item.selectedTests, let single = tests.first, tests.count == 1 {
                 let status = waveOutcomes[item.id]?[single] ?? .passed
-                results[item.id] = Self.result(status, isBatchAttributedTimeout: isBatchAttributedTimeout)
+                results[item.id] = Self.result(
+                    status, isBatchAttributedTimeout: isBatchAttributedTimeout,
+                    bundle: bundle(for: item, in: workspace, call: runBatchCalls.count)
+                )
             } else {
                 let status = fullSuiteOutcomes[item.id] ?? .passed
                 results[item.id] = Self.result(status, isBatchAttributedTimeout: isBatchAttributedTimeout)
             }
         }
-        return results
+        // Like the Xcode adapter, record the limit that cut a timed-out member off: the native allowance for a
+        // per-configuration cut-off, the invocation's own limit for a batch-wide one.
+        return results.mapValues {
+            $0.recordingTimeoutLimit($0.timeoutOrigin == .process ? (nativeTimeoutAllowanceSeconds ?? timeoutSeconds) : timeoutSeconds)
+        }
     }
 
-    private static func result(_ status: TestRunStatus, isBatchAttributedTimeout: Bool = false) -> TestRunResult {
+    private func bundle(for item: BatchMutantItem, in workspace: URL, call: Int) -> URL? {
+        guard writesBundlesInBatchWorkspace else { return nil }
+        let url = workspace.appendingPathComponent("wave\(call)-\(item.id.rawValue).xcresult")
+        try? Data("bundle-wave-\(call)".utf8).write(to: url)
+        return url
+    }
+
+    private static func result(_ status: TestRunStatus, isBatchAttributedTimeout: Bool = false, bundle: URL? = nil) -> TestRunResult {
         TestRunResult(
             status: status,
             summary: status == .failed
@@ -331,9 +353,10 @@ actor SpyWaveAdapter: TestSelecting, BatchTestable {
                 ? TestOutcomeSummary(total: 1, passed: 1, failed: 0, failingTests: [], durationSeconds: 0.01)
                 : nil,
             command: CommandRecord(executable: "xcodebuild", arguments: ["test"], workingDirectory: "/t"),
-            resultArtifactPath: nil,
+            resultArtifactPath: bundle,
             diagnosis: "scripted \(status.rawValue)",
-            isBatchAttributedTimeout: isBatchAttributedTimeout
+            isBatchAttributedTimeout: isBatchAttributedTimeout,
+            timeoutLimitSeconds: nil
         )
     }
 }

@@ -13,14 +13,18 @@ public enum AppleAdapterFactory {
     /// The adapter, plus how the project was identified.
     public struct Resolution: Sendable {
         public let adapter: any ProjectAdapter
-        public let detection: ProjectDetection
         /// The layout `adapter` was built with, once one is resolved (see
-        /// `withSandboxLayout(_:configuration:projectRoot:)`).
+        /// `withSandboxLayout(_:resolution:configuration:)`).
         public let sandboxLayout: SandboxLayout?
+        /// The invocation context `adapter` was built from; consumers read
+        /// root, package directory, container, scheme and destination here.
+        public let context: ResolvedInvocationContext
 
-        public init(adapter: any ProjectAdapter, detection: ProjectDetection, sandboxLayout: SandboxLayout? = nil) {
+        public var detection: ProjectDetection { context.detection }
+
+        public init(adapter: any ProjectAdapter, context: ResolvedInvocationContext, sandboxLayout: SandboxLayout? = nil) {
             self.adapter = adapter
-            self.detection = detection
+            self.context = context
             self.sandboxLayout = sandboxLayout
         }
     }
@@ -43,17 +47,33 @@ public enum AppleAdapterFactory {
         in directory: URL,
         manifestDumps: SwiftPMManifestDumps? = nil
     ) async throws -> Resolution {
+        try await resolve(
+            configuration: configuration, in: directory, manifestDumps: manifestDumps, processRunner: defaultProcessRunner,
+            schemeDiscoveryLogPath: ProcessInfo.processInfo.environment[SchemeDiscoveryObservationLog.environmentVariable]
+        )
+    }
+
+    /// `resolve` with the `xcodebuild`/`simctl` runner injectable, so a test can
+    /// drive the whole resolution against a fake tool.
+    static func resolve(
+        configuration: Configuration,
+        in directory: URL,
+        manifestDumps: SwiftPMManifestDumps? = nil,
+        processRunner: @escaping ProcessRunner,
+        schemeDiscoveryLogPath: String?
+    ) async throws -> Resolution {
         let detection = try await detect(configuration: configuration, in: directory, manifestDumps: manifestDumps)
-        let resolvedDestination = try await resolveDestinationIfNeeded(
-            for: detection.kind, configuration: configuration, in: directory
+        let (resolvedDestination, resolvedScheme) = try await resolveDestinationIfNeeded(
+            for: detection, configuration: configuration, in: directory,
+            processRunner: processRunner, schemeDiscoveryLogPath: schemeDiscoveryLogPath
         )
-        return Resolution(
-            adapter: adapter(
-                for: detection, configuration: configuration, projectRoot: directory,
-                resolvedDestination: resolvedDestination
-            ),
-            detection: detection
+        let context = ResolvedInvocationContext(
+            projectRoot: directory, projectPath: configuration.project.path, detection: detection,
+            scheme: resolvedScheme ?? configuration.project.scheme,
+            schemeSource: configuration.project.scheme == nil ? .autoResolved : .configured,
+            resolvedDestination: resolvedDestination
         )
+        return Resolution(adapter: adapter(for: context, configuration: configuration), context: context)
     }
 
     /// Resolves an adapter using a destination already resolved by an
@@ -76,39 +96,36 @@ public enum AppleAdapterFactory {
         let completed = try await DestinationResolver.completingForReplay(
             resolvedDestination, using: SimulatorPool(workingDirectory: directory)
         )
-        return Resolution(
-            adapter: adapter(
-                for: detection, configuration: configuration, projectRoot: directory,
-                resolvedDestination: completed
-            ),
-            detection: detection
+        let context = ResolvedInvocationContext(
+            projectRoot: directory, projectPath: configuration.project.path, detection: detection,
+            scheme: configuration.project.scheme, resolvedDestination: completed
         )
+        return Resolution(adapter: adapter(for: context, configuration: configuration), context: context)
     }
 
     /// Builds the adapter for an already-known kind.
     ///
-    /// - Parameter projectRoot: the real project root. The adapter needs it to
-    ///   re-resolve the project file against each sandbox; without it, builds
-    ///   would read the user's unmutated sources.
+    /// The adapter re-resolves `context`'s container against each sandbox
+    /// (relative to `context.projectRoot`); without that, builds would read
+    /// the user's unmutated sources.
     public static func adapter(
-        for detection: ProjectDetection,
+        for context: ResolvedInvocationContext,
         configuration: Configuration,
-        projectRoot: URL,
-        resolvedDestination: ResolvedDestination? = nil,
         workerDevicesByWorkspace: [String: SimulatorDevice]? = nil,
         sandboxLayout: SandboxLayout? = nil
     ) -> any ProjectAdapter {
-        switch detection.kind {
+        switch context.kind {
         case .swiftPackageMacOS:
             SwiftPackageMacOSProjectAdapter(configuration: configuration, sandboxLayout: sandboxLayout)
 
         case .swiftPackageApple, .xcodeProject, .xcodeWorkspace:
             XcodeBuildProjectAdapter(
-                configuration: configuration,
-                kind: detection.kind,
-                projectFile: detection.projectFile,
-                projectRoot: projectRoot,
-                resolvedDestination: resolvedDestination,
+                configuration: configuration.settingScheme(context.scheme),
+                schemeSource: context.schemeSource,
+                kind: context.kind,
+                projectFile: context.detection.projectFile,
+                projectRoot: context.projectRoot,
+                resolvedDestination: context.resolvedDestination,
                 workerDevicesByWorkspace: workerDevicesByWorkspace,
                 sandboxLayout: sandboxLayout
             )
@@ -132,20 +149,65 @@ public enum AppleAdapterFactory {
     /// adapter constructed without a `resolvedDestination` would have
     /// derived on its own — resolution changes *when* the answer is
     /// computed and how many times, not what the answer is.
-    private static func resolveDestinationIfNeeded(
-        for kind: ProjectKind,
+    ///
+    /// Also returns the scheme resolved on the way (nil when none was needed
+    /// or none could be named): one listing per invocation, reused by the
+    /// destination probe and, through the adapter built from the context
+    /// (`adapter(for:configuration:)`), by the baseline.
+    static func resolveDestinationIfNeeded(
+        for detection: ProjectDetection,
         configuration: Configuration,
-        in directory: URL
-    ) async throws -> ResolvedDestination? {
+        in directory: URL,
+        processRunner: @escaping ProcessRunner = defaultProcessRunner,
+        schemeDiscoveryLogPath: String? =
+            ProcessInfo.processInfo.environment[SchemeDiscoveryObservationLog.environmentVariable]
+    ) async throws -> (destination: ResolvedDestination?, scheme: String?) {
+        let kind = detection.kind
         switch kind {
         case .swiftPackageMacOS, .auto:
-            return nil
+            return (nil, nil)
         case .swiftPackageApple, .xcodeProject, .xcodeWorkspace:
             let configured = configuration.project.destination
             let requested = configured ?? DestinationResolver.defaultDestination(for: kind)
-            let pool = SimulatorPool(workingDirectory: directory)
-            return try await DestinationResolver.resolve(requested, using: pool, isBuiltInDefault: configured == nil)
+            let pool = SimulatorPool(workingDirectory: directory, processRunner: processRunner)
+            var schemeDestinations: SchemeDestinations?
+            var resolvedScheme: String?
+            if DestinationResolver.isSimulatorDestination(requested) {
+                (resolvedScheme, schemeDestinations) = try await probeScheme(
+                    detection: detection, configuration: configuration, in: directory,
+                    processRunner: processRunner, schemeDiscoveryLogPath: schemeDiscoveryLogPath
+                )
+            }
+            let destination = try await DestinationResolver.resolve(
+                requested, using: pool, schemeDestinations: schemeDestinations, isBuiltInDefault: configured == nil
+            )
+            return (destination, resolvedScheme)
         }
+    }
+
+    /// Resolves the invocation's scheme with ONE `xcodebuild -list` (logged to
+    /// the scheme-discovery log like every other listing) and probes that
+    /// scheme's destinations; the probe runs no listing of its own.
+    static func probeScheme(
+        detection: ProjectDetection,
+        configuration: Configuration,
+        in directory: URL,
+        processRunner: @escaping ProcessRunner = defaultProcessRunner,
+        schemeDiscoveryLogPath: String? =
+            ProcessInfo.processInfo.environment[SchemeDiscoveryObservationLog.environmentVariable]
+    ) async throws -> (scheme: String?, destinations: SchemeDestinations?) {
+        let shape = XcodeInvocationShape(
+            kind: detection.kind, container: detection.projectFile, projectRoot: directory,
+            configuredDerivedDataPath: configuration.project.derivedDataPath
+        )
+        let scheme = try await XcodeSchemeResolver(
+            configuredScheme: configuration.project.scheme, shape: shape, processRunner: processRunner
+        ).uniqueScheme(in: directory, logPath: schemeDiscoveryLogPath)
+        let destinations = try await SchemeDestinations.probe(
+            scheme: scheme, shape: shape, extraArguments: configuration.tests.extraArguments,
+            in: directory, processRunner: processRunner
+        )
+        return (scheme, destinations)
     }
 
     /// Honours an explicit `project.kind`, and detects only when asked to.
@@ -163,7 +225,7 @@ public enum AppleAdapterFactory {
             return ProjectDetection(
                 kind: configuration.project.kind,
                 reason: "mutantkit.yml sets project.kind to \(configuration.project.kind.rawValue).",
-                projectFile: locateProjectFile(for: configuration.project.kind, in: directory)
+                projectFile: try locateProjectFile(for: configuration.project.kind, in: directory)
             )
         }
         return try await ProjectDetector.detect(in: directory, manifestDumps: manifestDumps)
@@ -171,17 +233,12 @@ public enum AppleAdapterFactory {
 
     /// Finds the file a configured kind implies, so an explicit kind still gets
     /// the `-workspace`/`-project` argument it needs.
-    private static func locateProjectFile(for kind: ProjectKind, in directory: URL) -> URL? {
-        let contents = (try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil
-        )) ?? []
-
+    private static func locateProjectFile(for kind: ProjectKind, in directory: URL) throws -> URL? {
         switch kind {
         case .xcodeWorkspace:
-            return contents.first { $0.pathExtension == "xcworkspace" }
+            return try ProjectContainerLocator.workspace(in: directory)
         case .xcodeProject:
-            return contents.first { $0.pathExtension == "xcodeproj" }
+            return try ProjectContainerLocator.project(in: directory)
         case .swiftPackageApple, .swiftPackageMacOS:
             let manifest = directory.appendingPathComponent("Package.swift")
             return FileManager.default.fileExists(atPath: manifest.path) ? manifest : nil
@@ -242,16 +299,23 @@ public extension AppleAdapterFactory {
     /// `resolution` with its adapter rebuilt for `layout`, keeping the
     /// destination it already resolved.
     static func withSandboxLayout(
-        _ layout: SandboxLayout, resolution: Resolution, configuration: Configuration, projectRoot: URL
+        _ layout: SandboxLayout, resolution: Resolution, configuration: Configuration
     ) -> Resolution {
         Resolution(
-            adapter: adapter(
-                for: resolution.detection, configuration: configuration, projectRoot: projectRoot,
-                resolvedDestination: (resolution.adapter as? XcodeBuildProjectAdapter)?.resolvedDestination,
-                sandboxLayout: layout
-            ),
-            detection: resolution.detection,
+            adapter: adapter(for: resolution.context, configuration: configuration, sandboxLayout: layout),
+            context: resolution.context,
             sandboxLayout: layout
         )
+    }
+}
+
+extension Configuration {
+    /// The configuration the adapter is built from: its scheme is the one the
+    /// invocation context resolved, so the baseline does not list again.
+    func settingScheme(_ scheme: String?) -> Configuration {
+        guard let scheme else { return self }
+        var copy = self
+        copy.project.scheme = scheme
+        return copy
     }
 }

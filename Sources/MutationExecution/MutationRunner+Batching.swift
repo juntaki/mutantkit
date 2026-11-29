@@ -367,15 +367,16 @@ extension MutationRunner {
             // project — see its own doc comment); `testOneBatch`, the plain
             // non-wave batch path (`earlyAbortSelectedTests` left at its
             // default `false`), never had the equivalent protection until
-            // now. `.timedOut` is deliberately left alone here — that
-            // status already has its own correct, existing handling via
-            // `confirmTimedOutMutants`'s policy-driven confirmation
-            // (`isBatchAttributedTimeout` distinguishes a genuine
-            // individually-attributed timeout from a batch-wide one), which
-            // this gate must not duplicate or race against.
+            // now. A `.timedOut` is left to `confirmTimedOutMutants`'s
+            // policy-driven confirmation (`timeoutOrigin` distinguishes a
+            // genuine individually-attributed timeout from a batch-wide
+            // one), except one that did not run under the full limit: the
+            // confirmation runs under it, so that timeout is not comparable
+            // and the standalone rerun is the observation it is compared
+            // with (`TestRunResult.timedOutOutsideFullLimit`).
             var verifiedDurationSeconds: Double?
             var attribution = TestExecutionRecord.Attribution.batch
-            if run.status == .infrastructureFailure {
+            if run.status == .infrastructureFailure || run.timedOutOutsideFullLimit(baseline.timeouts.mutantLimitSeconds) {
                 let (standaloneRun, standaloneDuration) = await standaloneVerify(
                     prepared, selectedTests: prepared.selectedTests, baseline: baseline
                 )
