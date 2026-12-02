@@ -218,12 +218,15 @@ public enum HybridExecutionEngine {
                 diagnosis: "The shared baseline sandbox could not be created: \(error)"
             )
         }
-        let outcome = await SharedBaselineEstablisher.establish(
-            build: context.adapter.build, test: context.testAdapter, in: sandbox.workspaceRoot,
-            configuration: context.configuration, projectRoot: context.projectRoot,
-            coverageCache: .init(cache: context.coverageCache, key: context.coverageCacheKey),
-            operationalIssues: operationalIssues, workspaces: workspaces
-        )
+        // Nothing else runs beside the baseline, so it gets every core, not a worker's share.
+        let outcome = await JobBudget.withConcurrency(1) {
+            await SharedBaselineEstablisher.establish(
+                build: context.adapter.build, test: context.testAdapter, in: sandbox.workspaceRoot,
+                configuration: context.configuration, projectRoot: context.projectRoot,
+                coverageCache: .init(cache: context.coverageCache, key: context.coverageCacheKey),
+                coverageScope: context.plan.mutatedFiles, operationalIssues: operationalIssues, workspaces: workspaces
+            )
+        }
         // The control's products carry this sandbox's paths (`#filePath`), so
         // it lives as long as the control does.
         var control: BaselineControlSource?
@@ -299,7 +302,9 @@ public enum HybridExecutionEngine {
             // report, which on a real project is hours — and "is it stuck or
             // just slow" then has no answer short of looking for the
             // backend's child processes in `ps`.
-            progress: ProgressReporter(total: inputs.programs.count, label: "schemata chunks"),
+            progress: ProgressReporter(
+                total: SchemataMutationRunner.embeddedEntryCount(programs: inputs.programs), label: "schemata mutants"
+            ),
             evidenceArchive: context.evidenceArchive
         )
         do {
@@ -351,8 +356,12 @@ public enum HybridExecutionEngine {
         let fallbackPlan = plan.narrowed(
             mutations: plan.mutations.filter { fallbackIDs.contains($0.id) }, skipped: plan.skipped
         )
-        return try await MutationRunner(
-            plan: fallbackPlan, configuration: context.configuration, projectRoot: context.projectRoot,
+        // The runner dispatches on its own `stop`, not on task cancellation: without this a cancelled run
+        // would still clone, mutate and start a build for every remaining fallback mutant.
+        let cancellation = RunStopRequest()
+        let fallbackProgress = ProgressReporter(total: fallbackPlan.mutations.count, label: "fallback mutants", announcesStarts: true)
+        let runner = try MutationRunner(
+            plan: fallbackPlan, configuration: fallbackConfiguration(context.configuration), projectRoot: context.projectRoot,
             build: context.adapter.build, test: context.testAdapter, workspaces: workspaces, toolchain: context.toolchain,
             // The same cache/key the schemata portion above already measures
             // into (see `Context.coverageCache`'s own doc comment): per-test
@@ -365,12 +374,20 @@ public enum HybridExecutionEngine {
             // mutations that actually fell back run here, so the plan's own
             // count would leave the counter stalling permanently short of
             // completion — which reads exactly like a hung run.
-            progress: ProgressReporter(total: fallbackPlan.mutations.count, label: "fallback mutants"),
+            progress: fallbackProgress,
             // `sharedBaseline` (see `runHybrid`) means this pass never
             // builds or tests the unmutated project itself — see
             // `SharedBaselineEstablisher`'s own doc comment for why.
-            preEstablishedBaseline: sharedBaseline
-        ).run()
+            preEstablishedBaseline: sharedBaseline, stop: cancellation
+        )
+        defer { Task { await fallbackProgress.finish() } }
+        return try await withTaskCancellationHandler {
+            try await runner.run()
+        } onCancel: {
+            // Forced, not graceful: in-flight work is terminated, and nothing it reports is a verdict.
+            cancellation.request(signal: "cancelled")
+            cancellation.request(signal: "cancelled")
+        }
     }
 
     /// The report's strategy block. `plannerFallbackReasonCounts` is always
@@ -553,19 +570,24 @@ public enum HybridExecutionEngine {
         let sharedBaseline = await establishSharedBaseline(context, workspaces: workspaces, operationalIssues: baselineIssues)
         await GateTimingRecorder.shared.record("sharedBaseline.total", start: sharedBaselineStart)
         try monitor.throwIfAborted()
+        // Cancellation is neither a baseline failure nor a result: stop before building anything further.
+        try await throwIfCancelled(tearingDown: sharedBaseline)
 
         let schemataPortionStart = GateTimingRecorder.shared.now()
-        let schemataPortion = try await runSchemataPortion(
-            context, inputs: SchemataPortionInputs(
-                programs: classification.programs, embeddedIDs: classification.embeddedIDs, sources: classification.sources,
-                build: schemataBuild, test: schemataTest, policy: policy, sharedBaseline: sharedBaseline
-            ),
-            workspaces: schemataWorkspaces
-        )
+        let schemataPortion = try await tearingDownOnError(sharedBaseline) {
+            try await runSchemataPortion(
+                context, inputs: SchemataPortionInputs(
+                    programs: classification.programs, embeddedIDs: classification.embeddedIDs, sources: classification.sources,
+                    build: schemataBuild, test: schemataTest, policy: policy, sharedBaseline: sharedBaseline
+                ),
+                workspaces: schemataWorkspaces
+            )
+        }
         await GateTimingRecorder.shared.record("schemata.portion.total", start: schemataPortionStart)
         // Never an isolated fallback after an unverified cleanup: the stray
         // may still exist and would contaminate that evidence too.
         try monitor.throwIfAborted()
+        try await throwIfCancelled(tearingDown: sharedBaseline)
 
         // A mutation `SchemataChunkPlanner` embedded can still end up here:
         // `SchemataMutationRunner` itself may have found no runtime
@@ -583,10 +605,13 @@ public enum HybridExecutionEngine {
         }
         let fallbackIDs = Set(context.plan.mutations.map(\.id)).subtracting(classification.embeddedIDs).union(dynamicFallbackIDs)
         let fallbackPortionStart = GateTimingRecorder.shared.now()
-        let fallbackReport = try await runFallbackPortion(
-            context, fallbackIDs: fallbackIDs, workspaces: workspaces, sharedBaseline: sharedBaseline
-        )
+        let fallbackReport = try await tearingDownOnError(sharedBaseline) {
+            try await runFallbackPortion(
+                context, fallbackIDs: fallbackIDs, workspaces: workspaces, sharedBaseline: sharedBaseline
+            )
+        }
         await GateTimingRecorder.shared.record("fallback.portion.total", start: fallbackPortionStart)
+        try await throwIfCancelled(tearingDown: sharedBaseline)
         if case let .established(shared) = sharedBaseline { await shared.control?.teardown() }
         // Run-level, like the shared baseline's own issues: it must reach the report
         // whether or not an isolated portion ran.
@@ -830,6 +855,7 @@ public extension HybridExecutionEngine {
             case .knownUncovered: "knownUncovered"
             case .buildReceiptUnavailable: "buildReceiptUnavailable"
             case .multiTargetUnscorablePlacement: "multiTargetUnscorablePlacement"
+            case .narrowedLimitRetired: "narrowedLimitRetired"
             }
             counts[key, default: 0] += 1
         }
@@ -925,5 +951,46 @@ extension HybridExecutionEngine {
             try ledger.insert(result)
         }
         return ledger
+    }
+}
+
+// Outside the enum body only to keep it within `type_body_length`.
+extension HybridExecutionEngine {
+    /// Ends a cancelled run, releasing what the shared baseline kept for the control runs first: the
+    /// early exit must not leave its sandbox behind.
+    static func throwIfCancelled(tearingDown baseline: SharedBaselineEstablisher.Outcome) async throws {
+        guard Task.isCancelled else { return }
+        await tearDown(baseline)
+        throw CancellationError()
+    }
+
+    /// `body`, and on any error (a cancelled portion included) the shared baseline's teardown before the
+    /// error leaves: nothing past this point runs the normal-path teardown.
+    static func tearingDownOnError<T>(
+        _ baseline: SharedBaselineEstablisher.Outcome, _ body: () async throws -> T
+    ) async throws -> T {
+        do {
+            return try await body()
+        } catch {
+            await tearDown(baseline)
+            throw error
+        }
+    }
+
+    static func tearDown(_ baseline: SharedBaselineEstablisher.Outcome) async {
+        if case let .established(shared) = baseline { await shared.control?.teardown() }
+    }
+}
+
+extension HybridExecutionEngine {
+    /// The configuration the isolated-fallback pass runs under: the same, with the workers bounded
+    /// (`ExecutionSettings.fallbackWorkerCount`): lanes beyond that only repeat a cold build and stretch each
+    /// other's test runs, so a verdict would depend on how many siblings the pass scheduled itself.
+    static func fallbackConfiguration(
+        _ configuration: Configuration, cores: Int = ProcessInfo.processInfo.activeProcessorCount
+    ) -> Configuration {
+        var bounded = configuration
+        bounded.execution.workers = configuration.execution.fallbackWorkerCount(cores: cores)
+        return bounded
     }
 }

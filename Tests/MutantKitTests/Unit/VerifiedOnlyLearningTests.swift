@@ -113,7 +113,9 @@ private actor ScriptedPerTestAdapter: TestSelecting {
         Self.result(.passed)
     }
 
-    func measurePerTestCoverage(artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double) async -> PerTestCoverageMap? {
+    func measurePerTestCoverage(
+        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double, scope: Set<String>?, baselineTestDurations: [String: Double]?
+    ) async -> PerTestCoverageMap? {
         coverage
     }
 

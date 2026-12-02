@@ -39,7 +39,7 @@ extension XcodeBuildAdapter {
         instrument: () -> StaticInitializerInstrumentation?,
         build: () async -> BuildArtifact?,
         retryWhenBodyYieldsNothing: Bool,
-        restoreFailureSink: (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) },
+        restoreFailureSink: (String) -> Void = { StderrDiagnostics.write($0) },
         body: (BuildArtifact) async -> Result?
     ) async -> Result? {
         if let instrumentation = instrument() {

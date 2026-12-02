@@ -33,7 +33,7 @@ import Testing
 @Suite("Acceptance: bool-literal schemata compile viability", .enabled(if: Acceptance.isEnabled))
 struct BoolLiteralSchemataCompileViabilityAcceptanceTests {
     private func typeChecks(_ source: String) throws -> Bool {
-        let file = FileManager.default.temporaryDirectory
+        let file = TestTemp.root
             .appendingPathComponent("schemata-compile-viability-\(UUID().uuidString).swift")
         try Data(source.utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }

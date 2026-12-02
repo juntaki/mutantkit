@@ -56,7 +56,7 @@ struct ProjectDetectorManifestRetryTests {
         }
 
         let platforms = try await ProjectDetector.declaredPlatforms(
-            in: FileManager.default.temporaryDirectory, timeoutSeconds: 5, processRunner: runner
+            in: TestTemp.root, timeoutSeconds: 5, processRunner: runner
         )
 
         #expect(platforms.isEmpty)
@@ -74,7 +74,7 @@ struct ProjectDetectorManifestRetryTests {
 
         await #expect(throws: ProjectDetectionError.self) {
             _ = try await ProjectDetector.declaredPlatforms(
-                in: FileManager.default.temporaryDirectory, timeoutSeconds: 5, processRunner: runner
+                in: TestTemp.root, timeoutSeconds: 5, processRunner: runner
             )
         }
         await #expect(tracker.count == 2)
@@ -99,7 +99,7 @@ struct ProjectDetectorManifestRetryTests {
 
         await #expect(throws: ProjectDetectionError.self) {
             _ = try await ProjectDetector.declaredPlatforms(
-                in: FileManager.default.temporaryDirectory, timeoutSeconds: 5, processRunner: runner
+                in: TestTemp.root, timeoutSeconds: 5, processRunner: runner
             )
         }
         await #expect(tracker.count == 1)

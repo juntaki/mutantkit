@@ -337,7 +337,7 @@ private struct MultiRootTree {
     let root: String
 
     init() throws {
-        let base = FileManager.default.temporaryDirectory
+        let base = TestTemp.root
             .appendingPathComponent("WorkspaceManagerMultiRootTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         root = try #require(CanonicalPath.resolve(base.path))

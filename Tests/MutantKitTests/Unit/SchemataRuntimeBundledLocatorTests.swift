@@ -27,7 +27,7 @@ struct SchemataRuntimeBundledLocatorTests {
     }
 
     private static func makeInstallRoot() -> InstallRoot {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("bundled-locator-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("bundled-locator-\(UUID().uuidString)")
         return InstallRoot(root: root, executableURL: root.appendingPathComponent("mutantkit"))
     }
 
@@ -283,7 +283,7 @@ struct SchemataRuntimeBundledLocatorTests {
             in: install
         )
 
-        let overrideDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("override-\(UUID().uuidString)")
+        let overrideDirectory = TestTemp.root.appendingPathComponent("override-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: overrideDirectory, withIntermediateDirectories: true)
         try Data("override archive".utf8).write(to: overrideDirectory.appendingPathComponent(SchemataRuntimeLibraryLocator.libraryFileName))
 

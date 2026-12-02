@@ -1,4 +1,7 @@
 import Foundation
+#if !canImport(Darwin)
+    import Glibc
+#endif
 
 /// One simulator clone this tool decided to create, written down *before* `simctl clone`
 /// runs. `name` is unique per clone (it embeds the owning session's id), so it identifies
@@ -113,7 +116,7 @@ final class SimulatorCloneLedger: @unchecked Sendable {
                 claimed.append(SimulatorCloneLedger(directory: directory, sessionID: id, fd: fd, records: records, sync: sync))
             } catch {
                 ForkSafeDescriptors.unregister(fd)
-                Darwin.close(fd)
+                Libc.close(fd)
                 failures.append("\(error)")
             }
         }
@@ -144,21 +147,21 @@ final class SimulatorCloneLedger: @unchecked Sendable {
         // O_CLOEXEC: spawned simctl children must not inherit the descriptor, or they
         // would keep the lock alive after this process dies.
         let flags = O_RDWR | O_CLOEXEC | (create ? O_CREAT : 0)
-        let fd = url.path.withCString { Darwin.open($0, flags, S_IRUSR | S_IWUSR) }
+        let fd = url.path.withCString { Libc.open($0, flags, S_IRUSR | S_IWUSR) }
         guard fd >= 0 else {
             if errno == ENOENT { return nil }
             throw SimulatorCloneLedgerError.cannotOpen(path: url.path, detail: String(cString: strerror(errno)))
         }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
             let code = errno
-            Darwin.close(fd)
+            Libc.close(fd)
             if code == EWOULDBLOCK { return nil }
             throw SimulatorCloneLedgerError.cannotOpen(path: url.path, detail: String(cString: strerror(code)))
         }
         var opened = stat()
         var onDisk = stat()
         guard fstat(fd, &opened) == 0, stat(url.path, &onDisk) == 0, opened.st_ino == onDisk.st_ino else {
-            Darwin.close(fd) // the file was swept after we opened it
+            Libc.close(fd) // the file was swept after we opened it
             return nil
         }
         ForkSafeDescriptors.register(fd)
@@ -245,7 +248,7 @@ final class SimulatorCloneLedger: @unchecked Sendable {
             try? FileManager.default.removeItem(at: lockURL)
         }
         ForkSafeDescriptors.unregister(fd)
-        Darwin.close(fd)
+        Libc.close(fd)
         fd = -1
     }
 
@@ -257,17 +260,17 @@ final class SimulatorCloneLedger: @unchecked Sendable {
     /// ahead of memory); the extra record is retired by recovery like any other.
     private func writeDurably(_ data: Data) throws {
         let temporary = recordsURL.appendingPathExtension("tmp")
-        let file = temporary.path.withCString { Darwin.open($0, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, S_IRUSR | S_IWUSR) }
+        let file = temporary.path.withCString { Libc.open($0, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, S_IRUSR | S_IWUSR) }
         guard file >= 0 else { throw Self.posix("open", temporary.path) }
         var published = false
         defer {
-            Darwin.close(file)
+            Libc.close(file)
             if !published { unlink(temporary.path) }
         }
         try data.withUnsafeBytes { buffer in
             var offset = 0
             while offset < buffer.count {
-                let written = Darwin.write(file, buffer.baseAddress! + offset, buffer.count - offset)
+                let written = Libc.write(file, buffer.baseAddress! + offset, buffer.count - offset)
                 if written < 0 {
                     if errno == EINTR { continue }
                     throw Self.posix("write", temporary.path)
@@ -278,9 +281,9 @@ final class SimulatorCloneLedger: @unchecked Sendable {
         try sync(file)
         guard rename(temporary.path, recordsURL.path) == 0 else { throw Self.posix("rename", temporary.path) }
         published = true
-        let folder = directory.path.withCString { Darwin.open($0, O_RDONLY | O_CLOEXEC) }
+        let folder = directory.path.withCString { Libc.open($0, O_RDONLY | O_CLOEXEC) }
         guard folder >= 0 else { throw Self.posix("open", directory.path) }
-        defer { Darwin.close(folder) }
+        defer { Libc.close(folder) }
         try sync(folder)
     }
 
@@ -293,7 +296,9 @@ final class SimulatorCloneLedger: @unchecked Sendable {
     /// `F_FULLFSYNC` where the filesystem has it (plain `fsync` on macOS only reaches the
     /// drive's cache), `fsync` otherwise.
     static let flushToDisk: DurabilitySync = { descriptor in
-        if fcntl(descriptor, F_FULLFSYNC) == 0 { return }
+        #if canImport(Darwin)
+            if fcntl(descriptor, F_FULLFSYNC) == 0 { return }
+        #endif
         guard fsync(descriptor) == 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [
                 NSLocalizedDescriptionKey: "fsync: \(String(cString: strerror(errno)))"
@@ -322,7 +327,7 @@ final class SimulatorCleanupGuard: @unchecked Sendable {
 
     deinit {
         ForkSafeDescriptors.unregister(fd)
-        Darwin.close(fd)
+        Libc.close(fd)
     }
 }
 
@@ -351,7 +356,7 @@ enum ForkSafeDescriptors {
         pthread_atfork(nil, nil) {
             guard let slots = ForkSafeDescriptors.slots else { return }
             for index in 0 ..< ForkSafeDescriptors.capacity where slots[index] >= 0 {
-                Darwin.close(slots[index])
+                Libc.close(slots[index])
             }
         }
         return true
@@ -370,5 +375,42 @@ enum ForkSafeDescriptors {
         defer { mutation.unlock() }
         guard let slots, let index = (0 ..< capacity).first(where: { slots[$0] == fd }) else { return }
         slots[index] = -1
+    }
+}
+
+/// The libc calls this file makes module-qualified (the enclosing types have members of the
+/// same names); one place picks the platform's module.
+private enum Libc {
+    static func open(_ path: UnsafePointer<CChar>, _ flags: Int32, _ mode: mode_t) -> Int32 {
+        #if canImport(Darwin)
+            Darwin.open(path, flags, mode)
+        #else
+            Glibc.open(path, flags, mode)
+        #endif
+    }
+
+    static func open(_ path: UnsafePointer<CChar>, _ flags: Int32) -> Int32 {
+        #if canImport(Darwin)
+            Darwin.open(path, flags)
+        #else
+            Glibc.open(path, flags)
+        #endif
+    }
+
+    @discardableResult
+    static func close(_ descriptor: Int32) -> Int32 {
+        #if canImport(Darwin)
+            Darwin.close(descriptor)
+        #else
+            Glibc.close(descriptor)
+        #endif
+    }
+
+    static func write(_ descriptor: Int32, _ buffer: UnsafeRawPointer, _ count: Int) -> Int {
+        #if canImport(Darwin)
+            Darwin.write(descriptor, buffer, count)
+        #else
+            Glibc.write(descriptor, buffer, count)
+        #endif
     }
 }

@@ -18,7 +18,7 @@ struct JSONErrorPathContractTests {
 
     @Test("operator-catalog --json against an unknown operator ID emits a JSONErrorEnvelope, not prose")
     func operatorCatalogUnknownIDIsJSON() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-jsonpath-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("mutantkit-jsonpath-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -35,7 +35,7 @@ struct JSONErrorPathContractTests {
 
     @Test("next --json against an unknown --format emits a JSONErrorEnvelope, not prose")
     func nextUnknownFormatIsJSON() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-jsonpath-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("mutantkit-jsonpath-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -50,7 +50,7 @@ struct JSONErrorPathContractTests {
 
     @Test("fix-plan --json against an unknown --format emits a JSONErrorEnvelope, not prose")
     func fixPlanUnknownFormatIsJSON() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-jsonpath-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("mutantkit-jsonpath-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -63,6 +63,28 @@ struct JSONErrorPathContractTests {
         #expect(error["code"] as? String == "unknownFormat")
     }
 
+    /// `next`/`survivors`/`fix-plan` share `RunReport.load`: pins the one
+    /// error shape (code, message naming the path, remedy) it gives all three.
+    @Test(
+        "next/survivors/fix-plan --json against an unreadable or malformed report emit the shared report error",
+        arguments: ["next", "survivors", "fix-plan"], [false, true]
+    )
+    func reportDecodeErrorIsSharedJSONEnvelope(command: String, malformed: Bool) throws {
+        let dir = TestTemp.root.appendingPathComponent("mutantkit-jsonpath-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let reportPath = dir.appendingPathComponent("report.json").path
+        if malformed { try Data("{ this is not valid JSON".utf8).write(to: URL(fileURLWithPath: reportPath)) }
+
+        let (exitCode, output) = try Acceptance.run([command, "--report", reportPath, "--json"], in: dir)
+
+        #expect(exitCode == MutantKitExit.operationalError)
+        let error = try #require(envelope(from: output)["error"] as? [String: Any])
+        #expect(error["code"] as? String == (malformed ? "reportMalformed" : "reportUnreadable"))
+        #expect((error["message"] as? String)?.contains("Could not read the report at \"\(reportPath)\" as a MutantKit JSON report") == true)
+        #expect(error["remedy"] as? String == "Check --report points at a real report.json written by `mutantkit run`.")
+    }
+
     /// v0.5 Stable Contracts, Agent C finding: `Scripts/action/
     /// preflight-capabilities.sh` greps `mutantkit gate --help`/`mutantkit
     /// run --help`'s rendered prose for the literal substrings `--json`/
@@ -73,7 +95,7 @@ struct JSONErrorPathContractTests {
     /// public action-smoke-test workflow.
     @Test("gate --help and run --help still contain the substrings preflight-capabilities.sh greps for")
     func preflightCapabilitiesGrepTargetsSurvive() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-jsonpath-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("mutantkit-jsonpath-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -99,7 +121,7 @@ struct JSONErrorPathContractTests {
     /// test, not locally or in this repo's own CI unit/acceptance suites.
     @Test("doctor on an empty project still says 'No Swift project found' and 'Not ready'")
     func doctorEmptyProjectStringsSurvive() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-jsonpath-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("mutantkit-jsonpath-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 

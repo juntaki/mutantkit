@@ -63,7 +63,8 @@ public enum XcodeCompilationUnitImageResolver {
         let destination: String
         let derivedDataPath: URL
         let workspace: URL
-        let timeoutSeconds: Double
+        /// Runs every `-showBuildSettings` of the receipt under the load-scaled budget.
+        let tool: ScaledReadOnlyTool
     }
 
     private static func xcodeprojPath(from projectIdentity: String?) -> String? {
@@ -88,17 +89,17 @@ public enum XcodeCompilationUnitImageResolver {
         if let configuration = primary["CONFIGURATION"] { arguments += ["-configuration", configuration] }
         if let sdk = primary["SDK_NAME"] { arguments += ["-sdk", sdk] }
         let result: ProcessResult
+        let budget: LoadScaledBudget
         do {
-            result = try await ProcessSupervisor.run(
-                executable: ToolPaths.xcodebuild, arguments: arguments,
-                workingDirectory: context.workspace, timeoutSeconds: context.timeoutSeconds
+            (result, budget) = try await context.tool.runBudgeted(
+                ToolPaths.xcodebuild, arguments, in: context.workspace
             )
         } catch {
             throw XcodeImageResolutionError.showBuildSettingsFailed(target: target, diagnosis: "\(error)")
         }
         guard result.succeededWithCompleteOutput else {
             throw XcodeImageResolutionError.showBuildSettingsFailed(
-                target: target, diagnosis: result.failureDiagnosis
+                target: target, diagnosis: result.failureDiagnosis(budgetSeconds: budget.seconds)
             )
         }
         let entries: [BuildSettingsEntry]
@@ -128,15 +129,14 @@ public enum XcodeCompilationUnitImageResolver {
         return first
     }
 
-    private static func showBuildSettings(action: String?, context: BuildSettingsContext) async throws -> ProcessResult {
+    private static func showBuildSettings(
+        action: String?, context: BuildSettingsContext
+    ) async throws -> (result: ProcessResult, budget: LoadScaledBudget) {
         let arguments = context.projectArguments + (action.map { [$0] } ?? []) + [
             "-showBuildSettings", "-scheme", context.scheme, "-destination", context.destination,
             "-derivedDataPath", context.derivedDataPath.path, "-json"
         ]
-        return try await ProcessSupervisor.run(
-            executable: ToolPaths.xcodebuild, arguments: arguments,
-            workingDirectory: context.workspace, timeoutSeconds: context.timeoutSeconds
-        )
+        return try await context.tool.runBudgeted(ToolPaths.xcodebuild, arguments, in: context.workspace)
     }
 
     static func resolveArtifactPath(
@@ -149,14 +149,16 @@ public enum XcodeCompilationUnitImageResolver {
         // there ("Supported platforms for the buildables in the current scheme is empty"); it is asked next
         // only if the build-for-testing query fails.
         let result: ProcessResult
+        let budget: LoadScaledBudget
         let showBuildSettingsStart = GateTimingRecorder.shared.now()
         do {
             var attempt = try await showBuildSettings(action: "build-for-testing", context: context)
-            if !attempt.succeeded {
+            // A timeout is not retried with the other query: it would only spend the scaled budget twice.
+            if !attempt.result.succeeded, !attempt.result.timedOut {
                 let retry = try await showBuildSettings(action: nil, context: context)
-                if retry.succeeded { attempt = retry }
+                if retry.result.succeeded { attempt = retry }
             }
-            result = attempt
+            (result, budget) = attempt
         } catch {
             await GateTimingRecorder.shared.record(
                 "receipt.showBuildSettings.failed", chunkID: target, start: showBuildSettingsStart
@@ -166,7 +168,7 @@ public enum XcodeCompilationUnitImageResolver {
         await GateTimingRecorder.shared.record("receipt.showBuildSettings", chunkID: target, start: showBuildSettingsStart)
         guard result.succeededWithCompleteOutput else {
             throw XcodeImageResolutionError.showBuildSettingsFailed(
-                target: target, diagnosis: result.failureDiagnosis
+                target: target, diagnosis: result.failureDiagnosis(budgetSeconds: budget.seconds)
             )
         }
 

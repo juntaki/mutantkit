@@ -62,7 +62,7 @@ public enum ProjectDetector {
     ///   the project's manifest is evaluated once per run.
     public static func detect(
         in directory: URL,
-        timeoutSeconds: Double = 60,
+        timeoutSeconds: Double = ToolBudgets.boundedToolSeconds,
         manifestDumps: SwiftPMManifestDumps? = nil
     ) async throws -> ProjectDetection {
         try await detect(

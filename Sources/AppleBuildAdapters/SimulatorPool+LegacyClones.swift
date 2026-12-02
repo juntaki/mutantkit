@@ -1,8 +1,4 @@
-// `kill`, `errno` and `EPERM` below resolve through this import (the file does
-// not compile without it); the analyzer's per-file heuristic doesn't see these
-// C globals and reports it as unused.
-// swiftlint:disable:next unused_import
-import Darwin
+import MutationExecution
 
 public extension SimulatorPool {
     /// A device whose name matches the pattern pre-ledger versions gave their clones.
@@ -73,7 +69,7 @@ public extension SimulatorPool {
                 // Booting / Shutting Down / Creating are as live as Booted: only a settled
                 // Shutdown device is safe to remove.
                 report.skipped.append("\(device.name) (\(device.udid)): \(device.state), not Shutdown")
-            } else if let pid = Self.legacyOwnerPID(of: device.name), Self.isAlive(pid) {
+            } else if let pid = Self.legacyOwnerPID(of: device.name), Self.isOwnerRunning(pid) {
                 report.skipped.append("\(device.name) (\(device.udid)): created by running process \(pid)")
             } else {
                 report.candidates.append(LegacyClone(udid: device.udid, name: device.name))
@@ -115,14 +111,20 @@ public extension SimulatorPool {
         }
     }
 
+    /// Simulators exist only on macOS; elsewhere there is no process table to ask, and an owner that cannot be
+    /// checked is treated as running so its clone is never removed.
+    private static func isOwnerRunning(_ pid: Int32) -> Bool {
+        #if canImport(Darwin)
+            ProcessTree.isRunning(pid: pid)
+        #else
+            true
+        #endif
+    }
+
     /// The pid the oldest versions stamped after the prefix (`<prefix><pid>-<label>`).
     internal static func legacyOwnerPID(of name: String) -> Int32? {
         let rest = name.dropFirst(clonePrefix.count)
         guard let dash = rest.firstIndex(of: "-") else { return nil }
         return Int32(rest[rest.startIndex ..< dash])
-    }
-
-    private static func isAlive(_ pid: Int32) -> Bool {
-        kill(pid, 0) == 0 || errno == EPERM
     }
 }

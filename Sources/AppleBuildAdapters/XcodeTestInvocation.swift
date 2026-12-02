@@ -54,8 +54,7 @@ struct XCTestInvocationService: Sendable {
     /// Only `runBatch` reads this — `runSingle`'s callers each classify with
     /// their own `XCResultAdapter` (the adapter's own `resultReader`
     /// property, unmoved), via the `classify` closure. A second, identically
-    /// constructed (`XCResultAdapter()`, the same no-argument default the
-    /// adapter itself uses) instance here is a value-type duplication with
+    /// constructed (built with the adapter's own load sampler) instance here is a value-type duplication with
     /// no observable difference from sharing one, since the type holds no
     /// stored state beyond its own `xcresulttool` budget and log wiring.
     let resultReader: XCResultAdapter
@@ -355,5 +354,5 @@ struct XCTestInvocationService: Sendable {
 
     /// The allowance is passed to xcodebuild in whole seconds and the duration is measured, so "lands on" means
     /// within a second.
-    static let nativeTimeoutDurationToleranceSeconds = 1.0
+    static let nativeTimeoutDurationToleranceSeconds = ToolBudgets.nativeTimeoutDurationToleranceSeconds
 }

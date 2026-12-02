@@ -58,7 +58,7 @@ struct SchemataIOSSimulatorConfirmationAcceptanceTests {
     """
 
     private func stageProject() throws -> (directory: URL, projectFile: URL) {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-ios-confirm-\(UUID().uuidString)")
         let librarySourcesDirectory = directory.appendingPathComponent("Sources")
         let testSourcesDirectory = directory.appendingPathComponent("Tests")
@@ -143,7 +143,7 @@ struct SchemataIOSSimulatorConfirmationAcceptanceTests {
         let destination = try Acceptance.iPhoneDestination()
         let (directory, projectFile) = try stageProject()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let scratchRoot = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-ios-confirm-scratch-\(UUID().uuidString)")
+        let scratchRoot = TestTemp.root.appendingPathComponent("mutantkit-ios-confirm-scratch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: scratchRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratchRoot) }
 
@@ -261,7 +261,7 @@ struct SchemataIOSSimulatorConfirmationAcceptanceTests {
     """
 
     private func stageTimeoutProject() throws -> (directory: URL, projectFile: URL) {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-ios-timeout-confirm-\(UUID().uuidString)")
         let librarySourcesDirectory = directory.appendingPathComponent("Sources")
         let testSourcesDirectory = directory.appendingPathComponent("Tests")
@@ -332,7 +332,7 @@ struct SchemataIOSSimulatorConfirmationAcceptanceTests {
         let destination = try Acceptance.iPhoneDestination()
         let (directory, projectFile) = try stageTimeoutProject()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let scratchRoot = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-ios-timeout-confirm-scratch-\(UUID().uuidString)")
+        let scratchRoot = TestTemp.root.appendingPathComponent("mutantkit-ios-timeout-confirm-scratch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: scratchRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratchRoot) }
 

@@ -173,14 +173,56 @@ extension SchemataMutationRunner {
         // cleanup.
         try RunContainmentMonitor.current?.throwIfAborted()
         let run = try await test.runSchemataToken(
-            artifact, in: sandbox, timeoutSeconds: timeoutSeconds,
+            artifact, in: sandbox, timeoutSeconds: effectiveLimit(timeoutSeconds, selectedTests: selectedTests),
             environment: invocation.environment,
             selectedTests: selectedTests
         )
         // Every individual primary, recovery and confirmation token run
         // passes through here.
         RunContainmentMonitor.current?.observe(run)
-        return run.recordingRunLimit(timeoutSeconds)
+        return run.recordingRunLimit(effectiveLimit(timeoutSeconds, selectedTests: selectedTests))
+    }
+
+    /// The run's timeout controller from its baseline (and the retired-limit registry shared with the isolated
+    /// fallbacks); also kept for the token launches that are not handed one.
+    func resolveTimeouts(_ established: BaselineEstablishment, baselineSeconds: Double?) -> TimeoutController {
+        let controller = TimeoutController(settings: timeouts, retiredNarrowedLimits: established.retiredNarrowedLimits)
+        let resolved = baselineSeconds.map {
+            controller.recordingBaseline(durationSeconds: $0, testDurations: established.testDurations)
+        } ?? controller
+        resolvedTimeouts.set(resolved)
+        return resolved
+    }
+
+    /// `timeoutSeconds`, or the limit the selection's narrowed limit was retired to (`NarrowedLimitGuard`) since the
+    /// caller resolved its own.
+    func effectiveLimit(_ timeoutSeconds: Double, selectedTests: Set<TestIdentifier>?) -> Double {
+        guard let timeouts = resolvedTimeouts.current, timeouts.isRetired(selectedTests) else { return timeoutSeconds }
+        return max(timeoutSeconds, timeouts.mutantLimitSeconds(selectedTests: selectedTests))
+    }
+
+    /// `runSchemataToken` for a primary run, or `nil` when the run timed out under a narrowed limit that leaves an
+    /// unmutated run of the same selection (the token-less chunk run) less than the rule's headroom: that timeout is
+    /// no evidence about the mutant (`NarrowedLimitGuard`), and the caller sends the mutant to isolated mode, which
+    /// runs it afresh under the limit the selection's was retired to.
+    func runSchemataTokenStandingAsEvidence(
+        _ artifact: BuildArtifact, in sandbox: URL, invocation: SchemataTokenInvocation,
+        timeoutSeconds: Double, selectedTests: Set<TestIdentifier>?
+    ) async throws -> TestRunResult? {
+        let limit = effectiveLimit(timeoutSeconds, selectedTests: selectedTests)
+        let run = try await runSchemataToken(
+            artifact, in: sandbox, invocation: invocation, timeoutSeconds: limit, selectedTests: selectedTests
+        )
+        guard let timeouts = resolvedTimeouts.current else { return run }
+        let stands = await NarrowedLimitGuard.standsAsEvidence(
+            run, limit: limit, selectedTests: selectedTests, timeouts: timeouts,
+            control: {
+                await baselineControls.schemataControl(
+                    test: test, artifact: artifact, in: sandbox, timeoutSeconds: limit, selectedTests: selectedTests
+                ).run
+            }
+        )
+        return stands ? run : nil
     }
 
     /// What identifies one schemata process launch: the token it selects,

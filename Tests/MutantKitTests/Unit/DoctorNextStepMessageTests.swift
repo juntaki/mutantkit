@@ -34,7 +34,7 @@ struct DoctorNextStepMessageTests {
     /// on disk, not a hand-passed boolean.
     @Test("A real mutantkit.yml on disk resolves as \"config exists\" via ConfigurationLoader.locate")
     func realConfigFileOnDiskIsDetectedAsExisting() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DoctorNextStepMessageTests-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("DoctorNextStepMessageTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -47,7 +47,7 @@ struct DoctorNextStepMessageTests {
 
     @Test("No mutantkit.yml on disk resolves as \"config does not exist\" via ConfigurationLoader.locate")
     func missingConfigFileIsDetectedAsAbsent() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("DoctorNextStepMessageTests-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("DoctorNextStepMessageTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 

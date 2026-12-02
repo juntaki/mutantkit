@@ -39,7 +39,7 @@ struct MutationIDTests {
         let fromMemory = try MutationDiscovery(operators: Operators.all)
             .discover(source: Data(source.utf8), relativePath: path)
 
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemp.root
             .appendingPathComponent("reparse-\(UUID().uuidString).swift")
         try Data(source.utf8).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }

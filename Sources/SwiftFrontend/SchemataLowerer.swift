@@ -51,6 +51,11 @@ public protocol SchemataLowerer: Sendable {
 public struct SchemataChunk: Sendable {
     public let chunkID: String
     public let points: [MutationPoint]
+    /// Every (file, lowerer) unit that ANY chunk of this chunk's target carries mutation points for. Each chunk of
+    /// one target lowers the same top-level descriptor declarations for exactly these units (only the embedding ID
+    /// inside a function body differs), so a build directory that already compiled a sibling chunk recompiles only
+    /// the bodies that changed. A unit the chunk's own points need is always declared, whether listed or not.
+    public let declaredUnits: [SchemataDeclaredUnit]
     /// Which build-system project this chunk's target belongs to — e.g. a
     /// resolved `.xcodeproj` path, or a SwiftPM package identity. Carried
     /// alongside `target`/`module`/`product` because those alone are not a
@@ -69,14 +74,29 @@ public struct SchemataChunk: Sendable {
     public var namespace: UInt64 { ContentHash.uint64(of: chunkID) }
 
     public init(
-        chunkID: String, points: [MutationPoint], projectIdentity: String, target: String, module: String, product: String
+        chunkID: String, points: [MutationPoint], projectIdentity: String, target: String, module: String, product: String,
+        declaredUnits: [SchemataDeclaredUnit] = []
     ) {
         self.chunkID = chunkID
         self.points = points
+        self.declaredUnits = declaredUnits
         self.projectIdentity = projectIdentity
         self.target = target
         self.module = module
         self.product = product
+    }
+}
+
+/// One compilation unit of a target's plan-wide mutated set: a source file as one lowerer's points see it.
+public struct SchemataDeclaredUnit: Hashable, Sendable {
+    public let path: String
+    public let lowererID: String
+    public let lowererVersion: Int
+
+    public init(path: String, lowererID: String, lowererVersion: Int) {
+        self.path = path
+        self.lowererID = lowererID
+        self.lowererVersion = lowererVersion
     }
 }
 
@@ -125,16 +145,23 @@ public struct SchemataProgram: Sendable {
     public let sourceEmbeddingID: String
     public let loweredSources: [SchemataSourceFile]
     public let entries: [SchemataPlanEntry]
+    /// For a program that lowers the points of several lowerers into one build: the same mutations lowered one
+    /// lowerer to a program, which is what the planner produced before programs were merged. A build of the merged
+    /// program that fails to compile says nothing about any one lowerer's own points, so the runner runs these
+    /// instead of giving the whole chunk up. `nil` for a program that is already one lowerer's.
+    public let perLowererPrograms: (@Sendable () throws -> [SchemataProgram])?
 
     public init(
         chunkID: String,
         sourceEmbeddingID: String,
         loweredSources: [SchemataSourceFile],
-        entries: [SchemataPlanEntry]
+        entries: [SchemataPlanEntry],
+        perLowererPrograms: (@Sendable () throws -> [SchemataProgram])? = nil
     ) {
         self.chunkID = chunkID
         self.sourceEmbeddingID = sourceEmbeddingID
         self.loweredSources = loweredSources
         self.entries = entries
+        self.perLowererPrograms = perLowererPrograms
     }
 }

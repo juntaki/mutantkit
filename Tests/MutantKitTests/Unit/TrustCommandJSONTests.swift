@@ -192,7 +192,7 @@ struct TrustCommandJSONTests {
     }
 
     private func makeScratchDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("TrustCommandJSONTests-\(UUID().uuidString)")
+        let url = TestTemp.root.appendingPathComponent("TrustCommandJSONTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }

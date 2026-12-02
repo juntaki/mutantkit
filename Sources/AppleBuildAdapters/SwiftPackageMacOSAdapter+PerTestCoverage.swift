@@ -1,6 +1,7 @@
 import Foundation
 import MutationExecution
 import MutationModel
+import SwiftPMToolchain
 
 // MARK: - Per-test coverage measurement
 
@@ -45,8 +46,11 @@ extension SwiftPackageMacOSAdapter {
     func measurePerTestCoverageSerial(
         artifact: BuildArtifact,
         in workspace: URL,
-        timeoutSeconds: Double
+        timeoutSeconds: Double,
+        scope: Set<String>?,
+        baselineTestDurations: [String: Double]?
     ) async -> PerTestCoverageMap? {
+        let enumerateStart = GateTimingRecorder.shared.now()
         let enumerated = await Self.enumerateTestIdentifiers(
             in: resolvedWorkspace(workspace),
             timeoutSeconds: timeoutSeconds,
@@ -56,52 +60,107 @@ extension SwiftPackageMacOSAdapter {
         guard let proven = enumerated.reconciled(withConfiguredTargets: configuration.tests.targets).tests
         else { return nil }
         let tests = proven.sorted { ($0.target, $0.qualifiedName) < ($1.target, $1.qualifiedName) }
+        await GateTimingRecorder.shared.record("coverage.enumerate", start: enumerateStart)
 
         // A static initializer has no coverage record of its own; wrapped, the build records it.
         let instrumentation = await instrumentStaticInitializers(in: workspace, timeoutSeconds: timeoutSeconds)
         defer { instrumentation?.restoreReportingFailures() }
 
-        // The loop, the retry policy and what becomes of a test that cannot
-        // be proven are all `PerTestCoverageAttribution`'s -- see its doc
-        // comment. What is adapter-specific, and all that is left
-        // here, is how one test is run and how its coverage is read back.
-        let granularity = configuration.execution.coverageGranularity
-        let suiteSizes = Self.suiteSizes(of: tests)
-        let attempts = 2
         let slots = CoverageSlots()
-        let attempt = coverageAttempt(
-            workspace: workspace, timeoutSeconds: timeoutSeconds, slots: slots,
-            granularity: granularity, suiteSizes: suiteSizes, attempts: attempts
+        let workers = configuration.execution.coverageWorkers ?? Self.defaultCoverageWorkers()
+        let pass = CoveragePass(
+            adapter: self, workspace: workspace, timeoutSeconds: timeoutSeconds, slots: slots, workers: max(1, workers), scope: scope,
+            baselineTestDurations: baselineTestDurations
         )
-        let progress = ProgressReporter(total: tests.count, label: "per-test coverage")
-        let workers = max(1, configuration.execution.coverageWorkers ?? 1)
-        guard workers > 1 else {
-            return await PerTestCoverageAttribution.attribute(
-                tests: tests, source: "swiftpm-codecov-per-test", attempts: attempts, progress: progress
-            ) { test, attemptNumber in await attempt(test, attemptNumber, 0) }
+        defer { for scratch in slots.all { try? FileManager.default.removeItem(at: scratch) } }
+
+        let suiteSizes = Self.suiteSizes(of: tests)
+        guard let scope, configuration.execution.coverageGranularity == .test else {
+            return await pass.run(tests, granularity: configuration.execution.coverageGranularity, suiteSizes: suiteSizes)
         }
 
-        let packageDirectory = resolvedWorkspace(workspace)
-        defer { for scratch in slots.all { try? FileManager.default.removeItem(at: scratch) } }
-        return await PerTestCoverageAttribution.attributeConcurrently(
-            tests: tests, source: "swiftpm-codecov-per-test", attempts: attempts, workers: workers, progress: progress,
-            groupKey: { test in
-                // A suite measured once for all its tests is one group; a test measured alone is its own.
-                Self.coverageUnit(for: test, granularity: granularity, suiteSizes: suiteSizes).suiteKey
-                    ?? test.swiftTestFilterArgument
-            },
-            prepareSlot: { slot in
-                // Only once the instrumented build exists: a clone of anything earlier would carry nothing to run.
-                guard slots.artifactBuilt else { return false }
-                let scratch = packageDirectory.appendingPathComponent(".build-coverage-slot-\(slot)", isDirectory: true)
-                try? FileManager.default.removeItem(at: scratch)
-                guard Self.cloneDirectory(packageDirectory.appendingPathComponent(".build", isDirectory: true), to: scratch)
-                else { return false }
-                slots.register(scratch, for: slot)
-                return true
-            },
-            attempt: attempt
+        // Whole suites first, then test by test only where a suite reaches a mutated file.
+        return await PerTestCoverageAttribution.attributeScoped(
+            tests: tests, scope: scope,
+            suiteKey: { Self.coverageUnit(for: $0, granularity: .suite, suiteSizes: suiteSizes).suiteKey },
+            measure: { selected, granularity in
+                let start = GateTimingRecorder.shared.now()
+                let map = await pass.run(selected, granularity: granularity, suiteSizes: suiteSizes)
+                await GateTimingRecorder.shared.record("coverage.pass.\(granularity.rawValue)", start: start)
+                return map
+            }
         )
+    }
+
+    /// How many times a unit that cannot be measured is tried before it is given up on.
+    static let coverageAttempts = 2
+
+    /// How many coverage measurements run at once when `execution.coverageWorkers` is unset: half
+    /// the host's processors, between one and eight. Each runs a whole test process; measured on a
+    /// 16-processor Linux host the coverage phase took 205, 185, 166 and 172 s with 4, 6, 8 and 12
+    /// workers, so eight is where more workers stop paying.
+    static func defaultCoverageWorkers(processorCount: Int = ProcessInfo.processInfo.activeProcessorCount) -> Int {
+        min(8, max(1, processorCount / 2))
+    }
+
+    /// One attribution pass over some tests at one granularity, on the slots shared by every pass of a measurement.
+    struct CoveragePass {
+        let adapter: SwiftPackageMacOSAdapter
+        let workspace: URL
+        let timeoutSeconds: Double
+        let slots: CoverageSlots
+        let workers: Int
+        /// The files the run mutates, or `nil` for the whole package: the coverage export is restricted to them.
+        let scope: Set<String>?
+        /// What each test took in the baseline, to dispatch the longest units first (`nil`: given order).
+        let baselineTestDurations: [String: Double]?
+
+        /// The loop, the retry policy and what becomes of a test that cannot be proven are all
+        /// `PerTestCoverageAttribution`'s -- see its doc comment. What is adapter-specific, and all
+        /// that is left here, is how one test is run and how its coverage is read back.
+        func run(
+            _ tests: [TestIdentifier], granularity: CoverageGranularity, suiteSizes: [String: Int]
+        ) async -> PerTestCoverageMap? {
+            let attempts = SwiftPackageMacOSAdapter.coverageAttempts
+            let attempt = adapter.coverageAttempt(
+                workspace: workspace, timeoutSeconds: timeoutSeconds, slots: slots,
+                granularity: granularity, suiteSizes: suiteSizes, scope: scope
+            )
+            let progress = ProgressReporter(
+                total: tests.count, label: granularity == .suite ? "suite coverage" : "per-test coverage"
+            )
+            guard workers > 1 else {
+                return await PerTestCoverageAttribution.attribute(
+                    tests: tests, source: "swiftpm-codecov-per-test", attempts: attempts, progress: progress,
+                    scopeRestricted: scope != nil
+                ) { test, attemptNumber in await attempt(test, attemptNumber, 0) }
+            }
+
+            let packageDirectory = adapter.resolvedWorkspace(workspace)
+            return await PerTestCoverageAttribution.attributeConcurrently(
+                tests: tests, source: "swiftpm-codecov-per-test", attempts: attempts, workers: workers, progress: progress,
+                scopeRestricted: scope != nil, baselineTestDurations: baselineTestDurations,
+                groupKey: { test in
+                    // A suite measured once for all its tests is one group; a test measured alone is its own.
+                    SwiftPackageMacOSAdapter.coverageUnit(for: test, granularity: granularity, suiteSizes: suiteSizes).suiteKey
+                        ?? test.swiftTestFilterArgument
+                },
+                prepareSlot: { slot in
+                    // Only once the instrumented build exists: a clone of anything earlier would carry nothing to run.
+                    guard slots.artifactBuilt else { return false }
+                    // A later pass reuses the slot an earlier one cloned: the products are the same.
+                    if slots.scratchPath(for: slot) != nil { return true }
+                    let scratch = packageDirectory.appendingPathComponent(".build-coverage-slot-\(slot)", isDirectory: true)
+                    try? FileManager.default.removeItem(at: scratch)
+                    guard SwiftPackageMacOSAdapter.cloneDirectory(
+                        packageDirectory.appendingPathComponent(".build", isDirectory: true), to: scratch
+                    ) else { return false }
+                    slots.register(scratch, for: slot)
+                    return true
+                },
+                attempt: attempt
+            )
+        }
     }
 
     /// Measures one test, retrying through the suite memo: a suite is run once and its outcome
@@ -109,11 +168,11 @@ extension SwiftPackageMacOSAdapter {
     /// retry policy still gets its second try at the suite.
     private func coverageAttempt(
         workspace: URL, timeoutSeconds: Double, slots: CoverageSlots,
-        granularity: CoverageGranularity, suiteSizes: [String: Int], attempts: Int
+        granularity: CoverageGranularity, suiteSizes: [String: Int], scope: Set<String>?
     ) -> @Sendable (TestIdentifier, Int, Int) async -> CoverageMap? {
         let suiteMemo = SuiteCoverageMemo()
         let measure = coverageUnitMeasurer(
-            workspace: workspace, timeoutSeconds: timeoutSeconds, slots: slots, warnings: CoverageWarningOnce()
+            workspace: workspace, timeoutSeconds: timeoutSeconds, slots: slots, scope: scope, warnings: CoverageWarningOnce()
         )
         return { test, attemptNumber, slot in
             let unit = Self.coverageUnit(for: test, granularity: granularity, suiteSizes: suiteSizes)
@@ -127,7 +186,7 @@ extension SwiftPackageMacOSAdapter {
             let map = await measure(unit, slot)
             if let map {
                 suiteMemo.record(.measured(map), for: suiteKey)
-            } else if attemptNumber >= attempts {
+            } else if attemptNumber >= Self.coverageAttempts {
                 suiteMemo.record(.failed, for: suiteKey)
             }
             return map
@@ -139,10 +198,23 @@ extension SwiftPackageMacOSAdapter {
     /// slot runs the same already-built products from its own clone, so concurrent runs never share
     /// coverage output.
     private func coverageUnitMeasurer(
-        workspace: URL, timeoutSeconds: Double, slots: CoverageSlots, warnings: CoverageWarningOnce
+        workspace: URL, timeoutSeconds: Double, slots: CoverageSlots, scope: Set<String>?, warnings: CoverageWarningOnce
     ) -> @Sendable (CoverageUnit, Int) async -> CoverageMap? {
         let packageDirectory = resolvedWorkspace(workspace)
         return { unit, slot in
+            // Only once the instrumented build exists and the ambient coverage is known, and only for a
+            // unit made only of Swift Testing tests; a run the direct path cannot prove is measured below.
+            let unitStart = GateTimingRecorder.shared.now()
+            if slots.artifactBuilt, let target = unit.directTarget, let ambient = slots.ambient,
+               let direct = await self.measureUnitDirectly(
+                   unit, target: target, ambient: ambient, workspace: workspace, timeoutSeconds: timeoutSeconds, scope: scope
+               ) {
+                await GateTimingRecorder.shared.record("coverage.unit.direct", start: unitStart)
+                return direct
+            }
+            // A marker, not a duration: the unit goes the ordinary way (one that was never eligible for the direct
+            // one counts too), so the direct application rate is direct / (direct + swiftTest).
+            await GateTimingRecorder.shared.record("coverage.unit.swiftTest", start: GateTimingRecorder.shared.now())
             let scratch = slot == 0 ? nil : slots.scratchPath(for: slot)
             if slot != 0, scratch == nil { return nil }
             // Set only once a coverage-enabled run has completed *and* its coverage was actually
@@ -156,7 +228,8 @@ extension SwiftPackageMacOSAdapter {
                 skipBuild: scratch == nil ? slots.artifactBuilt : true,
                 testFilters: [unit.filter],
                 reliableExpectedTestCount: unit.expectedTestCount,
-                scratchPath: scratch
+                scratchPath: scratch,
+                serialTests: true
             ) else { return nil }
             // `runTests`'s xunit report path is unique per invocation (never reused by a later
             // iteration), and this loop never preserves it as evidence afterward: once this
@@ -176,15 +249,24 @@ extension SwiftPackageMacOSAdapter {
             let map: CoverageMap? = if let scratch {
                 await self.readCoverage(
                     productsDirectory: scratch.appendingPathComponent("debug", isDirectory: true), projectRoot: workspace,
-                    warnings: warnings
+                    scope: scope, warnings: warnings
                 )
             } else {
                 await self.readCoverage(
-                    productsDirectory: self.productsDirectory(in: packageDirectory), projectRoot: workspace, warnings: warnings
+                    productsDirectory: self.productsDirectory(in: packageDirectory), projectRoot: workspace,
+                    scope: scope, warnings: warnings
                 )
             }
             guard let map else { return nil }
-            if scratch == nil { slots.markBuilt() }
+            if scratch == nil {
+                // Before any other slot starts: it reads the same coverage directory.
+                if !slots.artifactBuilt {
+                    let ambientStart = GateTimingRecorder.shared.now()
+                    slots.setAmbient(await self.measureAmbientCoverage(workspace: workspace, timeoutSeconds: timeoutSeconds, scope: scope))
+                    await GateTimingRecorder.shared.record("coverage.ambient", start: ambientStart)
+                }
+                slots.markBuilt()
+            }
             return map
         }
     }

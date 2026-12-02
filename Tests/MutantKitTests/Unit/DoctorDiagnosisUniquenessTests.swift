@@ -30,7 +30,7 @@ struct DoctorDiagnosisUniquenessTests {
         let dir = try makeMinimalPackageFixture()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let outcome = await ReadinessCheck.run(root: dir, configPath: nil, skipBuild: true)
+        let outcome = try await ReadinessCheck.run(root: dir, configPath: nil, skipBuild: true)
         let combined = ReadinessCheck.deduplicated(
             outcome.diagnosis.items + [await DoctorCommand.sharedModuleCacheDiagnosis(root: dir, configuration: outcome.configuration)]
         )
@@ -81,7 +81,7 @@ struct DoctorDiagnosisUniquenessTests {
     /// build` — `skipBuild: true` keeps this fixture fast and offline, the
     /// same shape `DoctorCommandJSONTests` already uses.
     private func makeMinimalPackageFixture() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemp.root
             .appendingPathComponent("DoctorDiagnosisUniquenessTests-\(UUID().uuidString)")
         let sourcesDir = dir.appendingPathComponent("Sources/Mini")
         try FileManager.default.createDirectory(at: sourcesDir, withIntermediateDirectories: true)

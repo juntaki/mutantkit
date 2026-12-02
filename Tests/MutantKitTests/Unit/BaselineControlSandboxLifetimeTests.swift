@@ -22,9 +22,9 @@ struct BaselineControlSandboxLifetimeTests {
         }
     }
 
-    private let projectRoot = FileManager.default.temporaryDirectory
+    private let projectRoot = TestTemp.root
         .appendingPathComponent("mutantkit-control-project-\(UUID().uuidString)")
-    private let scratchRoot = FileManager.default.temporaryDirectory
+    private let scratchRoot = TestTemp.root
         .appendingPathComponent("mutantkit-control-scratch-\(UUID().uuidString)")
 
     private func makeWorkspaces() throws -> WorkspaceManager {

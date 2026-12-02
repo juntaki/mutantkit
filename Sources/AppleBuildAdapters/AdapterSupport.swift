@@ -2,6 +2,7 @@ import Foundation
 import MutationExecution
 import MutationModel
 import SwiftFrontend
+import SwiftPMToolchain
 
 /// Absolute paths to the tools these adapters spawn.
 ///
@@ -10,7 +11,15 @@ import SwiftFrontend
 /// through `xcrun`, so the active toolchain — not this process's environment —
 /// decides which `swift` or `simctl` actually runs.
 enum ToolPaths {
-    static let xcrun = "/usr/bin/xcrun"
+    static let xcrun = HostToolchain.macOSXcrun
+    /// `swift` for this host: `xcrun swift` on macOS, the `swift` on `PATH` on Linux.
+    static let swift = HostToolchain.swiftCommand()
+
+    /// `swift <arguments>` for a build or test command, with the host's build-system flags.
+    static func swiftBuilding(_ arguments: [String]) -> [String] {
+        swift.arguments(arguments + HostToolchain.buildSystemArguments())
+    }
+
     static let xcodebuild = "/usr/bin/xcodebuild"
 }
 
@@ -31,7 +40,7 @@ public enum SchemataWriteError: Error, Equatable, CustomStringConvertible {
 enum SchemataSourceWriter {
     static func write(_ source: SchemataSourceFile, in workspace: URL) throws {
         let destination = try resolveWriteURL(in: workspace, relativePath: source.relativePath)
-        try Data(source.contents.utf8).write(to: destination, options: .atomic)
+        try SourceRewrite.write(Data(source.contents.utf8), to: destination)
     }
 
     /// The same directory-traversal discipline `WorkspaceManager
@@ -145,7 +154,8 @@ enum TestProductHasher {
     /// Returns `nil` when no test binary is found or none can be read, which the
     /// caller must treat as "activation unproven" rather than as an
     /// empty-but-valid hash.
-    static func hash(productsDirectory directory: URL, workspaceRoot: URL) -> String? {
+    static func hash(productsDirectory directory: URL, workspaceRoot: URL, platform: HostPlatform = .current) -> String? {
+        if platform == .linux { return linuxHash(productsDirectory: directory, workspaceRoot: workspaceRoot) }
         let bundles = testBundles(in: directory)
         guard !bundles.isEmpty else { return nil }
 
@@ -162,6 +172,53 @@ enum TestProductHasher {
 
         guard !componentHashes.isEmpty else { return nil }
         return ContentHash.of(componentHashes.map { "\($0.0):\($0.1)" }.joined(separator: "\n"))
+    }
+
+    /// Linux: with the native build system (`HostToolchain.buildSystemArguments`) SwiftPM links every test target,
+    /// the module under test statically linked in, into one `<Package>PackageTests.xctest` executable directly in
+    /// the products directory; a package's dynamic-library products are `<Name>.so` files beside it. Nothing is
+    /// nested. Each is hashed by `ELFCodeHash` and combined by file name, exactly as
+    /// the macOS bundles are. A product that cannot be read makes the whole hash `nil`: leaving it out
+    /// would let a mutation confined to it read as "identical product". Which product was refused, and
+    /// why, goes to `refused` (once per product name and reason, since every mutant's build repeats it):
+    /// otherwise a run whose every mutant is an infrastructure result would not say which file to look at.
+    static func linuxHash(
+        productsDirectory directory: URL, workspaceRoot: URL,
+        refused: (String) -> Void = LinuxProductRefusalLog.shared.warnOnce
+    ) -> String? {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: directory.resolvingSymlinksInPath(), includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            refused("cannot list the build products directory \(directory.lastPathComponent); mutant activation is unproven")
+            return nil
+        }
+        let products = entries.filter { entry in
+            ["so", "xctest"].contains(entry.pathExtension)
+                && (try? entry.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }
+        guard !products.isEmpty else {
+            refused("""
+            no .xctest or .so build product in \(directory.lastPathComponent); mutant activation is unproven, \
+            so every mutant is an infrastructure result
+            """)
+            return nil
+        }
+
+        var components: [(String, String)] = []
+        for product in products {
+            do {
+                try components.append((product.lastPathComponent, ELFCodeHash.codeHash(ofBinaryAt: product, workspaceRoot: workspaceRoot)))
+            } catch {
+                refused("""
+                cannot hash build product \(product.lastPathComponent) (\(error)); mutant activation \
+                is unproven, so every mutant is an infrastructure result
+                """)
+                return nil
+            }
+        }
+        components.sort { $0.0 < $1.0 }
+        return ContentHash.of(components.map { "\($0.0):\($0.1)" }.joined(separator: "\n"))
     }
 
     /// Bundle kinds whose binary can carry the mutated code.
@@ -270,12 +327,20 @@ enum CommandRecording {
 }
 
 extension ProcessResult {
-    /// stderr as a failure diagnosis, or the plain statement that it cannot
-    /// be trusted when the capture was incomplete.
-    var failureDiagnosis: String {
-        outputComplete
-            ? String(decoding: standardError, as: UTF8.self)
-            : "the process's output could not be fully captured"
+    /// Why the process failed, never empty: a timeout (naming the budget it was
+    /// held to when the caller knows it), an uncaptured stream, stderr, or the
+    /// exit status when stderr is blank.
+    func failureDiagnosis(budgetSeconds: Double? = nil) -> String {
+        func seconds(_ value: Double) -> String { String(format: "%.0f", value) }
+        if timedOut {
+            let budget = budgetSeconds.map { " at its \(seconds($0))s budget" } ?? ""
+            return "timed out after \(seconds(durationSeconds))s\(budget)"
+        }
+        guard outputComplete else { return "the process's output could not be fully captured" }
+        let stderr = String(decoding: standardError, as: UTF8.self)
+        if !stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return stderr }
+        if let terminatingSignal { return "terminated by signal \(terminatingSignal) with no stderr" }
+        return "exited with status \(exitCode) with no stderr"
     }
 
     /// Redacted stdout and stderr together, in the order a reader expects.
@@ -302,9 +367,18 @@ let defaultProcessRunner: ProcessRunner = { executable, arguments, workingDirect
 }
 
 /// Free space on the volume holding `url`, in bytes.
-func availableDiskSpace(at url: URL) -> Int64? {
-    let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-    return values?.volumeAvailableCapacityForImportantUsage
+public func availableDiskSpace(at url: URL) -> Int64? {
+    #if canImport(Darwin)
+        let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return values?.volumeAvailableCapacityForImportantUsage
+    #else
+        // Foundation on Linux has no volume-capacity resource key: ask the filesystem directly
+        // (blocks an unprivileged process may still use, times the fragment size).
+        var stats = statvfs()
+        guard statvfs(url.path, &stats) == 0 else { return nil }
+        let (bytes, overflow) = Int64(stats.f_bavail).multipliedReportingOverflow(by: Int64(stats.f_frsize))
+        return overflow ? nil : bytes
+    #endif
 }
 
 func formatBytes(_ bytes: Int64) -> String {
@@ -312,4 +386,22 @@ func formatBytes(_ bytes: Int64) -> String {
     formatter.allowedUnits = [.useGB, .useMB]
     formatter.countStyle = .file
     return formatter.string(fromByteCount: bytes)
+}
+
+/// Writes each Linux product refusal to stderr once per process: the same unhashable product is
+/// refused again on every mutant's build, and one line says all there is to say.
+final class LinuxProductRefusalLog: @unchecked Sendable {
+    static let shared = LinuxProductRefusalLog()
+    private let lock = NSLock()
+    private var written = Set<String>()
+    private let write: @Sendable (String) -> Void
+
+    init(write: @escaping @Sendable (String) -> Void = StderrDiagnostics.warning) {
+        self.write = write
+    }
+
+    func warnOnce(_ message: String) {
+        let isNew = lock.withLock { written.insert(message).inserted }
+        if isNew { write(message) }
+    }
 }

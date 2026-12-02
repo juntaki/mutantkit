@@ -221,5 +221,11 @@ public enum ExecutionImplementationVersion {
     ///    cut-off counts only when its duration lands on the allowance, and a process timeout in a batch that
     ///    ran no native allowance is rerun standalone before it is compared. A `.verifiedTimeout` cached under
     ///    the old reading can rest on a limit that never applied, so it is not reused.
-    public static let current = 13
+    /// 14. A scoped per-test coverage map now states a line no suite reached as never reached, and keeps a
+    ///    suite's credit for a line it reached that none of its tests reaches alone. A scoped map cached under
+    ///    the old reading dropped such a line, so it is not reused.
+    /// 15. An incremental (reused-sandbox) mutant build could skip the mutated file on Linux and test the previous
+    ///    mutant's product; a mutant build now has to show it compiled the mutated file. A verdict cached from such
+    ///    a build can be a false survivor, so it is not reused.
+    public static let current = 15
 }

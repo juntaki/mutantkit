@@ -20,7 +20,7 @@ struct GitDiffTests {
     // MARK: - changedLines(since:in:) — a real git subprocess, a real repo
 
     private func makeGitRepository() async throws -> URL {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemp.root
             .appendingPathComponent("mutantkit-gitdiff-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 

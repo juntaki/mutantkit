@@ -12,9 +12,9 @@ import Testing
 /// `report.json` afterward).
 @Suite("Operational issues: checkpoint write failure visibility")
 struct OperationalIssueTests {
-    private let root: URL = FileManager.default.temporaryDirectory
+    private let root: URL = TestTemp.root
         .appendingPathComponent("mutantkit-operational-issue-project-\(UUID().uuidString)")
-    private let scratchRoot: URL = FileManager.default.temporaryDirectory
+    private let scratchRoot: URL = TestTemp.root
         .appendingPathComponent("mutantkit-operational-issue-scratch-\(UUID().uuidString)")
     private let toolchain = ToolchainFingerprint(
         toolVersion: "0.1.0", toolCommitSHA: nil,
@@ -34,7 +34,7 @@ struct OperationalIssueTests {
     /// directory, so `FileManager.createDirectory` fails every time —
     /// a real, reproducible I/O failure rather than a mocked error.
     private func makeUnwritableCheckpointURL() throws -> URL {
-        let blockingFile = FileManager.default.temporaryDirectory
+        let blockingFile = TestTemp.root
             .appendingPathComponent("mutantkit-operational-issue-blocker-\(UUID().uuidString)")
         try Data().write(to: blockingFile)
         return blockingFile.appendingPathComponent("sub").appendingPathComponent("checkpoint.jsonl")

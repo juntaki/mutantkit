@@ -19,7 +19,7 @@ extension RunInputState {
 /// An empty, canonical project directory and its captured closure, for tests
 /// that need a closure but not its content.
 func emptyProject() throws -> (root: URL, closure: SandboxInputClosure) {
-    let root = FileManager.default.temporaryDirectory
+    let root = TestTemp.root
         .appendingPathComponent("MutantKit-EmptyProject-\(UUID().uuidString)", isDirectory: true)
         .resolvingSymlinksInPath()
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

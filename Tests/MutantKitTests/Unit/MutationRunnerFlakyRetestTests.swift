@@ -25,7 +25,7 @@ struct MutationRunnerFlakyRetestTests {
     )
 
     private static func makeTempDir(prefix: String) -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+        TestTemp.root.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
     }
 
     /// A single bool literal is the only mutation the two registered operators

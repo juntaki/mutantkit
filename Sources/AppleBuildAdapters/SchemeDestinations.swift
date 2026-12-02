@@ -1,5 +1,6 @@
 import Foundation
 import MutationExecution
+import MutationModel
 
 /// The simulator devices one scheme can actually build and test on: the
 /// *Available destinations* of `xcodebuild -showdestinations -scheme <scheme>`.
@@ -107,7 +108,7 @@ public struct SchemeDestinations: Sendable, Equatable {
     /// returns in a few seconds), so a hang is a broken toolchain, not slow
     /// work: it is bounded well below the scheme-listing budget and reported
     /// as `DestinationResolutionError.schemeProbeTimedOut`.
-    static let probeTimeoutSeconds: Double = 60
+    static let probeTimeoutSeconds: Double = ToolBudgets.boundedToolSeconds
 
     /// Asks `xcodebuild` for the available destinations of `scheme`, the
     /// scheme the run will build (resolved once by the caller: see

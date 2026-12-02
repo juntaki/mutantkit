@@ -102,7 +102,7 @@ struct SchemataMutationRunnerDynamicFallbackTests {
     }
 
     private static func makeTempDir(prefix: String) -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+        let url = TestTemp.root.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
@@ -192,9 +192,8 @@ struct SchemataMutationRunnerDynamicFallbackTests {
     /// wasted cost isolated mode's own `.noCoverage` pre-build check never
     /// pays. `runPrimary`'s `coverage.isKnownUncovered(point)` fast path
     /// exists to skip that attempt entirely; this pins it never even
-    /// dispatches `runSchemataToken` for the skipped entry (chunk `build`
-    /// still happens — that cost is unavoidably shared across the whole
-    /// chunk regardless of any one entry's own coverage).
+    /// dispatches `runSchemataToken` for the skipped entry, and that a chunk
+    /// whose every entry is known uncovered is not even built.
     @Test("A mutation the shared baseline already proves uncovered never gets a token attempt, and falls back with .knownUncovered")
     func knownUncoveredSkipsTokenAttemptEntirely() async throws {
         let mutationPoint = try point()
@@ -221,6 +220,59 @@ struct SchemataMutationRunnerDynamicFallbackTests {
         #expect(fallback.mutationID == mutationID)
         #expect(fallback.reason == .knownUncovered)
         #expect(adapter.selectedTestsSeen.isEmpty, "runSchemataToken must never be dispatched for a known-uncovered entry")
-        #expect(adapter.buildCallCount == 1, "the chunk build itself is still shared/unavoidable regardless of this one entry's coverage")
+        #expect(adapter.buildCallCount == 0, "a chunk whose every entry is known uncovered must not be built")
+    }
+
+    /// Only a line the map measures and proves unexecuted qualifies: a file the map has no claim about is not
+    /// "uncovered", so its chunk is built and its entry gets a token attempt as before.
+    @Test("A chunk whose entry the coverage map makes no claim about is still built")
+    func unmappedFileChunkIsStillBuilt() async throws {
+        let mutationPoint = try point()
+        let mutationID = mutationPoint.id
+        let adapter = FakeSchemataAdapter()
+        adapter.scripts[SchemataSelectorToken(namespace: 1, localIndex: 1)] = .init(
+            compilationUnitID: compilationUnitID(target: "App", point: mutationPoint),
+            sourceEmbeddingID: Self.sourceEmbeddingID, includeHit: true
+        )
+        let coverage = CoverageMap(executedLines: ["Other.swift": [1]], source: "test")
+
+        let entry = entry(mutationID: mutationID, target: "App", chunkID: "chunk-A", localIndex: 1, namespace: 1)
+        let outcome = try await run(
+            mutationID, programs: [program(chunkID: "chunk-A", entry: entry)], adapter: adapter,
+            preEstablishedBaseline: .established(EstablishedBaseline(
+                record: Self.passingBaselineRecord(), testDurationSeconds: 1, perTestCoverage: nil, coverage: coverage
+            ))
+        )
+
+        #expect(adapter.buildCallCount == 1)
+        #expect(outcome.isolatedFallbacks.allSatisfy { $0.reason != .knownUncovered })
+        #expect(adapter.selectedTestsSeen.count == 1, "the entry still gets its token attempt")
+    }
+
+    /// A mapped file whose line the map marks unmeasured makes no claim either: the chunk is built.
+    @Test("A chunk whose entry sits on an unmeasured line is still built")
+    func unmeasuredLineChunkIsStillBuilt() async throws {
+        let mutationPoint = try point()
+        let mutationID = mutationPoint.id
+        let adapter = FakeSchemataAdapter()
+        adapter.scripts[SchemataSelectorToken(namespace: 1, localIndex: 1)] = .init(
+            compilationUnitID: compilationUnitID(target: "App", point: mutationPoint),
+            sourceEmbeddingID: Self.sourceEmbeddingID, includeHit: true
+        )
+        let coverage = CoverageMap(
+            executedLines: [Self.relativePath: [mutationPoint.line + 1000]],
+            source: "test", mappedLines: [Self.relativePath: [mutationPoint.line + 1000]]
+        )
+
+        let entry = entry(mutationID: mutationID, target: "App", chunkID: "chunk-A", localIndex: 1, namespace: 1)
+        let outcome = try await run(
+            mutationID, programs: [program(chunkID: "chunk-A", entry: entry)], adapter: adapter,
+            preEstablishedBaseline: .established(EstablishedBaseline(
+                record: Self.passingBaselineRecord(), testDurationSeconds: 1, perTestCoverage: nil, coverage: coverage
+            ))
+        )
+
+        #expect(adapter.buildCallCount == 1)
+        #expect(outcome.isolatedFallbacks.allSatisfy { $0.reason != .knownUncovered })
     }
 }

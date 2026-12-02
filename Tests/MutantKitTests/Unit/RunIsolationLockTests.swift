@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#else
+    import Glibc
+#endif
 import Foundation
 @testable import MutationExecution
 import XCTest
@@ -232,7 +236,7 @@ final class RunIsolationLockTests: XCTestCase {
     }
 
     private func makeTemporaryDirectory() throws -> URL {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemp.root
             .appendingPathComponent("MutantKit-RunIsolationLockTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root
@@ -245,7 +249,7 @@ private struct LockFixture {
     let destination: String
 
     init(destination: String) throws {
-        root = FileManager.default.temporaryDirectory
+        root = TestTemp.root
             .appendingPathComponent("MutantKit-RunIsolationLockTests-\(UUID().uuidString)")
         lockRoot = root.appendingPathComponent(".mutantkit/run-locks")
         self.destination = destination

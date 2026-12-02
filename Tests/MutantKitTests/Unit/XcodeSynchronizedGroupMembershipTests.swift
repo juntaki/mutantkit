@@ -8,7 +8,7 @@ import Testing
 @Suite("Xcode synchronized-group target membership")
 struct XcodeSynchronizedGroupMembershipTests {
     private func makeProject() throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("sync-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("sync-\(UUID().uuidString)")
         let shared = root.appendingPathComponent("Shared")
         try FileManager.default.createDirectory(at: shared.appendingPathComponent("ShareExtension"), withIntermediateDirectories: true)
         for file in ["Model.swift", "ShareExtension/Item.swift", "Notes.txt"] {

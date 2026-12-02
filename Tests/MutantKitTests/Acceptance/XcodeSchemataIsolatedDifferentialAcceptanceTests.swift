@@ -62,7 +62,7 @@ struct XcodeSchemataIsolatedDifferentialAcceptanceTests {
     private static let relativePath = "Sources/Widget.swift"
 
     private func stageProject() throws -> (directory: URL, projectFile: URL) {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-xcode-differential-\(UUID().uuidString)")
         let librarySourcesDirectory = directory.appendingPathComponent("Sources")
         let testSourcesDirectory = directory.appendingPathComponent("Tests")
@@ -185,12 +185,12 @@ struct XcodeSchemataIsolatedDifferentialAcceptanceTests {
         )
         #expect(points.count == 2, "expected exactly one candidate per function")
 
-        let isolatedScratch = FileManager.default.temporaryDirectory
+        let isolatedScratch = TestTemp.root
             .appendingPathComponent("mutantkit-xcode-differential-isolated-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: isolatedScratch, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: isolatedScratch) }
 
-        let schemataScratch = FileManager.default.temporaryDirectory
+        let schemataScratch = TestTemp.root
             .appendingPathComponent("mutantkit-xcode-differential-schemata-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: schemataScratch, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: schemataScratch) }

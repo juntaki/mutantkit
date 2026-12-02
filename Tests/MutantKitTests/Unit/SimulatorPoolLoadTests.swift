@@ -94,7 +94,7 @@ struct SimulatorPoolLoadTests {
     /// process is killed (the closure throws) both on launch and while running.
     /// Pass `false` to prove the pool itself honours cancellation.
     private func pool(_ fake: Fake, checksCancellation: Bool = true) -> SimulatorPool {
-        SimulatorPool(workingDirectory: FileManager.default.temporaryDirectory, processRunner: { _, arguments, _, _ in
+        SimulatorPool(workingDirectory: TestTemp.root, processRunner: { _, arguments, _, _ in
             if checksCancellation { try Task.checkCancellation() }
             let body = await fake.run(arguments)
             if checksCancellation { try Task.checkCancellation() }
@@ -102,7 +102,7 @@ struct SimulatorPoolLoadTests {
                 exitCode: body == nil ? 1 : 0, standardOutput: Data((body ?? "").utf8), standardError: Data(),
                 durationSeconds: 0.01, timedOut: false, terminatingSignal: nil, outputComplete: true
             )
-        }, cloneLedgerDirectory: FileManager.default.temporaryDirectory
+        }, cloneLedgerDirectory: TestTemp.root
             .appendingPathComponent("mk-load-ledger-\(UUID().uuidString)", isDirectory: true))
     }
 

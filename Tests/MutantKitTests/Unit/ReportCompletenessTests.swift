@@ -63,7 +63,7 @@ struct ReportCompletenessTests {
     @Test("verify-run --json carries complete, and the closing line says PARTIAL")
     func verifyRunResultCarriesComplete() throws {
         let (partialReport, plan) = try report(confirmation: nil)
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("complete-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("complete-\(UUID().uuidString)")
         let file = root.appendingPathComponent("Sources/Example.swift")
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

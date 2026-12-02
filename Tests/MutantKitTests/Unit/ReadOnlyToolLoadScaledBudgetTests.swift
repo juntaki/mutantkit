@@ -11,7 +11,7 @@ import Testing
 @Suite("Read-only tool budgets scale with host load")
 struct ReadOnlyToolLoadScaledBudgetTests {
     private func temporaryPath() -> String {
-        FileManager.default.temporaryDirectory
+        TestTemp.root
             .appendingPathComponent("readonly-tool-\(UUID().uuidString).jsonl").path
     }
 
@@ -54,12 +54,12 @@ struct ReadOnlyToolLoadScaledBudgetTests {
         let resolver = XcodeSchemeResolver(
             configuredScheme: nil,
             shape: XcodeInvocationShape(
-                kind: .xcodeProject, container: nil, projectRoot: FileManager.default.temporaryDirectory,
+                kind: .xcodeProject, container: nil, projectRoot: TestTemp.root,
                 configuredDerivedDataPath: nil
             ),
             processRunner: runner, loadSampler: { (8, 2) }
         )
-        let schemes = await resolver.discover(in: FileManager.default.temporaryDirectory, logPath: path)
+        let schemes = await resolver.discover(in: TestTemp.root, logPath: path)
 
         #expect(schemes == ["Demo"])
         #expect(seen.value == 480)
@@ -76,19 +76,19 @@ struct ReadOnlyToolLoadScaledBudgetTests {
         let resolver = XcodeSchemeResolver(
             configuredScheme: nil,
             shape: XcodeInvocationShape(
-                kind: .xcodeProject, container: nil, projectRoot: FileManager.default.temporaryDirectory,
+                kind: .xcodeProject, container: nil, projectRoot: TestTemp.root,
                 configuredDerivedDataPath: nil
             ),
             processRunner: runner, loadSampler: { (8, 2) }
         )
         let discovery = await resolver.discoverWithDiagnostics(
-            in: FileManager.default.temporaryDirectory, logPath: nil
+            in: TestTemp.root, logPath: nil
         )
         #expect(discovery.schemes.isEmpty)
         #expect(!discovery.answered)
         #expect(discovery.budgetSeconds == 480)
         do {
-            _ = try await resolver.uniqueScheme(in: FileManager.default.temporaryDirectory, logPath: nil)
+            _ = try await resolver.uniqueScheme(in: TestTemp.root, logPath: nil)
             Issue.record("expected the hung listing to throw")
         } catch let DestinationResolutionError.schemeProbeTimedOut(_, seconds) {
             #expect(seconds == 480)
@@ -97,7 +97,7 @@ struct ReadOnlyToolLoadScaledBudgetTests {
 
     @Test("xcresulttool is scaled and logged; a hang past the scaled budget is an infrastructure failure")
     func xcresultScaledAndFailsClosed() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("xcr-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("xcr-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let path = temporaryPath()
@@ -124,7 +124,7 @@ struct ReadOnlyToolLoadScaledBudgetTests {
 
     @Test("Test-inventory xcresulttool read is scaled, logged, and a hang stays unproven")
     func inventoryScaledAndFailsClosed() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("xcri-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("xcri-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let path = temporaryPath()
@@ -147,7 +147,7 @@ struct ReadOnlyToolLoadScaledBudgetTests {
 
     @Test("Batch xcresulttool reads are scaled, logged and fail closed too")
     func xcresultBatchScaledAndFailsClosed() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("xcrb-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("xcrb-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let path = temporaryPath()

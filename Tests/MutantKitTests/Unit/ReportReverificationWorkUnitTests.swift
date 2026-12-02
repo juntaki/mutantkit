@@ -80,7 +80,7 @@ struct ReportReverificationWorkUnitTests {
         #expect(identity(result) == [.fail])
         #expect(result.checks.first { $0.name == "plan.identity" }?.detail.contains("configuration") == true)
         #expect(!TrustReport.build(from: report, verifyingAgainst: other).trustworthy)
-        let verifyRun = VerifyRunCommand.evaluate(report: report, plan: other, root: FileManager.default.temporaryDirectory)
+        let verifyRun = VerifyRunCommand.evaluate(report: report, plan: other, root: TestTemp.root)
         #expect(verifyRun.checks.filter { $0.name == "plan.identity" }.map(\.status) == [.fail])
     }
 
@@ -113,7 +113,7 @@ struct ReportReverificationWorkUnitTests {
         )
         #expect(identity(ReportReverifier.reverify(report: try withoutWorkUnit(report), plan: other)) == [.fail])
         let verifyRun = VerifyRunCommand.evaluate(
-            report: noConfiguration, plan: plan, root: FileManager.default.temporaryDirectory
+            report: noConfiguration, plan: plan, root: TestTemp.root
         )
         #expect(verifyRun.checks.filter { $0.name == "plan.identity" }.map(\.status) == [.notVerifiable])
     }
@@ -129,7 +129,7 @@ struct ReportReverificationWorkUnitTests {
     @Test("verify-run --plan refuses another work unit and cannot verify a legacy report")
     func verifyRunBinding() throws {
         let (plan, report) = try fixture()
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemp.root
         func status(_ report: RunReport, _ plan: MutationPlan) -> [ReverificationCheck.Status] {
             VerifyRunCommand.evaluate(report: report, plan: plan, root: root).checks
                 .filter { $0.name == "plan.identity" }.map(\.status)

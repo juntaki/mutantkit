@@ -51,7 +51,9 @@ operators:
 
 execution:
   strategy: isolated
-  # `auto` (half the core count) for a host-only SwiftPM package. For an
+  # `auto` (half the core count; one per eight cores for `strategy: schemata`, whose chunk
+  # builds stop scaling with `-j` early: measured on 16 cores, 2 workers were 22% faster
+  # than 1, 14% faster than 4, 35% faster than 8) for a host-only SwiftPM package. For an
   # Xcode project/workspace or an Apple-platform SwiftPM package — anything
   # that leases a real Simulator — `init` writes `2` explicitly instead: see
   # "Recommended production profile" in docs/execution.md for why.
@@ -120,6 +122,20 @@ execution:
   # included in every mutant's selection, so a higher number can make the
   # later mutant runs slower, never wrong.
   # coverageWorkers: 4
+  #
+  # Job budget: mutantkit gives every `swift build`, `swift test` and
+  # `xcodebuild build-for-testing` it launches an explicit job count (`-j` /
+  # `-jobs`) instead of letting each take every core. The total is the host's
+  # core count, divided by `workers` for the builds of mutants (at least 1
+  # each). So `workers: 4` on 8 cores gives each build `-j 2`. A phase that runs fewer
+  # builds at once than there are workers (the baseline, a hybrid run's isolated fallbacks,
+  # fewer chunks than workers) divides the cores by that number instead. The one
+  # instrumented coverage build is the only compile of its phase (the
+  # `coverageWorkers` slots just clone and run it), so it gets every core.
+  # There is no separate setting: lower `workers` to use fewer cores.
+  # Test processes are unaffected (`-j` only sizes builds). The budget
+  # in effect is recorded as `jobBudget` in `run-manifest-<id>.json`. It never
+  # changes a verdict.
   # Reuses one persistent, incrementally-recompiled sandbox per worker across
   # its mutants instead of a fresh build for each — real Swift incremental
   # compilation savings on a project with more than a handful of mutants.

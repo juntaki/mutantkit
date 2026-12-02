@@ -11,7 +11,7 @@ struct SandboxInputClosureTests {
     private let scratch: URL
 
     init() throws {
-        let base = FileManager.default.temporaryDirectory.appendingPathComponent("SandboxInputClosure-\(UUID().uuidString)")
+        let base = TestTemp.root.appendingPathComponent("SandboxInputClosure-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         let canonical = try #require(CanonicalPath.resolve(base.path))
         root = URL(fileURLWithPath: canonical + "/Project")

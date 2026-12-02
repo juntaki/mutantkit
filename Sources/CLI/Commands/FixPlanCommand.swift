@@ -1,5 +1,4 @@
 import ArgumentParser
-import Foundation
 import MutationModel
 import Reporting
 
@@ -40,7 +39,7 @@ struct FixPlanCommand: ParsableCommand {
             // check ran before the `json` branch and always printed prose.
             guard json else {
                 // v0.5 Stable Contracts: diagnostics go to stderr, not stdout.
-                FileHandle.standardError.write(Data("Unknown --format '\(format ?? "")'. Expected: agent (or omit --format for text).\n".utf8))
+                StderrDiagnostics.note("Unknown --format '\(format ?? "")'. Expected: agent (or omit --format for text).")
                 throw ExitCode(MutantKitExit.operationalError)
             }
             try JSONOutput.emitError(
@@ -51,7 +50,7 @@ struct FixPlanCommand: ParsableCommand {
             throw ExitCode(MutantKitExit.operationalError)
         }
 
-        let runReport = try decode(reportPath: report)
+        let runReport = try RunReport.load(path: report, json: json)
         let plan = TestObligationFixPlan.build(from: runReport)
 
         if json {
@@ -176,28 +175,6 @@ struct FixPlanCommand: ParsableCommand {
         case .fullSuite: return "fullSuite"
         case .unknown: return "unknown"
         case let .narrowed(tests): return "narrowed(\(tests.count))"
-        }
-    }
-
-    /// Same shape as `TrustCommand`/`SurvivorsCommand`'s own
-    /// `decode(reportPath:)`: a structured `--json` error instead of thrown
-    /// prose when the report is missing or malformed, and the same
-    /// operational-error exit code on the text path.
-    private func decode(reportPath: String) throws -> RunReport {
-        do {
-            let data = try Data(contentsOf: URL(fileURLWithPath: reportPath))
-            return try RunReport.decode(from: data)
-        } catch {
-            guard json else {
-                return try MutantKitExit.onFailure { throw error }
-            }
-            let code = error is DecodingError ? "reportMalformed" : "reportUnreadable"
-            try JSONOutput.emitError(
-                code: code,
-                message: "Could not read the report at \"\(reportPath)\" as a MutantKit JSON report: \(error)",
-                remedy: "Check --report points at a real report.json written by `mutantkit run`."
-            )
-            throw ExitCode(MutantKitExit.operationalError)
         }
     }
 }

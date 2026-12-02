@@ -13,11 +13,11 @@ import Testing
 /// signal handler through its `handle(signalName:)` entry point.
 @Suite("Run interruption")
 struct RunInterruptionTests {
-    private let root = FileManager.default.temporaryDirectory
+    private let root = TestTemp.root
         .appendingPathComponent("mutantkit-interrupt-project-\(UUID().uuidString)")
-    private let scratchRoot = FileManager.default.temporaryDirectory
+    private let scratchRoot = TestTemp.root
         .appendingPathComponent("mutantkit-interrupt-scratch-\(UUID().uuidString)")
-    private let checkpointURL = FileManager.default.temporaryDirectory
+    private let checkpointURL = TestTemp.root
         .appendingPathComponent("mutantkit-interrupt-\(UUID().uuidString).jsonl")
     private let toolchain = ToolchainFingerprint(
         toolVersion: "0.1.0", toolCommitSHA: nil, swiftVersion: "6.3.3", swiftSyntaxVersion: "603.0.2", xcodeVersion: nil

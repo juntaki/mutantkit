@@ -48,7 +48,8 @@ struct XcodePerTestProfilingFailClosedAcceptanceTests {
         let baseline = try await adapter.runBaseline(artifact, in: workspace, timeoutSeconds: 120)
         #expect(baseline.status == .passed, "the Checkout baseline must produce the serial profiler's test bundle")
         let profile = try #require(
-            await adapter.measurePerTestCoverage(artifact: artifact, in: workspace, timeoutSeconds: 120),
+            await adapter.measurePerTestCoverage(artifact: artifact, in: workspace, timeoutSeconds: 120, scope: nil,
+                                                 baselineTestDurations: nil),
             "the serial reference profiler produced no attribution"
         )
         #expect(
@@ -73,7 +74,8 @@ struct XcodePerTestProfilingFailClosedAcceptanceTests {
         #expect(baseline.status == .failed, "testWidgetBNeverProfiles must fail the baseline run unconditionally; got \(baseline)")
 
         let map = try #require(
-            await adapter.measurePerTestCoverage(artifact: artifact, in: workspace, timeoutSeconds: Self.runTimeoutSeconds),
+            await adapter.measurePerTestCoverage(artifact: artifact, in: workspace, timeoutSeconds: Self.runTimeoutSeconds, scope: nil,
+                                                 baselineTestDurations: nil),
             "the per-test pass should keep the measurable test's attribution and carry the unmeasurable one explicitly"
         )
 

@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#else
+    import Glibc
+#endif
 import Foundation
 @testable import MutationExecution
 import Testing
@@ -12,8 +16,15 @@ struct ProcessSupervisorOwnershipTests {
     /// Whether the process is still running. A killed process whose zombie launchd has not reaped yet is not:
     /// `kill(pid, 0)` would call it alive for as long as that takes, which under load is long enough to fail
     /// assertions that a child was torn down.
+    ///
+    /// A table that could not be sampled (a read racing a burst of exits, as these stress tests produce) is
+    /// sampled again, and only a table that stays unreadable counts as "still running", as `isRunning(pid:)` does.
     private func isAlive(_ pid: pid_t) -> Bool {
-        ProcessTree.isRunning(pid: pid)
+        for _ in 0 ..< 200 {
+            if let table = ProcessTree.readProcessTable() { return table.contains { $0.pid == pid && !$0.isZombie } }
+            usleep(20000)
+        }
+        return true
     }
 
     private func cleanup(_ pid: pid_t) {

@@ -1,5 +1,6 @@
 import ArgumentParser
 import Foundation
+import MutationModel
 
 struct InitCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -18,7 +19,7 @@ struct InitCommand: AsyncParsableCommand {
 
         if FileManager.default.fileExists(atPath: destination.path), !force {
             // v0.5 Stable Contracts: diagnostics go to stderr, not stdout.
-            FileHandle.standardError.write(Data("\(destination.path) already exists. Pass --force to overwrite it.\n".utf8))
+            StderrDiagnostics.note("\(destination.path) already exists. Pass --force to overwrite it.")
             throw ExitCode(MutantKitExit.operationalError)
         }
 

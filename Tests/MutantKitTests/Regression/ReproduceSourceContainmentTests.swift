@@ -26,7 +26,7 @@ struct ReproduceSourceContainmentTests {
     }
 
     private func assertEscapeRejected(planFile: (URL) -> String) async throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemp.root
             .appendingPathComponent("MutantKit-ReproduceContainment-\(UUID().uuidString)")
         let project = dir.appendingPathComponent("project")
         let outside = dir.appendingPathComponent("outside")

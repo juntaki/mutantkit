@@ -18,7 +18,7 @@ struct PriorityHistoryLoadIssueTests {
         let plan: MutationPlan
 
         static func make() async throws -> Fixture {
-            let base = FileManager.default.temporaryDirectory
+            let base = TestTemp.root
                 .appendingPathComponent("mutantkit-priority-load-\(UUID().uuidString)", isDirectory: true)
             let root = base.appendingPathComponent("project")
             let source = root.appendingPathComponent("Sources/A.swift")

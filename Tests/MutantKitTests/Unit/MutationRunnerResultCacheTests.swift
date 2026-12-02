@@ -17,11 +17,11 @@ import Testing
 /// recorded in a checkpoint is never also served from the cache.
 @Suite("Mutation runner: cross-run result cache")
 struct MutationRunnerResultCacheTests {
-    private let root: URL = FileManager.default.temporaryDirectory
+    private let root: URL = TestTemp.root
         .appendingPathComponent("mutantkit-result-cache-project-\(UUID().uuidString)")
-    private let scratchRoot: URL = FileManager.default.temporaryDirectory
+    private let scratchRoot: URL = TestTemp.root
         .appendingPathComponent("mutantkit-result-cache-scratch-\(UUID().uuidString)")
-    private let cacheRoot: URL = FileManager.default.temporaryDirectory
+    private let cacheRoot: URL = TestTemp.root
         .appendingPathComponent("mutantkit-result-cache-store-\(UUID().uuidString)")
     private let toolchain = ToolchainFingerprint(
         toolVersion: "0.1.0", toolCommitSHA: nil,
@@ -189,7 +189,7 @@ struct MutationRunnerResultCacheTests {
 
         // Set up a checkpoint with one verdict, and a cache with a different
         // verdict for the same mutant. The checkpoint's verdict must win.
-        let checkpointRoot = FileManager.default.temporaryDirectory
+        let checkpointRoot = TestTemp.root
             .appendingPathComponent("mutantkit-checkpoint-\(UUID().uuidString)")
         let checkpointURL = checkpointRoot.appendingPathComponent("checkpoint.jsonl")
         let cache = MutationResultCache(root: cacheRoot, policy: .permissive)

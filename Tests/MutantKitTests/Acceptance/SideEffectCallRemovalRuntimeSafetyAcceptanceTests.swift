@@ -57,7 +57,7 @@ struct SideEffectCallRemovalRuntimeSafetyAcceptanceTests {
     /// genuine hang, not what either fixture here actually produces, but
     /// checked for explicitly rather than assumed away).
     private func run(_ source: String, timeoutSeconds: Double) throws -> RunOutcome? {
-        let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("sideeffect-runtime-\(UUID().uuidString)")
+        let workDir = TestTemp.root.appendingPathComponent("sideeffect-runtime-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDir) }
 

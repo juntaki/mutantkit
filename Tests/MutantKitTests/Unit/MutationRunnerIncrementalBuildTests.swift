@@ -30,7 +30,7 @@ struct MutationRunnerIncrementalBuildTests {
     )
 
     private static func makeTempDir(prefix: String) -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+        TestTemp.root.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
     }
 
     /// Two independent bool-literal mutation sites in one file — enough to

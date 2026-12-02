@@ -16,7 +16,7 @@ import Testing
 /// abstract.
 @Suite("ToolchainProbe.firstLine: real subprocess outcome classification")
 struct ToolchainProbeVersionOutcomeTests {
-    private let workingDirectory = FileManager.default.temporaryDirectory
+    private let workingDirectory = TestTemp.root
 
     /// Writes an executable shell script at a fresh temporary path and
     /// returns it — real `posix_spawn`/exit-code/stdout behavior, not a
@@ -42,7 +42,7 @@ struct ToolchainProbeVersionOutcomeTests {
     func missingExecutableResolvesToNotPresent() async throws {
         let missingPath = workingDirectory.appendingPathComponent("does-not-exist-\(UUID().uuidString)").path
 
-        let outcome = await ToolchainProbe.firstLine(of: missingPath, arguments: [], in: workingDirectory)
+        let outcome = try await ToolchainProbe.firstLine(of: missingPath, arguments: [], in: workingDirectory)
 
         guard case .notPresent = outcome else {
             Issue.record("expected .notPresent, got \(describe(outcome))")
@@ -58,7 +58,7 @@ struct ToolchainProbeVersionOutcomeTests {
     func nonZeroExitResolvesToProbeFailedNotNotPresent() async throws {
         let path = try script("exit 7")
 
-        let outcome = await ToolchainProbe.firstLine(of: path, arguments: [], in: workingDirectory)
+        let outcome = try await ToolchainProbe.firstLine(of: path, arguments: [], in: workingDirectory)
 
         guard case .probeFailed = outcome else {
             Issue.record("expected .probeFailed, got \(describe(outcome))")
@@ -70,7 +70,7 @@ struct ToolchainProbeVersionOutcomeTests {
     func successfulExitWithNoOutputResolvesToProbeFailed() async throws {
         let path = try script("exit 0")
 
-        let outcome = await ToolchainProbe.firstLine(of: path, arguments: [], in: workingDirectory)
+        let outcome = try await ToolchainProbe.firstLine(of: path, arguments: [], in: workingDirectory)
 
         guard case .probeFailed = outcome else {
             Issue.record("expected .probeFailed, got \(describe(outcome))")
@@ -82,7 +82,7 @@ struct ToolchainProbeVersionOutcomeTests {
     func successfulExitWithOutputResolvesToValue() async throws {
         let path = try script("echo '1.2.3'")
 
-        let outcome = await ToolchainProbe.firstLine(of: path, arguments: [], in: workingDirectory)
+        let outcome = try await ToolchainProbe.firstLine(of: path, arguments: [], in: workingDirectory)
 
         #expect(outcome.value == "1.2.3")
     }

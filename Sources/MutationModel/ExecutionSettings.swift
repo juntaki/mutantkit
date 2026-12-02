@@ -332,10 +332,10 @@ public struct ExecutionSettings: Codable, Sendable, Hashable {
     /// removed with the rest of the run's directory by a later run. When no
     /// generation is left the original failure is reported.
     ///
-    /// Isolated-backend, `SwiftPackageMacOSAdapter` only for now
-    /// (`buildBaseline`/`buildMutant`, never `buildSchemataChunk`): the
-    /// safety case above was only checked against that adapter's build
-    /// shape.  Activation evidence is unaffected -- the same research
+    /// `SwiftPackageMacOSAdapter` only for now
+    /// (`buildBaseline`/`buildMutant` and `buildSchemataChunk`, with the
+    /// same recovery): a lowered chunk imports no module the baseline did
+    /// not warm, and its runtime archive is linked, not imported.  Activation evidence is unaffected -- the same research
     /// reproduced `otool -s`'s `MachOCodeHash`-relevant sections
     /// byte-identical between a private-cache and an external-cache build
     /// of the same source at equal-length paths, now pinned as
@@ -451,7 +451,7 @@ public struct ExecutionSettings: Codable, Sendable, Hashable {
     /// other adapters attribute per test regardless.
     public var coverageGranularity: CoverageGranularity
     /// How many measurement runs the one-time per-test coverage pass may have in flight at once
-    /// (`nil`, the default, is one).
+    /// (`nil`, the default, is half the host's processors, from one to eight).
     ///
     /// Each extra run works on its own clone of the build products, so runs never share coverage
     /// output, and the pass attributes exactly what the serial pass would. What changes is load:
@@ -583,9 +583,29 @@ public struct ExecutionSettings: Codable, Sendable, Hashable {
         case coverageWorkers
     }
 
-    public func resolvedWorkerCount() -> Int {
+    public func resolvedWorkerCount(cores: Int = ProcessInfo.processInfo.activeProcessorCount) -> Int {
+        if let workers { return workers }
         // Builds are the bottleneck and they are themselves parallel; more
-        // workers than half the cores mostly buys contention.
-        workers ?? max(1, ProcessInfo.processInfo.activeProcessorCount / 2)
+        // workers than half the cores mostly buys contention. A schemata run is compile-bound by its
+        // chunk builds, which stop scaling with `-j` well before the cores run out and then fight over
+        // them: measured on 16 vCPU (80 mutants, the same plan), total wall clock was 1835 s with one
+        // worker, 1375 s with two, 1606 s with four, 2112 s with eight (the old default) and 2967 s
+        // with sixteen. Two is one worker per eight cores, which keeps every build at eight or more jobs.
+        return strategy == .schemata ? max(1, cores / Self.coresPerSchemataWorker) : max(1, cores / 2)
+    }
+
+    /// Cores each default schemata worker is given (see `resolvedWorkerCount`).
+    static let coresPerSchemataWorker = 8
+
+    /// How many isolated fallbacks of a hybrid run build and test at once: the configured workers, but never more
+    /// than one per `coresPerSchemataWorker` cores. With `incrementalBuild` each lane is a persistent sandbox whose
+    /// first build is cold and every later one incremental, so an extra lane only repeats the cold build beside the
+    /// others; without it every mutant builds cold and the bound just keeps each build at that many jobs. Either
+    /// way a lane's whole-suite test runs stretch every sibling's, which is how a verdict would come to depend on
+    /// how many siblings the pass scheduled itself.
+    /// Measured with `incrementalBuild` on 16 vCPU (80 mutants, 6 fallbacks, 1.4 s of tests): the phase took
+    /// 183 s with one worker, 183 s with two, 281 s with four and 314 s with eight.
+    public func fallbackWorkerCount(cores: Int = ProcessInfo.processInfo.activeProcessorCount) -> Int {
+        min(resolvedWorkerCount(cores: cores), max(1, cores / Self.coresPerSchemataWorker))
     }
 }

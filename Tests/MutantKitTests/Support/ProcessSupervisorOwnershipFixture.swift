@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#else
+    import Glibc
+#endif
 import Foundation
 @testable import MutationExecution
 
@@ -48,7 +52,7 @@ enum ProcessSupervisorOwnershipFixture {
 
         let script = """
         import os, sys, time
-        ready_path = \(pythonLiteral(readyPath))
+        ready_path = \(ProcessFixtureSupport.pythonLiteral(readyPath))
         r, w = os.pipe()
         pid = os.fork()
         if pid == 0:
@@ -71,7 +75,7 @@ enum ProcessSupervisorOwnershipFixture {
 
         let result = try await ProcessSupervisor.run(
             executable: "/usr/bin/python3", arguments: ["-c", script],
-            workingDirectory: FileManager.default.temporaryDirectory, environment: ProcessInfo.processInfo.environment,
+            workingDirectory: TestTemp.root, environment: ProcessInfo.processInfo.environment,
             timeoutSeconds: timeoutSeconds, lifecycleEventHook: nil,
             drainGracePeriodSeconds: shortDrainGracePeriodSeconds
         )
@@ -97,8 +101,8 @@ enum ProcessSupervisorOwnershipFixture {
 
         let script = """
         import os, sys, time
-        child_ready_path = \(pythonLiteral(childReadyPath))
-        grandchild_ready_path = \(pythonLiteral(grandchildReadyPath))
+        child_ready_path = \(ProcessFixtureSupport.pythonLiteral(childReadyPath))
+        grandchild_ready_path = \(ProcessFixtureSupport.pythonLiteral(grandchildReadyPath))
         r, w = os.pipe()
         child_pid = os.fork()
         if child_pid == 0:
@@ -134,7 +138,7 @@ enum ProcessSupervisorOwnershipFixture {
 
         let result = try await ProcessSupervisor.run(
             executable: "/usr/bin/python3", arguments: ["-c", script],
-            workingDirectory: FileManager.default.temporaryDirectory, environment: ProcessInfo.processInfo.environment,
+            workingDirectory: TestTemp.root, environment: ProcessInfo.processInfo.environment,
             timeoutSeconds: timeoutSeconds, lifecycleEventHook: nil,
             drainGracePeriodSeconds: shortDrainGracePeriodSeconds
         )
@@ -157,7 +161,7 @@ enum ProcessSupervisorOwnershipFixture {
         let readyPath = uniquePath("bystander-ready")
         let script = """
         import os, time
-        ready_path = \(pythonLiteral(readyPath))
+        ready_path = \(ProcessFixtureSupport.pythonLiteral(readyPath))
         with open(ready_path + ".tmp", "w") as f:
             f.write(str(os.getpid()))
         os.rename(ready_path + ".tmp", ready_path)
@@ -229,7 +233,7 @@ enum ProcessSupervisorOwnershipFixture {
         let script = """
         import os, signal, time
         signal.signal(signal.SIGTERM, lambda *_: None)
-        ready_path = \(pythonLiteral(readyPath))
+        ready_path = \(ProcessFixtureSupport.pythonLiteral(readyPath))
         with open(ready_path + ".tmp", "w") as f:
             f.write(str(os.getpid()))
         os.rename(ready_path + ".tmp", ready_path)
@@ -258,7 +262,7 @@ enum ProcessSupervisorOwnershipFixture {
         // the child never announced itself, not that an invariant broke.
         let result = try await ProcessSupervisor.run(
             executable: "/usr/bin/python3", arguments: ["-c", script],
-            workingDirectory: FileManager.default.temporaryDirectory, environment: ProcessInfo.processInfo.environment,
+            workingDirectory: TestTemp.root, environment: ProcessInfo.processInfo.environment,
             timeoutSeconds: timeoutSeconds, terminationGracePeriodSeconds: terminationGracePeriodSeconds,
             stallDetection: nil, lifecycleEventHook: lifecycleEventHook
         )
@@ -290,7 +294,7 @@ enum ProcessSupervisorOwnershipFixture {
         let readyPath = uniquePath("cancel-ready")
         let script = """
         import os, sys, time
-        ready_path = \(pythonLiteral(readyPath))
+        ready_path = \(ProcessFixtureSupport.pythonLiteral(readyPath))
         r, w = os.pipe()
         pid = os.fork()
         if pid == 0:
@@ -316,7 +320,7 @@ enum ProcessSupervisorOwnershipFixture {
         let task = CompletionFlag.task(finished) {
             try await ProcessSupervisor.run(
                 executable: "/usr/bin/python3", arguments: ["-c", script],
-                workingDirectory: FileManager.default.temporaryDirectory, timeoutSeconds: rootSleepSeconds
+                workingDirectory: TestTemp.root, timeoutSeconds: rootSleepSeconds
             )
         }
         return LongRunningLaunch(task: task, readyPath: readyPath, finished: finished)
@@ -332,7 +336,7 @@ enum ProcessSupervisorOwnershipFixture {
     // MARK: - Support
 
     private static func uniquePath(_ label: String) -> String {
-        FileManager.default.temporaryDirectory.appendingPathComponent("mkit-ownership-\(label)-\(UUID().uuidString)").path
+        TestTemp.root.appendingPathComponent("mkit-ownership-\(label)-\(UUID().uuidString)").path
     }
 
     private static func readPID(at path: String) throws -> pid_t {
@@ -342,18 +346,5 @@ enum ProcessSupervisorOwnershipFixture {
             throw SetupFailure(description: "could not read a PID from \(path)")
         }
         return pid
-    }
-
-    private static func pythonLiteral(_ value: String) -> String {
-        var escaped = ""
-        for scalar in value.unicodeScalars {
-            switch scalar {
-            case "\\": escaped += "\\\\"
-            case "\"": escaped += "\\\""
-            case "\n": escaped += "\\n"
-            default: escaped.unicodeScalars.append(scalar)
-            }
-        }
-        return "\"\(escaped)\""
     }
 }

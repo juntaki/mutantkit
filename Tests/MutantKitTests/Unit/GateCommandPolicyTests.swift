@@ -10,7 +10,7 @@ import Testing
 @Suite("GateCommand: policy resolution")
 struct GateCommandPolicyTests {
     private func makeScratchDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemp.root
             .appendingPathComponent("GateCommandPolicyTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

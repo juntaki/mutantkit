@@ -2,6 +2,7 @@
 import Foundation
 import MutationExecution
 import MutationModel
+import SwiftPMToolchain
 import Testing
 
 @Suite("Coverage granularity")
@@ -106,7 +107,7 @@ struct CoverageGranularityTests {
 
     @Test("The skipped count is read from a Swift Testing report that lists the test under a suite counting none")
     func skippedCountIsReadFromTheReport() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-xunit-\(UUID().uuidString)")
+        let directory = TestTemp.root.appendingPathComponent("mutantkit-xunit-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let report = """

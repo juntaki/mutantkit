@@ -579,9 +579,9 @@ public struct MutantTimeoutSettings: Codable, Sendable, Hashable {
     public init(
         strategy: TimeoutStrategy = .adaptive,
         multiplier: Double = 3,
-        minimumSeconds: Double = 30,
-        maximumSeconds: Double = 300,
-        overheadAllowanceSeconds: Double = 60
+        minimumSeconds: Double = ToolBudgets.mutantTimeoutMinimumSeconds,
+        maximumSeconds: Double = ToolBudgets.mutantTimeoutMaximumSeconds,
+        overheadAllowanceSeconds: Double = ToolBudgets.mutantTimeoutOverheadAllowanceSeconds
     ) {
         self.strategy = strategy
         self.multiplier = multiplier
@@ -594,9 +594,10 @@ public struct MutantTimeoutSettings: Codable, Sendable, Hashable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         strategy = try container.decodeNonNullIfPresent(TimeoutStrategy.self, forKey: .strategy) ?? .adaptive
         multiplier = try container.decodeNonNullIfPresent(Double.self, forKey: .multiplier) ?? 3
-        minimumSeconds = try DurationDecoding.seconds(container, .minimum) ?? 30
-        maximumSeconds = try DurationDecoding.seconds(container, .maximum) ?? 300
-        overheadAllowanceSeconds = try DurationDecoding.seconds(container, .overheadAllowance) ?? 60
+        minimumSeconds = try DurationDecoding.seconds(container, .minimum) ?? ToolBudgets.mutantTimeoutMinimumSeconds
+        maximumSeconds = try DurationDecoding.seconds(container, .maximum) ?? ToolBudgets.mutantTimeoutMaximumSeconds
+        overheadAllowanceSeconds = try DurationDecoding.seconds(container, .overheadAllowance)
+            ?? ToolBudgets.mutantTimeoutOverheadAllowanceSeconds
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -637,9 +638,9 @@ public struct TimeoutSettings: Codable, Sendable, Hashable {
     public var terminationGracePeriodSeconds: Double
 
     public init(
-        baselineSeconds: Double = 600,
+        baselineSeconds: Double = ToolBudgets.baselineTimeoutSeconds,
         mutant: MutantTimeoutSettings = MutantTimeoutSettings(),
-        terminationGracePeriodSeconds: Double = 5
+        terminationGracePeriodSeconds: Double = ToolBudgets.terminationGraceSeconds
     ) {
         self.baselineSeconds = baselineSeconds
         self.mutant = mutant
@@ -648,10 +649,11 @@ public struct TimeoutSettings: Codable, Sendable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        baselineSeconds = try DurationDecoding.seconds(container, .baseline) ?? 600
+        baselineSeconds = try DurationDecoding.seconds(container, .baseline) ?? ToolBudgets.baselineTimeoutSeconds
         mutant = try container.decodeIfPresent(MutantTimeoutSettings.self, forKey: .mutant)
             ?? MutantTimeoutSettings()
-        terminationGracePeriodSeconds = try DurationDecoding.seconds(container, .terminationGracePeriod) ?? 5
+        terminationGracePeriodSeconds = try DurationDecoding.seconds(container, .terminationGracePeriod)
+            ?? ToolBudgets.terminationGraceSeconds
     }
 
     public func encode(to encoder: Encoder) throws {

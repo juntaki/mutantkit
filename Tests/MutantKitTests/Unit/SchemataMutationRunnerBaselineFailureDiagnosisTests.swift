@@ -17,7 +17,7 @@ import Testing
 @Suite("SchemataMutationRunner: a failed baseline keeps its own diagnosis and record")
 struct SchemataMutationRunnerBaselineFailureDiagnosisTests {
     private static func makeTempDir(prefix: String) -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+        let url = TestTemp.root.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }

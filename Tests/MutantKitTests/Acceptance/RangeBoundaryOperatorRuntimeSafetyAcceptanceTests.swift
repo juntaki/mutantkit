@@ -17,7 +17,7 @@ struct RangeBoundaryOperatorRuntimeSafetyAcceptanceTests {
     /// out-of-bounds access traps, terminating with a non-zero/signal
     /// status, not a thrown Swift error).
     private func runsToSuccess(_ source: String) throws -> Bool {
-        let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("range-runtime-\(UUID().uuidString)")
+        let workDir = TestTemp.root.appendingPathComponent("range-runtime-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDir) }
 

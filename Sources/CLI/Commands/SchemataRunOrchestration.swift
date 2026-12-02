@@ -141,7 +141,7 @@ enum SchemataRunOrchestration {
     static let previewSampleLimit = 500
 
     /// Longest `preview` waits for the planner.
-    static let previewTimeLimitSeconds = 60.0
+    static let previewTimeLimitSeconds = ToolBudgets.boundedToolSeconds
 
     /// `limit` elements of `mutations` at an even stride. A plan is sorted by mutation id, which is a hash, so
     /// this is spread over files and operators and does not follow file order. The same plan gives the same

@@ -19,7 +19,7 @@ struct CleanSubtreeIndexTests {
     private let scratchRoot: URL = Self.makeTempDir(prefix: "csi-scratch")
 
     private static func makeTempDir(prefix: String) -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+        TestTemp.root.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
     }
 
     private func write(_ relativePath: String, contents: String = "x") throws {

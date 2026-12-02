@@ -50,7 +50,7 @@ struct MutationRunnerPipelinedBatchTestingTests {
     )
 
     private static func makeTempDir(prefix: String) -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+        TestTemp.root.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
     }
 
     /// Writes `files.count` source files, each with a distinct struct
@@ -617,7 +617,8 @@ private actor GatedBatchAdapter: TestSelecting, BatchTestable, CoverageMeasuring
     }
 
     func measurePerTestCoverage(
-        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double
+        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double,
+        scope: Set<String>?, baselineTestDurations: [String: Double]?
     ) async -> PerTestCoverageMap? { perTestCoverage }
 
     /// Line coverage (`.noCoverage` classification) is a separate concern

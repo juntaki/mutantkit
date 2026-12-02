@@ -24,7 +24,7 @@ struct ToolchainCacheFingerprintProbeConcurrencyTests {
                 swiftVersion: "unknown-untrustworthy-\(call)-\(UUID().uuidString)", xcodeVersion: "x", sdkVersion: "s", targetTriple: "t"
             )
         }
-        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+        let directory = TestTemp.root
 
         let values = await withTaskGroup(of: SharedModuleCacheFingerprint.self) { group in
             for _ in 0 ..< 8 {

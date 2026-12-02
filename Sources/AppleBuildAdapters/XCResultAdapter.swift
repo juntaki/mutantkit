@@ -21,7 +21,7 @@ public struct XCResultAdapter: Sendable {
     /// generous for a very large local bundle.
     let tool: ScaledReadOnlyTool
 
-    public init(timeoutSeconds: Double = 120) {
+    public init(timeoutSeconds: Double = ToolBudgets.readOnlyToolSeconds) {
         tool = .hostLoadScaled(name: "xcresulttool", baseSeconds: timeoutSeconds)
     }
 

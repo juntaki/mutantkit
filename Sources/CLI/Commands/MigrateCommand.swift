@@ -1,5 +1,6 @@
 import ArgumentParser
 import Foundation
+import MutationModel
 import MuterCompatibility
 import Yams
 
@@ -53,7 +54,7 @@ struct MigrateCommand: AsyncParsableCommand {
             // separate this message from the importer's report printed to
             // stdout above, which no longer matters once this line moves to
             // a different stream entirely.
-            FileHandle.standardError.write(Data("\(destination.path) already exists. Pass --force to overwrite it.\n".utf8))
+            StderrDiagnostics.note("\(destination.path) already exists. Pass --force to overwrite it.")
             throw ExitCode(MutantKitExit.operationalError)
         }
 

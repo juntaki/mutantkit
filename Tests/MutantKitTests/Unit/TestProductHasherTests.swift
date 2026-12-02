@@ -75,7 +75,7 @@ struct TestProductHasherTests {
     }
 
     private func makeTempDirectory() throws -> URL {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemp.root
             .appendingPathComponent("mutantkit-test-product-hasher-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root

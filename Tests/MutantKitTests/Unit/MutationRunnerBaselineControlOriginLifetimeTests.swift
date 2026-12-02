@@ -10,9 +10,9 @@ import Testing
 /// control runs, and be gone once the run is over.
 @Suite("Mutation runner: the baseline sandbox outlives the baseline control", .subprocessExclusive)
 struct MutationRunnerBaselineControlOriginLifetimeTests {
-    private let root = FileManager.default.temporaryDirectory
+    private let root = TestTemp.root
         .appendingPathComponent("mutantkit-control-origin-project-\(UUID().uuidString)")
-    private let scratchRoot = FileManager.default.temporaryDirectory
+    private let scratchRoot = TestTemp.root
         .appendingPathComponent("mutantkit-control-origin-scratch-\(UUID().uuidString)")
     private let toolchain = ToolchainFingerprint(
         toolVersion: "0.1.0", toolCommitSHA: nil, swiftVersion: "6.3.3", swiftSyntaxVersion: "603.0.2", xcodeVersion: nil

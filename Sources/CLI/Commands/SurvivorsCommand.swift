@@ -1,5 +1,4 @@
 import ArgumentParser
-import Foundation
 import MutationModel
 import Reporting
 
@@ -23,7 +22,7 @@ struct SurvivorsCommand: ParsableCommand {
     var json = false
 
     func run() throws {
-        let runReport = try decode(reportPath: report)
+        let runReport = try RunReport.load(path: report, json: json)
         let actionability = SurvivorActionabilityReport.build(from: runReport)
 
         if json {
@@ -92,28 +91,6 @@ struct SurvivorsCommand: ParsableCommand {
             if reproduceCommands.count > 3 {
                 print("      ...and \(reproduceCommands.count - 3) more")
             }
-        }
-    }
-
-    /// Same shape as `GateCommand`'s own `decode(reportPath:role:)`: a
-    /// structured `--json` error instead of thrown prose when the report is
-    /// missing or malformed, and the same operational-error exit code on
-    /// the text path.
-    private func decode(reportPath: String) throws -> RunReport {
-        do {
-            let data = try Data(contentsOf: URL(fileURLWithPath: reportPath))
-            return try RunReport.decode(from: data)
-        } catch {
-            guard json else {
-                return try MutantKitExit.onFailure { throw error }
-            }
-            let code = error is DecodingError ? "reportMalformed" : "reportUnreadable"
-            try JSONOutput.emitError(
-                code: code,
-                message: "Could not read the report at \"\(reportPath)\" as a MutantKit JSON report: \(error)",
-                remedy: "Check --report points at a real report.json written by `mutantkit run`."
-            )
-            throw ExitCode(MutantKitExit.operationalError)
         }
     }
 }

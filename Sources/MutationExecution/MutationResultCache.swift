@@ -202,9 +202,7 @@ public actor MutationResultCache {
             do {
                 try fileManager.removeItem(at: url)
             } catch {
-                FileHandle.standardError.write(Data(
-                    "warning: could not discard a result-cache entry from an aborted run at \(url.path): \(error)\n".utf8
-                ))
+                StderrDiagnostics.warning("could not discard a result-cache entry from an aborted run at \(url.path): \(error)")
             }
         }
         storedThisSession = []

@@ -69,7 +69,7 @@ struct EscapedDescendantOwnershipBoundaryDiagnostic {
     /// any poll ran at all.
     @Test("A group-escaped descendant is unconditionally undiscoverable by ancestry once root has exited with zero observation")
     func groupEscapedDescendantIsUnrecoverableAfterZeroObservationWindow() throws {
-        let resultsPath = FileManager.default.temporaryDirectory
+        let resultsPath = TestTemp.root
             .appendingPathComponent("mkit-zbr-f1-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: resultsPath) }
 
@@ -80,9 +80,9 @@ struct EscapedDescendantOwnershipBoundaryDiagnostic {
         if pid == 0:
             os.close(r)
             os.setpgid(0, 0)
-            with open(\(pythonLiteral(resultsPath)) + ".tmp", "w") as f:
+            with open(\(ProcessFixtureSupport.pythonLiteral(resultsPath)) + ".tmp", "w") as f:
                 f.write(str(os.getpid()))
-            os.rename(\(pythonLiteral(resultsPath)) + ".tmp", \(pythonLiteral(resultsPath)))
+            os.rename(\(ProcessFixtureSupport.pythonLiteral(resultsPath)) + ".tmp", \(ProcessFixtureSupport.pythonLiteral(resultsPath)))
             os.write(w, b"x")
             os.close(w)
             time.sleep(1.0)
@@ -122,17 +122,4 @@ struct EscapedDescendantOwnershipBoundaryDiagnostic {
     }
 
     // MARK: - Support
-
-    private func pythonLiteral(_ value: String) -> String {
-        var escaped = ""
-        for scalar in value.unicodeScalars {
-            switch scalar {
-            case "\\": escaped += "\\\\"
-            case "\"": escaped += "\\\""
-            case "\n": escaped += "\\n"
-            default: escaped.unicodeScalars.append(scalar)
-            }
-        }
-        return "\"\(escaped)\""
-    }
 }

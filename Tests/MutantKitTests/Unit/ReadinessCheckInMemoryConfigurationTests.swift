@@ -16,7 +16,7 @@ import Testing
 @Suite("ReadinessCheck: diagnosing an in-memory Configuration")
 struct ReadinessCheckInMemoryConfigurationTests {
     private func makeTempDirectory() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("MutantKit-ReadinessCheckInMemory-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
@@ -52,7 +52,7 @@ struct ReadinessCheckInMemoryConfigurationTests {
           kind: swiftPackageMacOS
         """.utf8).write(to: directory.appendingPathComponent("mutantkit.yml"), options: .atomic)
 
-        let outcome = await ReadinessCheck.run(root: directory, configuration: invalidConfiguration(), skipBuild: true)
+        let outcome = try await ReadinessCheck.run(root: directory, configuration: invalidConfiguration(), skipBuild: true)
 
         #expect(!outcome.diagnosis.canProceed, "the in-memory config's own workers:0 error must fail readiness")
         let configItem = outcome.diagnosis.items.first { $0.name == "Configuration" }
@@ -76,10 +76,10 @@ struct ReadinessCheckInMemoryConfigurationTests {
           workers: 0
         """.utf8).write(to: directory.appendingPathComponent("mutantkit.yml"), options: .atomic)
 
-        let diskBased = await ReadinessCheck.run(root: directory, configPath: nil, skipBuild: true)
+        let diskBased = try await ReadinessCheck.run(root: directory, configPath: nil, skipBuild: true)
         #expect(!diskBased.diagnosis.canProceed, "sanity check: the on-disk file alone must fail readiness")
 
-        let inMemory = await ReadinessCheck.run(root: directory, configuration: validConfiguration(), skipBuild: true)
+        let inMemory = try await ReadinessCheck.run(root: directory, configuration: validConfiguration(), skipBuild: true)
         #expect(inMemory.diagnosis.canProceed, "\(ReadinessCheck.render(inMemory.diagnosis))")
         #expect(inMemory.diagnosis.items.first { $0.name == "Configuration" } == nil)
     }

@@ -1,5 +1,8 @@
+import AppleBuildAdapters
 import Foundation
+import MutationExecution
 import MutationModel
+import SwiftFrontend
 import Testing
 
 /// The whole pipeline against a real Swift package: plan, sandbox, apply, build,
@@ -191,5 +194,89 @@ struct SwiftPackageMacOSAcceptanceTests {
         let stale = try Acceptance.run(["verify", "--plan", "plan.json"], in: directory)
         #expect(stale.exitCode != 0)
         #expect(stale.output.contains("changed since planning"))
+    }
+}
+
+/// One sandbox reused for every mutant of a file, the way `execution.incrementalBuild` runs: apply, build, restore.
+/// The Swift driver on Linux compared whole-second modification times, so a mutant written in the same second as the
+/// previous one was not recompiled and its tests ran against the previous mutant's product: the product
+/// differed from the baseline, so it read as an activated mutant.
+@Suite(
+    "Acceptance: incremental rebuilds in a reused sandbox", .enabled(if: Acceptance.isEnabled), .serialized,
+    .subprocessExclusive
+)
+struct IncrementalRebuildAcceptanceTests {
+    private static let source = """
+    public func firstAbove(_ q: [Int], _ limit: Int) -> Int? {
+        var i = 0
+        while i < q.count && q[i] <= limit { i += 1 }
+        return i < q.count ? i : nil
+    }
+
+    """
+
+    private static func writeFixture(to root: URL) throws {
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: root.appendingPathComponent("Sources/Loop"), withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: root.appendingPathComponent("Tests/LoopTests"), withIntermediateDirectories: true)
+        try """
+        // swift-tools-version:5.9
+        import PackageDescription
+        let package = Package(
+            name: "Loop",
+            targets: [.target(name: "Loop"), .testTarget(name: "LoopTests", dependencies: ["Loop"])]
+        )
+        """.write(to: root.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
+        try source.write(to: root.appendingPathComponent("Sources/Loop/Loop.swift"), atomically: true, encoding: .utf8)
+        try """
+        import Loop
+        import XCTest
+
+        final class LoopTests: XCTestCase {
+            func testFirstAbove() { XCTAssertNil(firstAbove([1], 5)) }
+        }
+        """.write(to: root.appendingPathComponent("Tests/LoopTests/LoopTests.swift"), atomically: true, encoding: .utf8)
+    }
+
+    @Test("Alternating two mutants of one line, every build carries the mutant just written")
+    func everyBuildCarriesTheMutantJustWritten() async throws {
+        let base = TestTemp.root.appendingPathComponent("incremental-rebuild-\(UUID().uuidString)")
+        let projectRoot = base.appendingPathComponent("project")
+        try Self.writeFixture(to: projectRoot)
+        let workspaces = try WorkspaceManager(projectRoot: projectRoot, scratchRoot: base.appendingPathComponent("scratch"))
+        let sandbox = try await workspaces.createSandbox(id: "worker")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let adapter = SwiftPackageMacOSAdapter(configuration: Configuration())
+        let file = "Sources/Loop/Loop.swift"
+        let points = try discover(Self.source, path: file, using: Operators.relational)
+        let tightened = try #require(points.first { $0.line == 3 && $0.originalText == "<=" && $0.replacementText == "<" })
+        let loosened = try #require(points.first { $0.line == 3 && $0.originalText == "<" && $0.replacementText == "<=" })
+
+        let baseline = try await adapter.buildBaseline(in: sandbox.workspaceRoot)
+        let fileURL = try workspaces.resolveSourceURL(in: sandbox, relativePath: file)
+        var hashes: [MutationID: [String?]] = [:]
+        for _ in 0 ..< 5 {
+            for point in [tightened, loosened] {
+                let applied = try MutationApplication.applyInPlace(point, fileAt: fileURL)
+                let artifact = try await adapter.buildMutant(applied, in: sandbox.workspaceRoot)
+                hashes[point.id, default: []].append(artifact.productHash)
+                try await workspaces.restoreFile(relativePath: file, in: sandbox)
+            }
+        }
+        // The same mutant built twice in a row compiles to a byte-identical object, which the compiler leaves in
+        // place: the build must still be shown to have compiled the file, not fail as unproven.
+        for _ in 0 ..< 2 {
+            let applied = try MutationApplication.applyInPlace(tightened, fileAt: fileURL)
+            let artifact = try await adapter.buildMutant(applied, in: sandbox.workspaceRoot)
+            hashes[tightened.id, default: []].append(artifact.productHash)
+            try await workspaces.restoreFile(relativePath: file, in: sandbox)
+        }
+
+        let tightenedHashes = Set(hashes[tightened.id] ?? [])
+        let loosenedHashes = Set(hashes[loosened.id] ?? [])
+        #expect(tightenedHashes.count == 1, "every build of the same mutant is the same product: \(hashes)")
+        #expect(loosenedHashes.count == 1, "every build of the same mutant is the same product: \(hashes)")
+        #expect(tightenedHashes.isDisjoint(with: loosenedHashes), "no build kept the other mutant: \(hashes)")
+        #expect(!tightenedHashes.union(loosenedHashes).contains(baseline.productHash))
     }
 }

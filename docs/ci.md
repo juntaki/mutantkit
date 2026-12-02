@@ -86,7 +86,9 @@ its quality policy, or its result could not be persisted), `2` (integrity
 failure: the run completed but its invariants did not reconcile, so no score
 exists to gate), `4` (a trusted report missed a configured threshold), `6`
 (`run` qualification failed), or `7` (`run` was interrupted; the report, if
-any, is partial). A failed run also never becomes the next baseline.
+any, is partial), or `8` (more than 10% of the attempted mutants ended as infrastructure failures, so the
+score is not a measurement; `gate` fails the same report as `infrastructureResults` with `4`, see
+[the CLI contract](cli-contract.md#runs-dominated-by-infrastructure-results)). A failed run also never becomes the next baseline.
 The job summary ($GITHUB_STEP_SUMMARY)
 reports which case occurred without recomputing the verdict itself, and the
 artifact (`report.json`, `gate-result.json`, `report.html`, `summary.md`) is

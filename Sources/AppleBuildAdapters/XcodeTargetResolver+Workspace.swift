@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+    import FoundationXML
+#endif
 
 extension XcodeTargetResolver {
     /// The `.xcodeproj` files a workspace references, in document order. A location is `group:`

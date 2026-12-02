@@ -2,6 +2,7 @@
 #define MUTANTKIT_PROTOCOL_V3_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /// The schemata proof chain: a fixed-length binary protocol replacing the v2 text
@@ -26,7 +27,7 @@
 #define MUTANTKIT_V3_RUNTIME_ABI_VERSION 1U
 
 #define MUTANTKIT_V3_DIGEST_SIZE 32U /* a SHA-256 digest's raw bytes */
-#define MUTANTKIT_V3_UUID_SIZE 16U /* a Mach-O LC_UUID's raw bytes */
+#define MUTANTKIT_V3_UUID_SIZE 16U /* a Mach-O LC_UUID's raw bytes, or the first 16 bytes of an ELF GNU build-id */
 #define MUTANTKIT_V3_RUN_ID_SIZE 16U /* a RunID's raw bytes */
 
 typedef enum {
@@ -116,5 +117,12 @@ const mutantkit_unit_descriptor_v3_t *mutantkit_register_unit_v3(
 bool mutantkit_is_active_v3(
     const mutantkit_unit_descriptor_v3_t *descriptor, uint64_t namespace_value, uint32_t local_index
 );
+
+
+/// Reads an ELF image's identity from one `PT_NOTE` segment's bytes: the first `MUTANTKIT_V3_UUID_SIZE` bytes
+/// of its single GNU build-id descriptor. `false` (nothing written) for a short or absent build-id, a second
+/// build-id note, or a malformed note table. Exposed so the rule can be tested against the vectors the Swift
+/// side (`SchemataImageIdentity`) uses; the runtime itself calls it for the Linux image identity.
+bool mutantkit_v3_uuid_from_gnu_notes(const uint8_t *notes, size_t length, uint8_t *out);
 
 #endif

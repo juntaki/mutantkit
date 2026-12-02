@@ -30,7 +30,7 @@ struct SchemataEligibilityClassifierTests {
     /// from disk (matching the real formal run's own behavior), so every
     /// test needs an actual directory, not just in-memory fixtures.
     private func makeProjectRoot(files: [String: String]) throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = TestTemp.root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         for (relativePath, content) in files {
             let fileURL = root.appendingPathComponent(relativePath)

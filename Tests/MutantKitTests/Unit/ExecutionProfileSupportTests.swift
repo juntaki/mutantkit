@@ -56,7 +56,8 @@ struct ExecutionProfileSupportTests {
         func readCoverage(in workspace: URL, projectRoot: URL) async -> CoverageMap? { fatalError("unused") }
 
         func measurePerTestCoverage(
-            artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double
+            artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double,
+            scope: Set<String>?, baselineTestDurations: [String: Double]?
         ) async -> PerTestCoverageMap? { fatalError("unused") }
 
         func runMutant(

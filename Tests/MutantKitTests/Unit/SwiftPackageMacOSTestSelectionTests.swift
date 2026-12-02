@@ -290,7 +290,7 @@ struct SwiftPackageMacOSShortfallClassificationTests {
     }
 
     private func writeReport(_ contents: [String: String]) throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("classify-shortfall-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for (name, xml) in contents {
@@ -446,6 +446,20 @@ struct SwiftPackageMacOSTestParallelismFlagTests {
     @Test("A coverage run gets no parallelism flag and no XCTest report")
     func coverageRunHasNoParallelismFlag() {
         #expect(SwiftPackageMacOSAdapter.swiftTestParallelismFlags(parallel: false, enableCoverage: true).isEmpty)
+        #expect(!SwiftPackageMacOSAdapter.requestsXCTestReport(parallel: false, enableCoverage: true))
+    }
+
+    @Test("A per-unit coverage run asks for --no-parallel, even under tests.parallel; the baseline coverage run is unchanged")
+    func suiteCoverageRunsSerially() {
+        let flags = SwiftPackageMacOSAdapter.swiftTestParallelismFlags
+        #expect(flags(false, true, true) == ["--no-parallel"])
+        #expect(flags(false, true, false).isEmpty)
+        // tests.parallel must not re-enable in-suite parallelism for a suite's coverage unit.
+        #expect(flags(true, true, true) == ["--no-parallel"])
+        #expect(flags(true, true, false) == ["--parallel"])
+        // The XCTest report is requested exactly when the flags ask for --parallel.
+        #expect(!SwiftPackageMacOSAdapter.requestsXCTestReport(parallel: true, enableCoverage: true, serialTests: true))
+        #expect(SwiftPackageMacOSAdapter.requestsXCTestReport(parallel: true, enableCoverage: true))
         #expect(!SwiftPackageMacOSAdapter.requestsXCTestReport(parallel: false, enableCoverage: true))
     }
 

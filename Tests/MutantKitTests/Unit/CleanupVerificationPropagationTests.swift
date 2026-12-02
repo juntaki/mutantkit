@@ -93,14 +93,14 @@ struct CleanupVerificationPropagationTests {
     }
 
     private static func scratchBundle() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("cleanup-prop-\(UUID().uuidString)/r.xcresult")
+        TestTemp.root.appendingPathComponent("cleanup-prop-\(UUID().uuidString)/r.xcresult")
     }
 
     @Test("xcodebuild single: the timed-out branch carries an unverified cleanup forward")
     func xcodebuildSingleTimeoutPropagates() async {
         let run = await Self.service(returning: Self.processResult(timedOut: true)).runSingle(
             arguments: [], resultBundle: Self.scratchBundle(), timeoutSeconds: 1, timeoutDiagnosis: "timed out",
-            in: FileManager.default.temporaryDirectory,
+            in: TestTemp.root,
             classify: { XCResultAdapter.Outcome(status: .passed, summary: makeTestSummary(), diagnosis: "unused") }
         )
         #expect(run.status == .timedOut)
@@ -112,7 +112,7 @@ struct CleanupVerificationPropagationTests {
     func xcodebuildSingleClassifiedPropagates() async {
         let run = await Self.service(returning: Self.processResult()).runSingle(
             arguments: [], resultBundle: Self.scratchBundle(), timeoutSeconds: 1, timeoutDiagnosis: "timed out",
-            in: FileManager.default.temporaryDirectory,
+            in: TestTemp.root,
             classify: { XCResultAdapter.Outcome(status: .passed, summary: makeTestSummary(), diagnosis: "all passed") }
         )
         #expect(run.status == .passed)
@@ -123,7 +123,7 @@ struct CleanupVerificationPropagationTests {
     func xcodebuildBatchTimeoutPropagates() async {
         let runs = await Self.service(returning: Self.processResult(timedOut: true)).runBatch(
             arguments: [], resultBundle: Self.scratchBundle(), timeoutSeconds: 1,
-            configurationTestIdentifiers: ["a": ["T/a"], "b": ["T/b"]], in: FileManager.default.temporaryDirectory
+            configurationTestIdentifiers: ["a": ["T/a"], "b": ["T/b"]], in: TestTemp.root
         )
         #expect(runs.count == 2)
         #expect(runs.values.allSatisfy { $0.status == .timedOut && !$0.cleanupVerified && $0.cleanupDiagnosis == Self.diagnosis })
@@ -135,7 +135,7 @@ struct CleanupVerificationPropagationTests {
         // as an infrastructure failure without launching anything.
         let runs = await Self.service(returning: Self.processResult(exitCode: 65)).runBatch(
             arguments: [], resultBundle: Self.scratchBundle(), timeoutSeconds: 1,
-            configurationTestIdentifiers: ["a": ["T/a"], "b": ["T/b"]], in: FileManager.default.temporaryDirectory
+            configurationTestIdentifiers: ["a": ["T/a"], "b": ["T/b"]], in: TestTemp.root
         )
         #expect(runs.count == 2)
         #expect(runs.values.allSatisfy { !$0.cleanupVerified && $0.cleanupDiagnosis == Self.diagnosis })
@@ -166,16 +166,16 @@ struct CleanupVerificationPropagationTests {
         let adapter = PrioritizingTestAdapter(
             base: base,
             priorityStore: TestPriorityStore(
-                url: FileManager.default.temporaryDirectory.appendingPathComponent("priority-\(UUID().uuidString).json")
+                url: TestTemp.root.appendingPathComponent("priority-\(UUID().uuidString).json")
             )
         )
 
         let run = try await adapter.runMutant(
             makeAnchoredPoint(),
             artifact: BuildArtifact(
-                productsDirectory: FileManager.default.temporaryDirectory, productHash: "h", xctestrunPath: nil, command: Self.command
+                productsDirectory: TestTemp.root, productHash: "h", xctestrunPath: nil, command: Self.command
             ),
-            in: FileManager.default.temporaryDirectory, timeoutSeconds: 30, selectedTests: [first, second]
+            in: TestTemp.root, timeoutSeconds: 30, selectedTests: [first, second]
         )
 
         #expect(run.cleanupVerified == false)
@@ -208,7 +208,9 @@ private actor CleanupScriptedSelectingAdapter: TestSelecting {
         Self.result(cleanupVerified: true)
     }
 
-    func measurePerTestCoverage(artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double) async -> PerTestCoverageMap? {
+    func measurePerTestCoverage(
+        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double, scope: Set<String>?, baselineTestDurations: [String: Double]?
+    ) async -> PerTestCoverageMap? {
         nil
     }
 

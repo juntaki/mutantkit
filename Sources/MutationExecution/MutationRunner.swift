@@ -40,7 +40,7 @@ public struct MutationRunner: Sendable {
     let priorityStore: TestPriorityStore?
     let monotonicNow: @Sendable () -> TimeInterval
     let operationalIssues = OperationalIssueLog()
-    private let progress: MutationModel.ProgressReporter?
+    let progress: MutationModel.ProgressReporter?
     /// See `RunStopRequest`: once requested, no new mutant is started.
     let stop: RunStopRequest?
 
@@ -273,7 +273,7 @@ public struct MutationRunner: Sendable {
         do {
             try evidenceAssembler.artifactStore?.seal()
         } catch {
-            FileHandle.standardError.write(Data("warning: result artifacts could not be sealed, so retention keeps them: \(error)\n".utf8))
+            StderrDiagnostics.warning("result artifacts could not be sealed, so retention keeps them: \(error)")
         }
     }
 
@@ -315,7 +315,12 @@ public struct MutationRunner: Sendable {
         var evaluated: [MutationResult] = []
         var batchExecution: BatchExecutionSummary?
         do {
-            (evaluated, batchExecution) = try await evaluate(pending, baseline: baseline)
+            // Fewer mutants than workers (the isolated fallbacks of a hybrid run, a small plan) leave the idle
+            // workers' cores to the builds that do run.
+            let invocations = min(max(1, configuration.execution.resolvedWorkerCount()), pending.count)
+            (evaluated, batchExecution) = try await JobBudget.withConcurrency(invocations) {
+                try await evaluate(pending, baseline: baseline)
+            }
         } catch where stop?.isStopRequested == true {
             // A forced stop cancelled the run mid-flight. What this run
             // finished is exactly what its checkpoint holds, so rebuild from

@@ -167,7 +167,7 @@ struct BaselineControlTests {
     func checkpointWithoutControlIsNotAKill() async throws {
         let point = try makeAnchoredPoint()
         let plan = makePlan(mutations: [point])
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("baseline-control-\(UUID().uuidString).jsonl")
+        let url = TestTemp.root.appendingPathComponent("baseline-control-\(UUID().uuidString).jsonl")
         defer { try? FileManager.default.removeItem(at: url) }
         let store = CheckpointStore(url: url, policy: Self.retestPolicy)
         try await store.record(try observations(control: nil, planID: plan.planID, workUnitID: plan.workUnitID), durationSeconds: 1)
@@ -185,7 +185,7 @@ struct BaselineControlTests {
             let verificationVersion: Int
             let executionVersion: Int
         }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("baseline-control-cache-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("baseline-control-cache-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let point = try makeAnchoredPoint()

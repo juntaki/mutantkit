@@ -1,5 +1,10 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#else
+    import Glibc
+#endif
 import Foundation
+import MutationModel
 
 public struct ProcessResult: Sendable {
     public let exitCode: Int32
@@ -138,16 +143,14 @@ public struct StallDetection: Sendable {
     /// should be — the caller supplies it, exactly as it already supplies
     /// `timeoutSeconds`.
     public let stallTimeoutSeconds: Double
-    /// How often to actually check the file's size — deliberately coarser
-    /// than the descendant-tracking poll loop's own 1 ms baseline: a `stat`
-    /// call on every 1 ms tick would add real, unnecessary syscall overhead
-    /// to a loop already tuned tightly for a different purpose, and nothing
-    /// about stall detection needs sub-second precision. Configurable only
+    /// How often to actually check the file's size — deliberately coarse:
+    /// the supervision loop wakes for each check, and nothing about stall
+    /// detection needs sub-second precision. Configurable only
     /// for tests, which need to observe a stall firing without waiting out
     /// a realistic `stallTimeoutSeconds`.
     let checkIntervalSeconds: Double
 
-    public init(progressFilePath: URL, stallTimeoutSeconds: Double, checkIntervalSeconds: Double = 0.5) {
+    public init(progressFilePath: URL, stallTimeoutSeconds: Double, checkIntervalSeconds: Double = ToolBudgets.stallCheckIntervalSeconds) {
         self.progressFilePath = progressFilePath
         self.stallTimeoutSeconds = stallTimeoutSeconds
         self.checkIntervalSeconds = checkIntervalSeconds
@@ -159,6 +162,9 @@ public enum ProcessSupervisorError: Error, CustomStringConvertible {
     /// A required launch-setup step (pipe, descriptor flag, file action,
     /// spawn attribute) failed; no child was started.
     case spawnSetupFailed(operation: String, errno: Int32)
+    /// Linux: no writable (delegated) cgroup v2 subtree is available, so an attempt cannot be contained. Nothing is
+    /// started: supervision never runs unsupervised and has no weaker fallback. `remedy` says how to run.
+    case linuxContainmentUnavailable(reason: String, remedy: String)
 
     public var description: String {
         switch self {
@@ -166,6 +172,8 @@ public enum ProcessSupervisorError: Error, CustomStringConvertible {
             "Could not launch \(executable): \(String(cString: strerror(code))) (errno \(code))"
         case let .spawnSetupFailed(operation, code):
             "Launch setup failed in \(operation): \(String(cString: strerror(code))) (errno \(code))"
+        case let .linuxContainmentUnavailable(reason, remedy):
+            "Process supervision on Linux needs a writable cgroup v2 subtree, and there is none: \(reason). To fix: \(remedy)"
         }
     }
 }
@@ -201,11 +209,11 @@ public enum ProcessSupervisorError: Error, CustomStringConvertible {
 ///
 /// A descendant that independently leaves that process group — calls its
 /// own `setsid()`/`setpgid()` — before this type has ever individually
-/// observed it via `detectRootExit`'s continuous ancestry polling is
+/// observed it via `detectRootExit`'s continuous ancestry tracking is
 /// **outside** this guarantee. `swiftpm-testing-helper`, which actually
 /// runs a mutant's tests, is exactly this shape: it moves itself into a
 /// new process group on its own. Such an escaped descendant may still be
-/// found and cleaned up — `ProcessTree`'s own continuous polling, paired
+/// found and cleaned up — continuous ancestry tracking, paired
 /// with the group signal, reaches it whenever the escape happened to be
 /// observed at least once before the root exited — but that discovery is
 /// **best-effort, not an invariant** of this unprivileged Darwin
@@ -219,6 +227,18 @@ public enum ProcessSupervisorError: Error, CustomStringConvertible {
 /// `Tests/MutantKitTests/Diagnostics
 /// /ProcessSupervisorEscapedDescendantOwnershipBoundaryDiagnostic.swift`
 /// for the deterministic proof of this exact boundary.
+///
+/// ## Linux
+///
+/// Linux closes that gap instead of accepting it (`AttemptCgroup`): every attempt is born into a cgroup v2 of its own
+/// (`clone3(CLONE_INTO_CGROUP)`), so no descendant can exist outside it however it forks or detaches (`setsid`, double fork, reparenting, a scrubbed
+/// environment). A process that deliberately migrates itself out (writing `cgroup.procs`, or asking the systemd user
+/// manager for a scope) is outside what a delegated cgroup can promise; processes pinned by pidfd are checked so that
+/// most such cases end unverified. Close-out sends SIGTERM to
+/// the root's group, waits for the kernel's `populated 0` (`cgroup.events`, no scanning), then `cgroup.kill`s whatever
+/// is left. The root is held by the pidfd `clone3` returns. `cleanupVerified` is `false` unless the cgroup reads empty and the root has
+/// exited, so an unconfirmed descendant is an infrastructure failure, never a verdict. There is no weaker fallback:
+/// without a writable cgroup v2 subtree the launch refuses (`ProcessSupervisorError.linuxContainmentUnavailable`).
 ///
 /// ## Remaining risks (F3 verdict-contamination audit)
 ///
@@ -265,19 +285,20 @@ public enum ProcessSupervisor {
     ///
     /// Only ever reached when something survived a SIGKILL — normally the pipes
     /// close the moment the writers die and the drain ends immediately.
-    static let defaultDrainGracePeriodSeconds: Double = 5
+    static let defaultDrainGracePeriodSeconds: Double = ToolBudgets.outputDrainGraceSeconds
 
     /// The descendant-tracking poll interval on an unloaded machine — see
     /// `wait(for:policy:)`'s own doc comment for
     /// the measurements behind this specific number.
-    static let baselinePollIntervalMicroseconds: useconds_t = 1000
+    static let baselinePollIntervalMicroseconds: useconds_t = ToolBudgets.descendantPollBaselineMicroseconds
     /// The ceiling `wait(for:policy:)`'s adaptive
     /// backoff will not exceed, however slow `sysctl(KERN_PROC_ALL)` itself
     /// gets under load — still an order of magnitude tighter than the
     /// original design's 100 ms fixed throttle, so even a fully backed-off
     /// poll remains meaningfully better than the gap this feature exists to
     /// close, never literally unbounded.
-    static let maxPollIntervalMicroseconds: useconds_t = 50000
+    static let maxPollIntervalMicroseconds: useconds_t = ToolBudgets.descendantPollMaximumMicroseconds
+    static let baselineSeconds = Double(baselinePollIntervalMicroseconds) / 1_000_000
 
     /// F3 zero-base review Finding 2: a test-only observation seam, never
     /// read by any production code path. Records the exact ordering of
@@ -332,12 +353,30 @@ public enum ProcessSupervisor {
     /// ordinary timeout.
     final class CancellationFlag: @unchecked Sendable {
         private var flag = false
+        private var waker: (() -> Void)?
         private let lock = NSLock()
 
+        /// Sets the flag and wakes a supervision loop blocked in `kevent` (see `DescendantEvents`).
         func cancel() {
             lock.lock()
+            defer { lock.unlock() }
             flag = true
-            lock.unlock()
+            waker?()
+        }
+
+        /// `waker` runs on `cancel()`, under the lock, so `removeWaker()` returning means it will not run again.
+        /// Runs at once when the flag is already set.
+        func installWaker(_ waker: @escaping () -> Void) {
+            lock.lock()
+            defer { lock.unlock() }
+            self.waker = waker
+            if flag { waker() }
+        }
+
+        func removeWaker() {
+            lock.lock()
+            defer { lock.unlock() }
+            waker = nil
         }
 
         var isCancelled: Bool {
@@ -353,7 +392,7 @@ public enum ProcessSupervisor {
         workingDirectory: URL,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         timeoutSeconds: Double,
-        terminationGracePeriodSeconds: Double = 5,
+        terminationGracePeriodSeconds: Double = ToolBudgets.terminationGraceSeconds,
         stallDetection: StallDetection? = nil
     ) async throws -> ProcessResult {
         try await run(
@@ -375,16 +414,17 @@ public enum ProcessSupervisor {
         workingDirectory: URL,
         environment: [String: String],
         timeoutSeconds: Double,
-        terminationGracePeriodSeconds: Double = 5,
+        terminationGracePeriodSeconds: Double = ToolBudgets.terminationGraceSeconds,
         stallDetection: StallDetection? = nil,
         lifecycleEventHook: (@Sendable (LifecycleEvent) -> Void)?,
         drainGracePeriodSeconds: Double = defaultDrainGracePeriodSeconds,
-        processTableReader: @escaping ProcessTree.TableReader = ProcessTree.readProcessTable,
+        processTableReader: @escaping ProcessTree.TableReader = ProcessSupervisor.defaultProcessTableReader,
         rootExitProbe: @escaping @Sendable (pid_t) -> Bool = { ProcessSupervisor.hasExited($0) },
-        waitpid: @escaping WaitPID = { Darwin.waitpid($0, $1, $2) },
+        waitpid: @escaping WaitPID = { PlatformLibc.waitpid($0, $1, $2) },
         launchFault: ProcessLaunch.Fault? = nil,
         maxCapturedBytes: Int = PipeDrain.defaultMaxBytes,
-        postKillVerificationSeconds: Double? = nil
+        postKillVerificationSeconds: Double? = nil,
+        descendantIdleScanSeconds: Double = ToolBudgets.descendantIdleScanSeconds
     ) async throws -> ProcessResult {
         // Once the run has aborted on an unverified cleanup, nothing new is
         // built or tested, whichever path reaches this launch.
@@ -425,7 +465,8 @@ public enum ProcessSupervisor {
                                     waitpid: waitpid,
                                     launchFault: launchFault,
                                     maxCapturedBytes: maxCapturedBytes,
-                                    postKillVerificationSeconds: postKillVerificationSeconds
+                                    postKillVerificationSeconds: postKillVerificationSeconds,
+                                    descendantIdleScanSeconds: descendantIdleScanSeconds
                                 )
                             )
                             // Recorded before the cancellation check: an
@@ -446,25 +487,17 @@ public enum ProcessSupervisor {
                         }
                     }
                     thread.stackSize = 512 * 1024
-                    // `wait(for:...)`'s own doc comment already documents the one gap its
-                    // polling design cannot fully close: a descendant forked and its
-                    // parent exiting within the same single poll tick. That window is
-                    // ~1 ms on an idle machine, but this thread has no scheduling
-                    // priority over anything else by default -- under heavy contention
-                    // (many concurrent test-spawned processes competing for very few
-                    // cores, the exact shape of a GitHub Actions macOS runner under full
-                    // Swift Testing parallelism), the OS scheduler can leave this thread
-                    // waiting to run for far longer than 1 ms between iterations,
-                    // stretching that documented gap wide enough to matter in practice
+                    // `detectRootExit`'s doc comment documents the one gap descendant
+                    // tracking cannot close: a descendant forked and its parent exiting
+                    // before the scan that the fork wakes. That gap is this thread's
+                    // wake-up latency, and under heavy contention (many concurrent
+                    // test-spawned processes on very few cores, the shape of a GitHub
+                    // Actions macOS runner under full Swift Testing parallelism) the
+                    // scheduler can leave it waiting far longer than a millisecond
                     // (observed for real: `ProcessSupervisorResidueTests`'s
-                    // process-group-escape scenario intermittently failing in CI even
-                    // after the residue-check's own timing was independently hardened).
+                    // process-group-escape scenario intermittently failing in CI).
                     // `.userInteractive` asks the scheduler to run this loop promptly
-                    // whenever it is runnable, the same signal used for anything whose
-                    // job is to react within a tight latency budget -- it does not
-                    // close the gap outright (no polling design can, short of a kernel
-                    // event source), but it materially narrows it by keeping this
-                    // thread's own scheduling latency out of the equation.
+                    // whenever it is runnable; it narrows the gap, it does not close it.
                     thread.qualityOfService = .userInteractive
                     thread.start()
                 }
@@ -496,22 +529,27 @@ public enum ProcessSupervisor {
         /// How long to keep reading output after the process is gone; see `defaultDrainGracePeriodSeconds`.
         /// Only a test going through the `internal` `run(...)` overload shortens it.
         let drainGracePeriodSeconds: Double
-        /// How close-out reads the process table — `ProcessTree
+        /// How macOS close-out reads the process table — `ProcessTree
         /// .readProcessTable` for every ordinary caller; a test injects a
         /// reader that fails on demand (see `ProcessTree.TableReader`).
+        /// Linux close-out reads the attempt's cgroup and never this.
         let processTableReader: ProcessTree.TableReader
         /// Whether the root has exited, for close-out only. `hasExited` for
         /// every ordinary caller; a test injects a root that never exits.
         let rootExitProbe: @Sendable (pid_t) -> Bool
         /// The consuming reap; a test injects `EINTR`/`ECHILD`.
         let waitpid: WaitPID
-        /// Fails a named launch-setup step in tests; `nil` in production.
+        /// Fails a named launch-setup step, or on Linux a close-out step (`pidfd_open`, `cgroup.procs`, `pidfd_poll`), in tests;
+        /// `nil` in production.
         let launchFault: ProcessLaunch.Fault?
         /// Per-stream capture ceiling; output beyond it is discarded and the
         /// result reports `outputComplete == false`.
         let maxCapturedBytes: Int
-        /// Budget of the post-SIGKILL re-check; `nil` samples the load when the kill happens (see `scaledVerificationSeconds`).
+        /// Budget of the post-SIGKILL re-check; `nil` samples the load when the kill happens (see `LoadScaledBudget`).
         let postKillVerificationSeconds: Double?
+        /// macOS: how long descendant tracking may go without a process-table scan when no supervised process
+        /// forks (see `DescendantEvents`). Only a test lengthens it, to prove a fork alone triggers a scan.
+        let descendantIdleScanSeconds: Double
     }
 
     private static func runBlocking(
@@ -521,12 +559,14 @@ public enum ProcessSupervisor {
         environment: [String: String],
         policy: SupervisionPolicy
     ) throws -> ProcessResult {
+        // Linux: the attempt is born into a cgroup of its own (`AttemptCgroup`). Other platforms run unchanged.
         let launched = try ProcessLaunch.spawn(
             executable: executable, arguments: arguments, workingDirectory: workingDirectory,
             environment: environment, fault: policy.launchFault
         )
         let pid = launched.pid
         let started = launched.started
+        defer { if let handle = launched.pidHandle { PlatformLibc.close(handle) } }
 
         // Drain concurrently with waiting. A build easily exceeds the 64 KiB pipe
         // buffer, and a full pipe blocks the child — waiting first and reading
@@ -547,8 +587,12 @@ public enum ProcessSupervisor {
         // of the three paths below sends one — happens strictly before
         // that deferred reap, never after.
         var pollIntervalMicroseconds = baselinePollIntervalMicroseconds
-        let detected = detectRootExit(for: pid, policy: policy, pollIntervalMicroseconds: &pollIntervalMicroseconds)
-        var observed = detected.observed
+        let detected = detectRootExit(
+            for: pid, policy: policy, pollIntervalMicroseconds: &pollIntervalMicroseconds
+        )
+        #if canImport(Darwin)
+            var observed = detected.observed
+        #endif
 
         var drainOutcome: DispatchTimeoutResult = .timedOut
         if detected.rootExitedOnItsOwn {
@@ -590,11 +634,21 @@ public enum ProcessSupervisor {
         // drain's own outcome instead. Safe regardless of *when* it runs
         // relative to the drain above because `pid` has still not been
         // reaped either way — see this function's own comment above.
-        let cleanup = closeOutOwnedGroup(pid: pid, observed: &observed, policy: policy, pollIntervalMicroseconds: &pollIntervalMicroseconds)
+        #if canImport(Darwin)
+            let cleanup = closeOutOwnedGroup(
+                pid: pid, observed: &observed, policy: policy, pollIntervalMicroseconds: &pollIntervalMicroseconds
+            )
+        #else
+            let cleanup = closeOutInCgroup(pid: pid, cgroup: launched.cgroup, policy: policy)
+        #endif
 
         // Only now — strictly after every signal above — does root's pid
         // become reusable.
         let exit = reapRoot(pid: pid, cleanup: cleanup, policy: policy)
+        // Linux: the attempt's cgroup, now empty, is removed.
+        #if os(Linux)
+            launched.cgroup?.finish()
+        #endif
 
         let timedOut = !detected.rootExitedOnItsOwn
         let stalled = detected.stalled
@@ -614,7 +668,7 @@ public enum ProcessSupervisor {
         // .promptExitReapsAChildThatEscapedItsProcessGroup`'s own doc
         // comment), not something this silently papers over.
         if drainOutcome != .success {
-            drainOutcome = drainGroup.wait(timeout: .now() + 2)
+            drainOutcome = drainGroup.wait(timeout: .now() + ToolBudgets.pipeDrainWaitSeconds)
         }
         // Reader ownership ends with this call: each reader stops within one
         // poll slice and closes its own descriptor, so a writer an escaped
@@ -622,7 +676,7 @@ public enum ProcessSupervisor {
         // alive past the result. Bytes are read only after they have stopped.
         outBox.stop()
         errBox.stop()
-        let readersClosed = drainGroup.wait(timeout: .now() + 2) == .success
+        let readersClosed = drainGroup.wait(timeout: .now() + ToolBudgets.pipeDrainWaitSeconds) == .success
 
         var terminatingSignal: Int32?
         var exitCode: Int32 = -1

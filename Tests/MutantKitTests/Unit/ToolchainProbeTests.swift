@@ -15,19 +15,20 @@ import Testing
 /// under one Xcode install) this closes.
 @Suite("ToolchainProbe: build SDK / destination runtime identity")
 struct ToolchainProbeTests {
-    private func fingerprint(for resolvedDestination: ResolvedDestination?) async -> ToolchainFingerprint {
-        await ToolchainProbe.fingerprint(workingDirectory: FileManager.default.temporaryDirectory, resolvedDestination: resolvedDestination)
-            .fingerprint
+    private func fingerprint(for resolvedDestination: ResolvedDestination?) async throws -> ToolchainFingerprint {
+        try await ToolchainProbe.fingerprint(
+            workingDirectory: TestTemp.root, resolvedDestination: resolvedDestination
+        ).fingerprint
     }
 
     /// The same, retried while the real `xcrun` SDK probe comes back empty. A probe that times out
     /// reports `nil` by design, and on a host saturated by other builds (load average 60 on an
     /// 8-core machine) the first call can; the identity the tests assert on is a fact about the
     /// toolchain, so one more look is the honest remedy, not a weaker assertion.
-    private func fingerprintWithSDK(for resolvedDestination: ResolvedDestination?) async -> ToolchainFingerprint {
-        var result = await fingerprint(for: resolvedDestination)
+    private func fingerprintWithSDK(for resolvedDestination: ResolvedDestination?) async throws -> ToolchainFingerprint {
+        var result = try await fingerprint(for: resolvedDestination)
         for _ in 0 ..< 2 where result.buildSDKIdentity == nil {
-            result = await fingerprint(for: resolvedDestination)
+            result = try await fingerprint(for: resolvedDestination)
         }
         return result
     }
@@ -49,8 +50,8 @@ struct ToolchainProbeTests {
         let cloneA = ResolvedDestination(requested: requested, device: simulator(udid: "AAAAAAAA-0000-0000-0000-000000000000"))
         let cloneB = ResolvedDestination(requested: requested, device: simulator(udid: "BBBBBBBB-1111-1111-1111-111111111111"))
 
-        let fingerprintA = await fingerprint(for: cloneA)
-        let fingerprintB = await fingerprint(for: cloneB)
+        let fingerprintA = try await fingerprint(for: cloneA)
+        let fingerprintB = try await fingerprint(for: cloneB)
 
         #expect(fingerprintA.destinationRuntimeIdentity == fingerprintB.destinationRuntimeIdentity)
         #expect(fingerprintA.destinationRuntimeIdentity == "simulator:com.apple.CoreSimulator.SimRuntime.iOS-26-5")
@@ -62,7 +63,7 @@ struct ToolchainProbeTests {
             requested: "platform=iOS Simulator,name=iPhone 16e", device: simulator(udid: "12345678-0000-0000-0000-000000000000")
         )
 
-        let fingerprint = await fingerprint(for: resolved)
+        let fingerprint = try await fingerprint(for: resolved)
 
         #expect(fingerprint.destinationRuntimeIdentity == "simulator:com.apple.CoreSimulator.SimRuntime.iOS-26-5")
     }
@@ -71,7 +72,7 @@ struct ToolchainProbeTests {
     func macOSDestinationProducesBuildSDKIdentityNoRuntimeIdentity() async throws {
         let resolved = ResolvedDestination(requested: "platform=macOS", device: nil)
 
-        let fingerprint = await fingerprintWithSDK(for: resolved)
+        let fingerprint = try await fingerprintWithSDK(for: resolved)
 
         #expect(fingerprint.destinationRuntimeIdentity == nil, "a macOS destination has no simulator runtime to report")
         // Only asserted when a real toolchain is actually present (this
@@ -90,7 +91,7 @@ struct ToolchainProbeTests {
             requested: "platform=iOS Simulator,name=iPhone 16e", device: simulator(udid: "12345678-0000-0000-0000-000000000000")
         )
 
-        let fingerprint = await fingerprintWithSDK(for: resolved)
+        let fingerprint = try await fingerprintWithSDK(for: resolved)
 
         #expect(fingerprint.destinationRuntimeIdentity == "simulator:com.apple.CoreSimulator.SimRuntime.iOS-26-5")
         if FileManager.default.isExecutableFile(atPath: "/usr/bin/xcrun") {
@@ -100,7 +101,7 @@ struct ToolchainProbeTests {
 
     @Test("No resolved destination at all (plan time) reports neither identity, never a guess")
     func noResolvedDestinationReportsNeitherIdentity() async throws {
-        let fingerprint = await fingerprint(for: nil)
+        let fingerprint = try await fingerprint(for: nil)
 
         #expect(fingerprint.buildSDKIdentity == nil)
         #expect(fingerprint.destinationRuntimeIdentity == nil)
@@ -115,7 +116,7 @@ struct ToolchainProbeTests {
         // guessing it means plain `macosx`.
         let resolved = ResolvedDestination(requested: "platform=macOS,variant=Mac Catalyst", device: nil)
 
-        let fingerprint = await fingerprint(for: resolved)
+        let fingerprint = try await fingerprint(for: resolved)
 
         #expect(fingerprint.buildSDKIdentity == nil)
     }

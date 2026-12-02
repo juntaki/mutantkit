@@ -85,7 +85,7 @@ struct SchemataMainActorDefaultIsolationRegressionTests {
     /// `-typecheck` stops before code generation, so the runtime symbols
     /// the preamble names never need to be linked.
     private func typeCheck(_ contents: String, extraArguments: [String]) throws -> String? {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-main-actor-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }

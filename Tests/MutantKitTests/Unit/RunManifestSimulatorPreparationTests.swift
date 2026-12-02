@@ -31,7 +31,7 @@ struct RunManifestSimulatorPreparationTests {
 
     @Test("A simulatorPreparation record round-trips through disk")
     func roundTrip() throws {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemp.root
             .appendingPathComponent("run-manifest-test-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
 
@@ -48,7 +48,7 @@ struct RunManifestSimulatorPreparationTests {
 
     @Test("A manifest written without simulatorPreparation decodes as nil")
     func backwardCompatible() throws {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemp.root
             .appendingPathComponent("run-manifest-test-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
 
@@ -76,7 +76,7 @@ struct RunManifestSimulatorPreparationTests {
     @Test("A freshly written manifest encodes the device with main's four keys")
     func deviceEncodingIsUnchanged() throws {
         let device = SimulatorDevice(udid: "U", name: "N", runtimeIdentifier: "opaque", state: "Shutdown")
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemp.root
             .appendingPathComponent("run-manifest-test-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
         try makeManifest(

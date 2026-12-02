@@ -83,7 +83,7 @@ struct SchemataIOSSimulatorRuntimeLinkAcceptanceTests {
     @Test("The iOS-Simulator archive links cleanly against a real arm64-apple-ios17.0-simulator target")
     func linksAgainstIOSSimulatorArchive() throws {
         let located = try SchemataRuntimeLibraryLocator.locate(for: .iOSSimulator)
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("schemata-ios-link-\(UUID().uuidString)")
+        let directory = TestTemp.root.appendingPathComponent("schemata-ios-link-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -109,7 +109,7 @@ struct SchemataIOSSimulatorRuntimeLinkAcceptanceTests {
     @Test("Negative control: the macOS archive fails the identical link with the originally-reported error")
     func macOSArchiveFailsIdenticalLink() throws {
         let located = try SchemataRuntimeLibraryLocator.locate(for: .macOS)
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("schemata-ios-link-negative-\(UUID().uuidString)")
+        let directory = TestTemp.root.appendingPathComponent("schemata-ios-link-negative-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
 

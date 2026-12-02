@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import MutationExecution
+import MutationModel
 
 /// Chains the detection `mutantkit init` performs with the diagnostics
 /// `mutantkit doctor` performs, in one command, so a brand-new project can go
@@ -62,9 +63,9 @@ struct SetupCommand: AsyncParsableCommand {
 
         if alreadyExists, !force, !dryRun {
             // v0.5 Stable Contracts: diagnostics go to stderr, not stdout.
-            FileHandle.standardError.write(Data(
-                "\(destination.path) already exists. Pass --force to overwrite it, or --dry-run to preview without writing.\n".utf8
-            ))
+            StderrDiagnostics.note(
+                "\(destination.path) already exists. Pass --force to overwrite it, or --dry-run to preview without writing."
+            )
             throw ExitCode(MutantKitExit.operationalError)
         }
 
@@ -92,7 +93,7 @@ struct SetupCommand: AsyncParsableCommand {
         // not-yet-patched configuration first is safe.
         print("\nChecking readiness…\n")
         let configuration = try ConfigurationLoader.parse(plan.template)
-        let readiness = await ReadinessCheck.run(root: root, configuration: configuration, skipBuild: skipBuild)
+        let readiness = try await ReadinessCheck.run(root: root, configuration: configuration, skipBuild: skipBuild)
         print(ReadinessCheck.render(readiness.diagnosis))
 
         let (finalTemplate, hasTestTargets) = Self.finalTemplate(for: plan, given: readiness.diagnosis)

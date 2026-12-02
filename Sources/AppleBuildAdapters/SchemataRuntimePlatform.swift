@@ -1,4 +1,5 @@
 import Foundation
+import SwiftPMToolchain
 
 /// Which platform slice of `MutantKitSchemataRuntime` a schemata chunk build
 /// needs to link. A chunk built for the iOS Simulator must link a
@@ -11,6 +12,29 @@ import Foundation
 public enum SchemataRuntimePlatform: String, Sendable, Equatable, Hashable, CaseIterable {
     case macOS = "macosx"
     case iOSSimulator = "iphonesimulator"
+    /// A SwiftPM build on a Linux host. Its image identity is the ELF GNU build-id
+    /// (`SchemataImageIdentity`); there is no Xcode destination for it, so `resolve(destination:)` never
+    /// answers it.
+    case linux
+
+    /// The platform a build on this host links: what a SwiftPM schemata chunk build uses.
+    public static var host: SchemataRuntimePlatform {
+        hostPlatform(HostPlatform.current)
+    }
+
+    public static func hostPlatform(_ platform: HostPlatform) -> SchemataRuntimePlatform {
+        switch platform {
+        case .macOS: .macOS
+        case .linux: .linux
+        }
+    }
+
+    /// Whether the archive is the one the host's own build produces (`swift build` puts it in `.build/<config>`
+    /// and a developer override names that directory directly), as opposed to a cross-built slice kept in a
+    /// per-platform subdirectory of the override.
+    public var isHostBuild: Bool {
+        self == .macOS || self == .linux
+    }
 
     /// The platform a build for `destination` links against, or `nil` for a
     /// destination this runtime has no archive for.

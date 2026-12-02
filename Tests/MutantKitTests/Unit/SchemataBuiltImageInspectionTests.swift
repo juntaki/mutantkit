@@ -26,7 +26,7 @@ struct SchemataBuiltImageInspectionTests {
     }
 
     private static func compileFixtureBinary() throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("schemata-image-fixture-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("schemata-image-fixture-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let sourceURL = root.appendingPathComponent("main.swift")
         try Data("print(\"hi\")\n".utf8).write(to: sourceURL)
@@ -68,7 +68,7 @@ struct SchemataBuiltImageInspectionTests {
     /// of the real compiled fixture binary, not a stub, so extraction
     /// exercises the real `MachOReceiptExtractor` path.
     private func stageBundle(named name: String = "Fixture", extension bundleExtension: String = "xctest") throws -> URL {
-        let productsDirectory = FileManager.default.temporaryDirectory
+        let productsDirectory = TestTemp.root
             .appendingPathComponent("schemata-image-products-\(UUID().uuidString)")
         let bundle = productsDirectory.appendingPathComponent("\(name).\(bundleExtension)")
         let macOSDirectory = bundle.appendingPathComponent("Contents/MacOS")
@@ -95,7 +95,7 @@ struct SchemataBuiltImageInspectionTests {
 
     @Test("Two bundles produce two receipts, sorted deterministically")
     func twoBundlesProduceTwoReceipts() throws {
-        let productsDirectory = FileManager.default.temporaryDirectory
+        let productsDirectory = TestTemp.root
             .appendingPathComponent("schemata-image-products-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: productsDirectory) }
         for name in ["Alpha", "Beta"] {
@@ -123,7 +123,7 @@ struct SchemataBuiltImageInspectionTests {
 
     @Test("An empty products directory is refused, not silently reported as zero images")
     func emptyProductsDirectoryIsRefused() throws {
-        let productsDirectory = FileManager.default.temporaryDirectory
+        let productsDirectory = TestTemp.root
             .appendingPathComponent("schemata-image-products-empty-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: productsDirectory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: productsDirectory) }
@@ -135,7 +135,7 @@ struct SchemataBuiltImageInspectionTests {
 
     @Test("A bundle whose expected binary path does not exist is skipped, not fabricated")
     func bundleWithNoBinaryIsSkipped() throws {
-        let productsDirectory = FileManager.default.temporaryDirectory
+        let productsDirectory = TestTemp.root
             .appendingPathComponent("schemata-image-products-\(UUID().uuidString)")
         try FileManager.default.createDirectory(
             at: productsDirectory.appendingPathComponent("Empty.xctest/Contents/MacOS"), withIntermediateDirectories: true

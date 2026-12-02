@@ -13,7 +13,7 @@ import Testing
 @Suite("XcodeBuildAdapter simulator preparation")
 struct XcodeBuildAdapterSimulatorPreparationTests {
     private static let udid = "C0FFEE-0000-0000-0000-000000000002"
-    private static let workingDirectory = FileManager.default.temporaryDirectory
+    private static let workingDirectory = TestTemp.root
 
     private static let shutdownDeviceJSON = """
     {"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-18-0": [

@@ -32,7 +32,7 @@ struct DoctorCommandJSONTests {
         let dir = try makeMinimalPackageFixture()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let outcome = await ReadinessCheck.run(root: dir, configPath: nil, skipBuild: true)
+        let outcome = try await ReadinessCheck.run(root: dir, configPath: nil, skipBuild: true)
         #expect(outcome.diagnosis.canProceed)
 
         let data = try MutationPlan.encoder().encode(outcome.diagnosis)
@@ -69,7 +69,7 @@ struct DoctorCommandJSONTests {
         let dir = try makeEmptyFixture()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let outcome = await ReadinessCheck.run(root: dir, configPath: nil, skipBuild: true)
+        let outcome = try await ReadinessCheck.run(root: dir, configPath: nil, skipBuild: true)
         #expect(!outcome.diagnosis.canProceed)
 
         let data = try MutationPlan.encoder().encode(outcome.diagnosis)
@@ -95,7 +95,7 @@ struct DoctorCommandJSONTests {
         let dir = try makeEmptyFixture()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let outcome = await ReadinessCheck.run(root: dir, configPath: nil, skipBuild: true)
+        let outcome = try await ReadinessCheck.run(root: dir, configPath: nil, skipBuild: true)
         #expect(!outcome.diagnosis.canProceed)
 
         let data = try MutationPlan.encoder().encode(outcome.diagnosis)
@@ -137,7 +137,7 @@ struct DoctorCommandJSONTests {
     // MARK: - Helpers
 
     private func makeScratchDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("DoctorCommandJSONTests-\(UUID().uuidString)")
+        let url = TestTemp.root.appendingPathComponent("DoctorCommandJSONTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }

@@ -1,6 +1,7 @@
 import Foundation
 import MutationExecution
 import MutationModel
+import SwiftPMToolchain
 
 extension SwiftPackageMacOSAdapter {
     /// Something the supervisor does not own may still hold the pipes, so the exit status, the crash line and
@@ -30,6 +31,11 @@ extension SwiftPackageMacOSAdapter {
             diagnosis: "The test run's exit status could not be observed: \(result.cleanupDiagnosis ?? "the process could not be reaped").",
             cleanupVerified: result.cleanupVerified, cleanupDiagnosis: result.cleanupDiagnosis
         )
+    }
+
+    /// What each test of a passing run took, from the xunit report(s) it wrote.
+    private static func durations(of xunitOutput: URL?) -> [String: Double]? {
+        xunitOutput.flatMap { XUnitParser.testDurations(forRequestedOutput: $0) }
     }
 
     /// Classifies a `swift test` run from its exit status and its xunit report.
@@ -124,11 +130,11 @@ extension SwiftPackageMacOSAdapter {
             return TestRunResult(
                 status: .passed,
                 summary: summary,
-                command: command,
-                resultArtifactPath: xunitOutput,
+                command: command, resultArtifactPath: xunitOutput,
                 diagnosis: summary.map { "swift test exited successfully; all \($0.total) tests passed." }
                     ?? "swift test exited successfully; every test passed.",
-                cleanupVerified: result.cleanupVerified, cleanupDiagnosis: result.cleanupDiagnosis
+                cleanupVerified: result.cleanupVerified, cleanupDiagnosis: result.cleanupDiagnosis,
+                testDurations: durations(of: xunitOutput)
             )
         }
 

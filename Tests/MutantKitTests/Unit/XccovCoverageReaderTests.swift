@@ -75,7 +75,7 @@ struct XccovCoverageReaderTests {
 
     @Test("read returns nil when the bundle does not exist")
     func readMissingBundleReturnsNil() async {
-        let missing = FileManager.default.temporaryDirectory
+        let missing = TestTemp.root
             .appendingPathComponent("mutantkit-no-such-\(UUID().uuidString).xcresult")
 
         let map = await XccovCoverageReader.read(archive: missing, projectRoot: projectRoot)
@@ -167,7 +167,7 @@ struct XccovCoverageReaderTests {
 
     @Test("read fails closed when the subprocess output was not fully captured")
     func readFailsClosedOnIncompleteOutput() async {
-        let bundle = FileManager.default.temporaryDirectory
+        let bundle = TestTemp.root
             .appendingPathComponent("mutantkit-xccov-\(UUID().uuidString).xcresult")
         try? FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: bundle) }
@@ -219,7 +219,7 @@ struct XccovCoverageReaderTests {
 
     @Test("read keeps the mapped domain: an unmeasured line is neither covered nor known uncovered")
     func readCarriesMappedDomainIntoCoverageMap() async throws {
-        let bundle = FileManager.default.temporaryDirectory
+        let bundle = TestTemp.root
             .appendingPathComponent("mutantkit-xccov-\(UUID().uuidString).xcresult")
         try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: bundle) }

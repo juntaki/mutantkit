@@ -1,0 +1,36 @@
+import ArgumentParser
+import Foundation
+import MutationModel
+
+extension RunReport {
+    /// Reads and decodes a report from disk for the report-consuming commands.
+    ///
+    /// On `--json` a missing or malformed file becomes one structured error
+    /// document (`reportUnreadable` / `reportMalformed`) and the
+    /// operational-error exit code; on the text path `MutantKitExit.onFailure`
+    /// prints the thrown prose and maps it to the same exit code.
+    /// `role` names the file in the message ("report", "baseline report") and
+    /// `remedy` is the matching hint, so every command shares one error shape.
+    static func load(
+        path: String,
+        json: Bool,
+        role: String = "report",
+        remedy: String = "Check --report points at a real report.json written by `mutantkit run`."
+    ) throws -> RunReport {
+        do {
+            let data = try Data(contentsOf: URL(fileURLWithPath: path))
+            return try RunReport.decode(from: data)
+        } catch {
+            guard json else {
+                return try MutantKitExit.onFailure { throw error }
+            }
+            let code = error is DecodingError ? "reportMalformed" : "reportUnreadable"
+            try JSONOutput.emitError(
+                code: code,
+                message: "Could not read the \(role) at \"\(path)\" as a MutantKit JSON report: \(error)",
+                remedy: remedy
+            )
+            throw ExitCode(MutantKitExit.operationalError)
+        }
+    }
+}

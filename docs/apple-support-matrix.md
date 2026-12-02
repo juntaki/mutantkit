@@ -69,7 +69,7 @@ version does MutantKit need" — this matrix answers them separately.
 | macOS / Xcode (developing, building, and CI-testing MutantKit itself) | **Xcode 27.0**, pinned (baseline) | **Supported**, CI-enforced | Every macOS job across `ci.yml`/`release.yml`/`release-validation.yml`/`action-smoke-test.yml`/`fuzz.yml` runs on GitHub's `xcode-27` runner image (preview) and explicitly runs `sudo xcode-select -s /Applications/Xcode_27.0.app` before building, not the image's implicit default. `ci.yml`'s `lint` job and `release-validation.yml`'s `release-package` job fail the build if the selected Xcode does not report exactly `27.0`; jobs that previously used the implicit default carry the same assertion. A unit test (`WorkflowXcodePinTests`) fails if a macOS job loses its pin. |
 | Xcode 26.6 (compatibility lane) | macOS 26 + **Xcode 26.6**, pinned | **Supported**, CI-enforced, reduced | Required by `ci.yml`'s `merge-gate`, on the `macos-26` image with `xcode-select -s /Applications/Xcode_26.6.app`: the unit tests (`unit-xcode-26`) and, in `acceptance-xcode-26`, the SwiftPM package (`swift-package`), local path dependency (`local-path-dependencies`) and Xcode project isolated (`xcode-project-isolated`) fixtures. Not run on 26.6: SwiftPM schemata, Xcode project schemata, workspace, XCUITest, batch testing and coverage selection fixtures, the differential and runtime-artifact jobs, lint, release validation and the action smoke tests. |
 | CodeQL | Xcode 26.6 on `macos-26` | Scanned | `codeql.yml` stays on `macos-26` with Xcode 26.6: CodeQL's Swift support for the Swift 6.4 toolchain is not confirmed, so the analysis does not run on Xcode 27. |
-| Swift | 6.0+ | **Supported**, hard-enforced | `Package.swift:1` — `// swift-tools-version:6.0`, unchanged since the project's first commit; SwiftPM refuses to resolve a `6.0`-tools package on an older toolchain, so this floor cannot silently regress |
+| Swift | 6.2+ | **Supported**, hard-enforced | `Package.swift` declares `// swift-tools-version:6.0`, but its exact-pinned swift-crypto 5.x dependency is a 6.2-tools package, so SwiftPM refuses to resolve MutantKit on an older toolchain; the oldest CI lane (Xcode 26.6) ships Swift 6.2 |
 | Intel Mac | building from source only, no prebuilt binary | **Supported** for source builds, **unsupported** for `brew install`'s prebuilt path | `README.md`'s own `### Building from source`: "platforms the prebuilt binary does not cover yet (Intel Macs, ...)" |
 
 The macOS 14+ deployment target (compiled-artifact compatibility) and the
@@ -275,7 +275,7 @@ every push (`ci.yml`) or before every release (`release-validation.yml`).
 
 | Axis | Status |
 |---|---|
-| Swift 6.0+ (build MutantKit) | Supported, hard-enforced by `Package.swift` |
+| Swift 6.2+ (build MutantKit) | Supported, hard-enforced by `Package.swift` (its swift-crypto 5.x dependency requires Swift 6.2; Xcode 26.6 is the oldest CI lane) |
 | Xcode 27.0, pinned / macOS 14+ Apple Silicon runtime (develop, build, CI-test MutantKit) | Supported, CI-enforced on the preview `xcode-27` image (`xcode-select -s` pin in every macOS job; `lint` and `release-package` fail on drift) |
 | Xcode 26.6 compatibility lane | Supported, CI-enforced, reduced (unit tests, SwiftPM package, local path dependencies, Xcode project isolated); CodeQL stays on 26.6 |
 | Target project's own toolchain (older than Xcode 26.6) | Best-effort, untested — no compatibility CI lane maintained |

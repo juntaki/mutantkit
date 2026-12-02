@@ -20,7 +20,7 @@ struct RequiredDecodeIntroductionCompileViabilityAcceptanceTests {
     private let operatorID = "apple.persistence.required-decode-introduction"
 
     private func compiles(_ source: String) throws -> (succeeded: Bool, output: String) {
-        let file = FileManager.default.temporaryDirectory
+        let file = TestTemp.root
             .appendingPathComponent("required-decode-introduction-compile-viability-\(UUID().uuidString).swift")
         try Data(source.utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }

@@ -41,7 +41,7 @@ struct MutationRunnerManifestDependentConfirmationRetestTests {
     )
 
     private static func makeTempDir(prefix: String) -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+        TestTemp.root.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
     }
 
     private func writeSingleMutantProject() throws {

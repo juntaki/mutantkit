@@ -1,4 +1,5 @@
 import Foundation
+import MutationModel
 import SwiftFrontend
 
 /// The source files a coverage build had rewritten, with what they held before.
@@ -41,7 +42,7 @@ struct StaticInitializerInstrumentation {
     /// `restore()`, with a failure made loud: an operational failure, never a silent one.
     @discardableResult
     func restoreReportingFailures(
-        emit: (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }
+        emit: (String) -> Void = { StderrDiagnostics.write($0) }
     ) -> Bool {
         let failed = restore()
         guard !failed.isEmpty else { return true }

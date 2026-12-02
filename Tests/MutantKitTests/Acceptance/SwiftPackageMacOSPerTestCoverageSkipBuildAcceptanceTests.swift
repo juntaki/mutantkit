@@ -65,7 +65,7 @@ struct SwiftPackageMacOSPerTestCoverageSkipBuildAcceptanceTests {
     """
 
     private func stagePackage() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-skipbuild-coverage-\(UUID().uuidString)")
         let sourcesDirectory = directory.appendingPathComponent("Sources/Calc")
         let testsDirectory = directory.appendingPathComponent("Tests/CalcTests")
@@ -100,7 +100,8 @@ struct SwiftPackageMacOSPerTestCoverageSkipBuildAcceptanceTests {
         let artifact = try await adapter.buildBaseline(in: workspace)
 
         let map = try #require(
-            await adapter.measurePerTestCoverage(artifact: artifact, in: workspace, timeoutSeconds: 120),
+            await adapter.measurePerTestCoverage(artifact: artifact, in: workspace, timeoutSeconds: 120, scope: nil,
+                                                 baselineTestDurations: nil),
             "expected a non-empty per-test coverage map from a real build+test pass"
         )
 

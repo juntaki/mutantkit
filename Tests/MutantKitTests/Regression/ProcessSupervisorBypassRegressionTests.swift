@@ -390,7 +390,7 @@ struct ProcessSupervisorBypassRegressionTests {
     /// the production tree.
     private static func violations(inFixtureLine line: String) throws -> [Violation] {
         let fileManager = FileManager.default
-        let directory = fileManager.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("ProcessSupervisorBypassRegressionTests-\(UUID().uuidString)", isDirectory: true)
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? fileManager.removeItem(at: directory) }

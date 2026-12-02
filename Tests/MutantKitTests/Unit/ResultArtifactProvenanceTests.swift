@@ -15,7 +15,7 @@ struct ResultArtifactProvenanceTests {
     }
 
     private func makeFixture() throws -> Fixture {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("artifact-prov-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("artifact-prov-\(UUID().uuidString)")
         let artifacts = dir.appendingPathComponent("artifacts")
         let sandbox = dir.appendingPathComponent("sandbox")
         try FileManager.default.createDirectory(at: artifacts, withIntermediateDirectories: true)
@@ -159,7 +159,7 @@ struct ResultArtifactRetentionTests {
     private let workUnit = "wu"
 
     private func makeRoot() throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("artifact-retention-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("artifact-retention-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root
     }

@@ -11,7 +11,7 @@ struct SimulatorCloneLedgerFollowUpTests {
     private static let runtime = "com.apple.CoreSimulator.SimRuntime.iOS-18-0"
 
     private static func scratch() -> URL {
-        FileManager.default.temporaryDirectory
+        TestTemp.root
             .appendingPathComponent("mk-ledger-followup-\(UUID().uuidString)", isDirectory: true)
     }
 
@@ -63,7 +63,7 @@ struct SimulatorCloneLedgerFollowUpTests {
 
     private static func pool(_ simctl: FakeSimctl, directory: URL) -> SimulatorPool {
         SimulatorPool(
-            workingDirectory: FileManager.default.temporaryDirectory,
+            workingDirectory: TestTemp.root,
             processRunner: { _, arguments, _, _ in await simctl.run(arguments) },
             cloneLedgerDirectory: directory
         )
@@ -106,6 +106,28 @@ struct SimulatorCloneLedgerFollowUpTests {
         #expect(simctl.remaining.sorted() == ["BOOTED", "BOOTING", "LIVEPID", "MINE", "OWNED"])
         #expect(report.skipped.count == 4)
         withExtendedLifetime(ledger) {}
+    }
+
+    @Test("Legacy cleanup is not blocked by an owner that exited but is still an unreaped zombie")
+    func legacyCleanupIgnoresZombieOwner() async throws {
+        // `true` exits at once and is never waited on, so it stays a zombie holding its pid:
+        // `kill(pid, 0)` still succeeds for it, the process table says it is not running.
+        var pid: pid_t = 0
+        let spawnStatus = posix_spawn(&pid, "/usr/bin/true", nil, nil, [nil], environ)
+        try #require(spawnStatus == 0)
+        defer { var status: Int32 = 0; waitpid(pid, &status, 0) }
+        let deadline = ContinuousClock.now + .seconds(120)
+        while ProcessTree.isRunning(pid: pid), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(!ProcessTree.isRunning(pid: pid), "the child never became a zombie")
+        try #require(kill(pid, 0) == 0, "a zombie must still answer kill(pid, 0); otherwise this test proves nothing")
+
+        let simctl = FakeSimctl([.init(udid: "ZOMBIE", name: "\(Self.prefix)\(pid)-worker1", state: "Shutdown")])
+        let report = try await Self.pool(simctl, directory: Self.scratch()).cleanLegacyClones(delete: true)
+
+        #expect(report.deleted == ["ZOMBIE"], "skipped: \(report.skipped)")
+        #expect(simctl.remaining.isEmpty)
     }
 
     @Test("Legacy cleanup refuses while another cleanup holds the lock, and when a ledger is unreadable")

@@ -16,7 +16,7 @@ private final class LedgerDir {
     /// One root per test process, removed at exit: a pool may create its directory after
     /// the value that named it is gone.
     static let root: URL = {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemp.root
             .appendingPathComponent("mk-ledgers-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
         atexit { try? FileManager.default.removeItem(atPath: LedgerDir.root.path) }
         return root
@@ -49,7 +49,7 @@ private actor Box {
 
 @Suite("Simulator pool: clone lifecycle (Phase C4)")
 struct SimulatorPoolCloningTests {
-    private static let workingDirectory = FileManager.default.temporaryDirectory
+    private static let workingDirectory = TestTemp.root
     private static let baseUDID = "BASE0000-0000-0000-0000-000000000001"
     private static let baseName = "iPhone 16"
     private static let runtime = "com.apple.CoreSimulator.SimRuntime.iOS-18-0"
@@ -587,7 +587,7 @@ extension SimulatorPoolCloningTests {
     @Test("No clone is attempted when ownership cannot be recorded")
     func noCloneWithoutOwnershipRecord() async throws {
         let simctl = FakeSimctl(devices: [(Self.baseUDID, Self.baseName)])
-        let blocker = FileManager.default.temporaryDirectory.appendingPathComponent("mk-blocker-\(UUID().uuidString)")
+        let blocker = TestTemp.root.appendingPathComponent("mk-blocker-\(UUID().uuidString)")
         try Data().write(to: blocker)
         defer { try? FileManager.default.removeItem(at: blocker) }
         let pool = SimulatorPool(

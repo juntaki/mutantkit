@@ -12,7 +12,7 @@ import Testing
 @Suite("SetupCommand --dry-run: exit code reflects the previewed config's real readiness")
 struct SetupCommandDryRunReadinessTests {
     private func makeTempDirectory() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("MutantKit-SetupDryRun-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory

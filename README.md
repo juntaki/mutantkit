@@ -23,7 +23,7 @@ MutantKit introduces small changes (mutants) into your code and checks whether y
 
 * macOS 14+
 * Apple Silicon Mac
-* Swift 6.0+
+* Swift 6.2+
 * A SwiftPM package, or an Xcode project / workspace
 * A working test suite
 
@@ -232,7 +232,7 @@ tar xzf mutantkit-macos-arm64.tar.gz
 
 ### Building from source
 
-Requires Swift 6.0+.
+Requires Swift 6.2+.
 
 ```bash
 git clone https://github.com/juntaki/mutantkit.git

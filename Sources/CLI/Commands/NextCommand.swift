@@ -1,5 +1,4 @@
 import ArgumentParser
-import Foundation
 import MutationModel
 import Reporting
 
@@ -37,7 +36,7 @@ struct NextCommand: ParsableCommand {
             // fixed elsewhere in this pass (OperatorCatalogCommand).
             guard json else {
                 // v0.5 Stable Contracts: diagnostics go to stderr, not stdout.
-                FileHandle.standardError.write(Data("Unknown --format '\(format ?? "")'. Expected: agent (or omit --format for text).\n".utf8))
+                StderrDiagnostics.note("Unknown --format '\(format ?? "")'. Expected: agent (or omit --format for text).")
                 throw ExitCode(MutantKitExit.operationalError)
             }
             try JSONOutput.emitError(
@@ -48,7 +47,7 @@ struct NextCommand: ParsableCommand {
             throw ExitCode(MutantKitExit.operationalError)
         }
 
-        let runReport = try decode(reportPath: report)
+        let runReport = try RunReport.load(path: report, json: json)
         let next = NextFixRecommendation.build(from: runReport)
 
         if json {
@@ -138,26 +137,6 @@ struct NextCommand: ParsableCommand {
             case id, location, declaration, outcome, original, replacement, candidates, kind, confidence, obligation
             case operatorID = "operator"
             case reproduceCommand = "reproduce"
-        }
-    }
-
-    /// Same shape as `TrustCommand`/`SurvivorsCommand`/`FixPlanCommand`'s
-    /// own `decode(reportPath:)`.
-    private func decode(reportPath: String) throws -> RunReport {
-        do {
-            let data = try Data(contentsOf: URL(fileURLWithPath: reportPath))
-            return try RunReport.decode(from: data)
-        } catch {
-            guard json else {
-                return try MutantKitExit.onFailure { throw error }
-            }
-            let code = error is DecodingError ? "reportMalformed" : "reportUnreadable"
-            try JSONOutput.emitError(
-                code: code,
-                message: "Could not read the report at \"\(reportPath)\" as a MutantKit JSON report: \(error)",
-                remedy: "Check --report points at a real report.json written by `mutantkit run`."
-            )
-            throw ExitCode(MutantKitExit.operationalError)
         }
     }
 }

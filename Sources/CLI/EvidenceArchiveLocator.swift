@@ -21,7 +21,7 @@ enum EvidenceArchiveLocator {
                         remedy: "Pass the directory under .mutantkit/evidence/ written for this report's run."
                     )
                 } else {
-                    FileHandle.standardError.write(Data((message + "\n").utf8))
+                    StderrDiagnostics.note(message)
                 }
                 throw ExitCode(MutantKitExit.operationalError)
             }

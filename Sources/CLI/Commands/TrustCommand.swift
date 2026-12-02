@@ -62,14 +62,14 @@ struct TrustCommand: ParsableCommand {
             case .absent:
                 break
             case let .incompatible(paths):
-                FileHandle.standardError.write(Data(
-                    ("No plan matches this report's work set (parent plan found in \(paths.joined(separator: ", ")), "
-                        + "but none is the plan this report ran); pass --plan.\n").utf8
-                ))
+                StderrDiagnostics.write(
+                    "No plan matches this report's work set (parent plan found in \(paths.joined(separator: ", ")), "
+                        + "but none is the plan this report ran); pass --plan.\n"
+                )
             case let .ambiguous(paths):
-                FileHandle.standardError.write(Data(
-                    "Several plans fit this report (\(paths.joined(separator: ", "))); pass --plan.\n".utf8
-                ))
+                StderrDiagnostics.note(
+                    "Several plans fit this report (\(paths.joined(separator: ", "))); pass --plan."
+                )
             }
         }
         let archive = try EvidenceArchiveLocator.resolve(

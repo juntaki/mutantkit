@@ -15,11 +15,11 @@ import Testing
 /// cache the two runs share.
 @Suite("Mutation runner: coverage profile cache")
 struct MutationRunnerCoverageCacheTests {
-    private let root: URL = FileManager.default.temporaryDirectory
+    private let root: URL = TestTemp.root
         .appendingPathComponent("mutantkit-cache-project-\(UUID().uuidString)")
-    private let scratchRoot: URL = FileManager.default.temporaryDirectory
+    private let scratchRoot: URL = TestTemp.root
         .appendingPathComponent("mutantkit-cache-scratch-\(UUID().uuidString)")
-    private let cacheRoot: URL = FileManager.default.temporaryDirectory
+    private let cacheRoot: URL = TestTemp.root
         .appendingPathComponent("mutantkit-cache-store-\(UUID().uuidString)")
     private let toolchain = ToolchainFingerprint(
         toolVersion: "0.1.0",
@@ -75,7 +75,7 @@ struct MutationRunnerCoverageCacheTests {
         let measureCount = await adapter.measurePerTestCoverageCallCount
         #expect(measureCount == 1, "a cold run with selectCoveringTests must measure once")
 
-        let cached = await CoverageProfileCache(root: cacheRoot).load(cacheKey)
+        let cached = await CoverageProfileCache(root: cacheRoot).load(cacheKey.scoped(to: plan.mutatedFiles))
         #expect(cached == measured, "the measured map must be stored back for the next run")
     }
 
@@ -92,7 +92,7 @@ struct MutationRunnerCoverageCacheTests {
             source: "test"
         )
         let cache = CoverageProfileCache(root: cacheRoot)
-        await cache.store(cached, for: cacheKey)
+        await cache.store(cached, for: cacheKey.scoped(to: plan.mutatedFiles))
 
         let adapter = CountingSelectiveTestAdapter(perTestCoverage: nil)
         let runner = try makeRunner(adapter: adapter, plan: plan)
@@ -184,7 +184,8 @@ private actor CountingSelectiveTestAdapter: TestSelecting {
     }
 
     func measurePerTestCoverage(
-        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double
+        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double,
+        scope: Set<String>?, baselineTestDurations: [String: Double]?
     ) async -> PerTestCoverageMap? {
         measurePerTestCoverageCallCount += 1
         return perTestCoverage

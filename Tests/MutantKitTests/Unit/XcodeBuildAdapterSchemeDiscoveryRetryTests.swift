@@ -23,7 +23,7 @@ import Testing
 @Suite("XcodeBuildAdapter.discoverSchemes: retries a clean empty result")
 struct XcodeBuildAdapterSchemeDiscoveryRetryTests {
     private func adapter(processRunner: @escaping ProcessRunner) -> XcodeBuildAdapter {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemp.root
         return XcodeBuildAdapter(
             configuration: Configuration(),
             kind: .xcodeProject,
@@ -67,7 +67,7 @@ struct XcodeBuildAdapterSchemeDiscoveryRetryTests {
             return count == 1 ? empty : found
         }
 
-        let schemes = await adapter(processRunner: runner).discoverSchemes(in: FileManager.default.temporaryDirectory)
+        let schemes = await adapter(processRunner: runner).discoverSchemes(in: TestTemp.root)
 
         #expect(schemes == ["MatrixEvidenceLib"])
         await #expect(tracker.count == 2)
@@ -83,7 +83,7 @@ struct XcodeBuildAdapterSchemeDiscoveryRetryTests {
         }
 
         let schemes = await adapter(processRunner: runner)
-            .discoverSchemes(in: FileManager.default.temporaryDirectory, emptyResultRetryCount: 2)
+            .discoverSchemes(in: TestTemp.root, emptyResultRetryCount: 2)
 
         #expect(schemes.isEmpty)
         await #expect(tracker.count == 3, "1 initial attempt + 2 retries = 3 total calls")
@@ -101,7 +101,7 @@ struct XcodeBuildAdapterSchemeDiscoveryRetryTests {
             return failure
         }
 
-        let schemes = await adapter(processRunner: runner).discoverSchemes(in: FileManager.default.temporaryDirectory)
+        let schemes = await adapter(processRunner: runner).discoverSchemes(in: TestTemp.root)
 
         #expect(schemes.isEmpty)
         await #expect(tracker.count == 1)
@@ -126,7 +126,7 @@ struct XcodeBuildAdapterSchemeDiscoveryRetryTests {
         let runner: ProcessRunner = { _, _, _, _ in failure }
 
         do {
-            _ = try await adapter(processRunner: runner).resolveScheme(in: FileManager.default.temporaryDirectory)
+            _ = try await adapter(processRunner: runner).resolveScheme(in: TestTemp.root)
             Issue.record("expected resolveScheme to throw")
         } catch let error as BuildFailure {
             #expect(error.command.exitCode == 66)
@@ -140,7 +140,7 @@ struct XcodeBuildAdapterSchemeDiscoveryRetryTests {
         let runner: ProcessRunner = { _, _, _, _ in success }
 
         do {
-            _ = try await adapter(processRunner: runner).resolveScheme(in: FileManager.default.temporaryDirectory)
+            _ = try await adapter(processRunner: runner).resolveScheme(in: TestTemp.root)
             Issue.record("expected resolveScheme to throw")
         } catch let error as BuildFailure {
             #expect(error.command.exitCode == 0)
@@ -164,7 +164,7 @@ struct XcodeBuildAdapterSchemeDiscoveryRetryTests {
         let runner: ProcessRunner = { _, _, _, _ in killed }
 
         do {
-            _ = try await adapter(processRunner: runner).resolveScheme(in: FileManager.default.temporaryDirectory)
+            _ = try await adapter(processRunner: runner).resolveScheme(in: TestTemp.root)
             Issue.record("expected resolveScheme to throw")
         } catch let error as BuildFailure {
             #expect(!error.diagnosis.contains("No schemes are available here"))
@@ -183,7 +183,7 @@ struct XcodeBuildAdapterSchemeDiscoveryRetryTests {
         let runner: ProcessRunner = { _, _, _, _ in empty }
 
         do {
-            _ = try await adapter(processRunner: runner).resolveScheme(in: FileManager.default.temporaryDirectory)
+            _ = try await adapter(processRunner: runner).resolveScheme(in: TestTemp.root)
             Issue.record("expected resolveScheme to throw")
         } catch let error as BuildFailure {
             #expect(error.diagnosis.contains("No schemes are available here"))
@@ -209,7 +209,7 @@ struct XcodeBuildAdapterSchemeDiscoveryRetryTests {
         }
 
         do {
-            _ = try await adapter(processRunner: runner).resolveScheme(in: FileManager.default.temporaryDirectory)
+            _ = try await adapter(processRunner: runner).resolveScheme(in: TestTemp.root)
             Issue.record("expected resolveScheme to throw")
         } catch let error as BuildFailure {
             #expect(!error.diagnosis.contains("No schemes are available here"))
@@ -227,7 +227,7 @@ struct XcodeBuildAdapterSchemeDiscoveryRetryTests {
         let runner: ProcessRunner = { _, _, _, _ in throw SpawnFailure() }
 
         do {
-            _ = try await adapter(processRunner: runner).resolveScheme(in: FileManager.default.temporaryDirectory)
+            _ = try await adapter(processRunner: runner).resolveScheme(in: TestTemp.root)
             Issue.record("expected resolveScheme to throw")
         } catch let error as BuildFailure {
             #expect(!error.diagnosis.contains("No schemes are available here"))
@@ -246,7 +246,7 @@ struct XcodeBuildAdapterSchemeDiscoveryRetryTests {
         let runner: ProcessRunner = { _, _, _, _ in refused }
 
         do {
-            _ = try await adapter(processRunner: runner).resolveScheme(in: FileManager.default.temporaryDirectory)
+            _ = try await adapter(processRunner: runner).resolveScheme(in: TestTemp.root)
             Issue.record("expected resolveScheme to throw")
         } catch let error as BuildFailure {
             #expect(!error.diagnosis.contains("No schemes are available here"))

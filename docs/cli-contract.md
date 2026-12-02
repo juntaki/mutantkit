@@ -20,6 +20,7 @@ everywhere rather than improvised per command:
 | `5` | `notFullyVerified` | `mutantkit trust` found no mismatch but could not verify every required check (typically because the plan the report names was not found, or because the report's results were verified by an older verifier version than the current one), so it does not call the report trustworthy. Distinct from `2`, which means a check failed. |
 | `6` | `qualificationFailed` | `run --require-schemata` asked for a valid schemata measurement and the run did not deliver one: schemata was not requested, the whole run degraded, no mutation executed through schemata, or more mutations fell back to isolated execution than `--max-unexpected-fallbacks` (default `0`) allows. `buildReceiptUnavailable` and `sharedChunkBuildFailure` fallbacks always fail it. Meant for qualification, benchmarks and acceptance tests; ordinary runs should keep tolerating fallback. |
 | `7` | `interrupted` | `run` was stopped by `SIGINT`, `SIGTERM` or `SIGHUP`. Finished mutants are in the checkpoint, a report marked partial was written when any mutant had a result, and the exact resume command was printed. Never `0`: the plan was not fully measured. |
+| `8` | `infrastructureDominated` | `run` finished and wrote its reports, but more than 10% of the mutants it attempted (everything except `skipped`) ended as `infrastructureFailure`, so the score describes only the few that reached a test. See [Runs dominated by infrastructure results](#runs-dominated-by-infrastructure-results). |
 
 `MutantKitExit.onFailure` is the one place that maps an uncaught Swift error
 to `operationalError` explicitly, so a plain file-I/O or JSON-decode failure
@@ -27,6 +28,27 @@ that reaches the top of a command doesn't fall through to
 `ArgumentParser`'s own default failure exit code by accident. An error that
 already carries a deliberate `ExitCode` (any of the non-zero codes
 above) passes through unchanged.
+
+## Runs dominated by infrastructure results
+
+An `infrastructureFailure` result (toolchain, simulator, missing runtime) says nothing about the test
+suite, so it is excluded from every score denominator. One stray failure is noise; a run where most
+mutants never reached a test is not a measurement, and must not look green. One rule, applied by both
+`run` and `gate`:
+
+- **Summary.** Whenever a report has any infrastructure result, the console and CI summaries lead with
+  `N of M mutants (P%) ended as infrastructure failures` before the baseline and the scores, flagged as a
+  caution when the limit below is exceeded.
+- **Limit.** More than 10% of attempted mutants (`skipped` ones are not attempted). Exactly 10% passes.
+  The limit is fixed, not configurable.
+- **`run`** writes its reports and history as usual, prints the reason on stderr and exits `8`. It is checked
+  after integrity (`2`) and `--require-schemata` qualification (`6`), and before `--fail-on-survivors` (`3`).
+  Healthy runs and runs at or under the limit keep their exit code.
+- **`gate`** fails such a report with an `infrastructureResults` violation (exit `4`), even with no
+  thresholds configured, so a green gate never rests on a mostly-unmeasured run.
+- **Schemata runtime.** `run` with the `schemata` strategy checks the runtime before any sandbox, build or
+  mutant, and exits `1` with the remedy (use a released install, or set the override variable) when it is
+  missing or unusable. The `isolated` strategy needs no runtime.
 
 ## Interrupting `run`
 
@@ -138,6 +160,8 @@ Every diagnostic in `Sources/CLI` that is printed before a `throw ExitCode`
 goes to stderr; separate developer tools are not part of this contract. Treat
 "diagnostics to stderr" as a checked, call-site-verified invariant for this
 command's own diagnostics, not just an intended one.
+
+Unstructured stderr diagnostics share one lowercase prefix convention: `warning: ` and `error: ` (written through `StderrDiagnostics`); other lines are plain messages. Earlier builds printed the top-level failure and the run-abort line as `Error: ...`; scripts matching stderr text should match `error:` case-insensitively.
 
 ## `--json` vs. `--format agent`
 

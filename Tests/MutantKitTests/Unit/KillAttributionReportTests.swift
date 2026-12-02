@@ -31,7 +31,7 @@ struct KillAttributionReportTests {
     func checkpointedKillWithoutExecutionIsNotAKill() async throws {
         let point = try makeAnchoredPoint()
         let plan = makePlan(mutations: [point])
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("kill-attribution-\(UUID().uuidString).jsonl")
+        let url = TestTemp.root.appendingPathComponent("kill-attribution-\(UUID().uuidString).jsonl")
         defer { try? FileManager.default.removeItem(at: url) }
         let withExecution = makeObservations(point: point, outcome: .killedByAssertion, planID: plan.planID, workUnitID: plan.workUnitID)
         let stripped = MutationObservations(
@@ -55,7 +55,7 @@ struct KillAttributionReportTests {
     }
 
     private func cacheFixture() throws -> CacheFixture {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("kill-attribution-cache-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("kill-attribution-cache-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return CacheFixture(cache: MutationResultCache(root: root, policy: .permissive), root: root, point: try makeAnchoredPoint())
     }

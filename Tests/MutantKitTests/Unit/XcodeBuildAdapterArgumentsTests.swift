@@ -233,9 +233,9 @@ struct DiagnosticsDerivedDataTests {
     /// often the only check that actually ran against this exact workspace.
     @Test("A relative path that resolves outside the workspace through a symlink is reported as unsafe")
     func symlinkEscapingPathIsWarned() throws {
-        let workspace = FileManager.default.temporaryDirectory
+        let workspace = TestTemp.root
             .appendingPathComponent("MutantKit-DiagnosticsDerivedDataTests-\(UUID().uuidString)")
-        let outsideTarget = FileManager.default.temporaryDirectory
+        let outsideTarget = TestTemp.root
             .appendingPathComponent("MutantKit-DiagnosticsDerivedDataTests-outside-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: outsideTarget, withIntermediateDirectories: true)

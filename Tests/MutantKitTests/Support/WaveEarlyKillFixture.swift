@@ -28,7 +28,7 @@ struct WaveEarlyKillFixture {
     )
 
     static func makeTempDir(prefix: String) -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+        TestTemp.root.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
     }
 
     /// `count` independent bool-literal mutation sites, one per line — each
@@ -271,7 +271,8 @@ actor SpyWaveAdapter: TestSelecting, BatchTestable {
     }
 
     func measurePerTestCoverage(
-        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double
+        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double,
+        scope: Set<String>?, baselineTestDurations: [String: Double]?
     ) async -> PerTestCoverageMap? {
         perTestCoverage
     }

@@ -53,7 +53,7 @@ struct ReportReverificationResultWorkUnitTests {
         #expect(report.evidenceArchive == nil)
         #expect(identity(checks) == [.fail])
         #expect(!checks.passed)
-        let verifyRun = VerifyRunCommand.evaluate(report: report, plan: plan, root: FileManager.default.temporaryDirectory)
+        let verifyRun = VerifyRunCommand.evaluate(report: report, plan: plan, root: TestTemp.root)
         #expect(verifyRun.checks.filter { $0.name == "result.identity" }.map(\.status) == [.fail])
     }
 

@@ -6,7 +6,7 @@ import Testing
 @Suite("ProjectContainerLocator: one deterministic answer per directory")
 struct ProjectContainerLocatorTests {
     private func makeDirectory(_ entries: [String]) throws -> URL {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("locator-\(UUID().uuidString)")
+        let directory = TestTemp.root.appendingPathComponent("locator-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for entry in entries {
             try FileManager.default.createDirectory(
@@ -36,7 +36,7 @@ struct ProjectContainerLocatorTests {
 
     @Test("An unreadable directory is an error, not an empty one")
     func unreadable() {
-        let missing = FileManager.default.temporaryDirectory.appendingPathComponent("missing-\(UUID().uuidString)")
+        let missing = TestTemp.root.appendingPathComponent("missing-\(UUID().uuidString)")
         #expect(throws: ProjectContainerLocator.Failure.self) { try ProjectContainerLocator.workspace(in: missing) }
     }
 
@@ -59,7 +59,7 @@ struct ProjectContainerLocatorTests {
 struct ProjectContainerLocatorCandidateTests {
     @Test("A plain file or AppleDouble shadow with the extension does not make a directory ambiguous")
     func strayFilesIgnored() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("locator-\(UUID().uuidString)")
+        let directory = TestTemp.root.appendingPathComponent("locator-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(
             at: directory.appendingPathComponent("App.xcodeproj"), withIntermediateDirectories: true

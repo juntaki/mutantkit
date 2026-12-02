@@ -234,7 +234,7 @@ struct ExitCodeConsistencyTests {
     """
 
     private func makeScratchDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("MutantKit-ExitCodeConsistencyTests-\(UUID().uuidString)")
+        let url = TestTemp.root.appendingPathComponent("MutantKit-ExitCodeConsistencyTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }

@@ -12,6 +12,10 @@ extension SchemataMutationRunner {
     /// `MutationRunner.BaselineContext` uses.
     struct BaselineEstablishment {
         let record: BaselineRecord
+        /// What each test took in the baseline run, when the adapter recorded it.
+        let testDurations: [String: Double]?
+        /// Shared with the isolated passes of the same run when the baseline was established once for both.
+        var retiredNarrowedLimits = RetiredNarrowedLimits()
         let perTestCoverage: PerTestCoverageMap?
         /// The aggregate "was this line ever executed at all" map — distinct
         /// from `perTestCoverage`'s "which tests cover it" attribution, the
@@ -37,7 +41,12 @@ extension SchemataMutationRunner {
             case let .failed(record, diagnosis):
                 throw RunError.baselineDidNotPass(record: record, diagnosis: diagnosis)
             case let .established(shared):
-                return BaselineEstablishment(record: shared.record, perTestCoverage: shared.perTestCoverage, coverage: shared.coverage)
+                var established = BaselineEstablishment(
+                    record: shared.record, testDurations: shared.testDurations,
+                    perTestCoverage: shared.perTestCoverage, coverage: shared.coverage
+                )
+                established.retiredNarrowedLimits = shared.retiredNarrowedLimits
+                return established
             }
         }
 
@@ -45,7 +54,10 @@ extension SchemataMutationRunner {
         let spanStart = GateTimingRecorder.shared.now()
         let sandbox = try await session.workspaces.createSandbox(id: "schemata-baseline")
         do {
-            let established = try await establishBaseline(in: sandbox.workspaceRoot, startedAt: started)
+            // Nothing else runs beside the baseline, so it gets every core, not a worker's share.
+            let established = try await JobBudget.withConcurrency(1) {
+                try await establishBaseline(in: sandbox.workspaceRoot, startedAt: started)
+            }
             try? await session.workspaces.destroySandbox(sandbox)
             await GateTimingRecorder.shared.record("schemata.baseline.total", start: spanStart)
             return established
@@ -118,14 +130,17 @@ extension SchemataMutationRunner {
         var perTestCoverage: PerTestCoverageMap?
         if selectCoveringTests {
             let coverageSpanStart = GateTimingRecorder.shared.now()
-            if let key = session.coverageCacheKey, let cached = await session.coverageCache?.load(key) {
+            let scope = Set(points.values.map(\.file))
+            let cacheKey = session.coverageCacheKey?.scoped(to: scope)
+            if let key = cacheKey, let cached = await session.coverageCache?.load(key) {
                 perTestCoverage = cached
                 await GateTimingRecorder.shared.record("schemata.coverage.cacheHit", start: coverageSpanStart)
             } else if let selecting = selectingTest {
                 perTestCoverage = await selecting.measurePerTestCoverage(
-                    artifact: artifact, in: sandbox, timeoutSeconds: TimeoutController(settings: timeouts).baselineLimitSeconds
+                    artifact: artifact, in: sandbox, timeoutSeconds: TimeoutController(settings: timeouts).baselineLimitSeconds,
+                    scope: scope, baselineTestDurations: run.testDurations
                 )
-                if let measured = perTestCoverage, let key = session.coverageCacheKey {
+                if let measured = perTestCoverage, let key = cacheKey, !Task.isCancelled {
                     await session.coverageCache?.storeUnlessRunAborted(measured, for: key)
                 }
                 await GateTimingRecorder.shared.record("schemata.coverage.measured", start: coverageSpanStart)
@@ -145,7 +160,8 @@ extension SchemataMutationRunner {
         // answer the uncovered question" as the one value every caller
         // already handles.
         return BaselineEstablishment(
-            record: record, perTestCoverage: perTestCoverage, coverage: perTestCoverage.flatMap { $0.aggregate() }
+            record: record, testDurations: run.testDurations,
+            perTestCoverage: perTestCoverage, coverage: perTestCoverage.flatMap { $0.aggregate() }
         )
     }
 }

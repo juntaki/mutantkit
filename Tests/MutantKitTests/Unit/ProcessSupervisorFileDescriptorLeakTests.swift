@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#else
+    import Glibc
+#endif
 import Foundation
 @testable import MutationExecution
 import Testing
@@ -65,7 +69,11 @@ struct ProcessSupervisorFileDescriptorLeakTests {
     /// the way `ProcessSupervisor.runBlocking` spawns the process it
     /// actually wants to read from — real `posix_spawn`, no shell.
     private func spawnEcho(message: String, pipeWriteEnd: Int32) -> pid_t {
-        var fileActions: posix_spawn_file_actions_t?
+        #if canImport(Darwin)
+            var fileActions: posix_spawn_file_actions_t?
+        #else
+            var fileActions = posix_spawn_file_actions_t()
+        #endif
         posix_spawn_file_actions_init(&fileActions)
         defer { posix_spawn_file_actions_destroy(&fileActions) }
         posix_spawn_file_actions_adddup2(&fileActions, pipeWriteEnd, STDOUT_FILENO)

@@ -428,6 +428,19 @@ public protocol SchemataTestable: TestAdapter {
     ) async throws -> TestRunResult
 }
 
+/// A `SchemataTestable` whose `runSchemataToken` gives the same result in a byte-for-byte (copy-on-write) clone of
+/// the built chunk workspace as in the workspace itself, so one chunk build can serve several concurrent test
+/// runs, each in its own clone (`SchemataMutationRunner`'s entry lanes). Nothing a run needs may be located through
+/// an absolute path into the original workspace (`BuildArtifact` fields included); a run writes only below the
+/// `workspace` it is given. SwiftPM satisfies this (`swift test --skip-build` and the direct test-bundle launch
+/// read the package and `.build` relative to the workspace); an `.xctestrun`-based Xcode run does not yet
+/// (simulator lease and `__TESTROOT__` handling), so it does not conform and its chunks keep running one entry at
+/// a time.
+public protocol SchemataClonedWorkspaceTestable: SchemataTestable {
+    /// Whether this configuration may run in clones. A conforming adapter can still say no.
+    var runsSchemataTokensInClonedWorkspaces: Bool { get }
+}
+
 /// One already-built schemata token's slot in a batched test run — the
 /// schemata counterpart to `BatchMutantItem`. No `artifact` field: unlike
 /// isolated mode, every token in a schemata chunk shares the *same* build
@@ -526,6 +539,15 @@ public protocol CoverageMeasuring: TestAdapter {
     /// were not conformed to at all: no mutant is classified `.noCoverage` on
     /// the basis of missing data.
     func readCoverage(in workspace: URL, projectRoot: URL) async -> CoverageMap?
+
+    /// Whether `readCoverage` still answers for the whole baseline after a per-test coverage pass ran in the
+    /// same workspace. An adapter whose per-test runs write into the output `readCoverage` reads (SwiftPM's
+    /// shared codecov directory) answers `false`: what it would read is the last unit's measurement.
+    var readCoverageSurvivesPerTestPass: Bool { get }
+}
+
+public extension CoverageMeasuring {
+    var readCoverageSurvivesPerTestPass: Bool { true }
 }
 
 /// An adapter that can attribute baseline coverage to individual tests, and
@@ -550,10 +572,21 @@ public protocol TestSelecting: TestAdapter {
     /// attribution could be produced (as `CoverageMeasuring.readCoverage`
     /// does), which the runner treats as if this protocol were not
     /// conformed to at all.
+    ///
+    /// - Parameter scope: the repository-relative files the run mutates, or `nil` for the whole
+    ///   package. Only these files are ever asked about the returned map (a mutant's selection is
+    ///   `testsCovering(file:line:)` of its own file), so an adapter may measure them alone, and
+    ///   must attribute them exactly as a whole-package pass would: for every line of a scope
+    ///   file, the same covering tests. Coverage of other files may be absent from the result.
+    ///   An adapter that cannot scope ignores it and measures everything.
+    /// - Parameter baselineTestDurations: what each test took in the baseline run (`classname/name` ->
+    ///   seconds), when it recorded them. Only a hint for the order units are dispatched in; it never
+    ///   changes what is measured, and an adapter that does not dispatch concurrently ignores it.
     func measurePerTestCoverage(
         artifact: BuildArtifact,
         in workspace: URL,
-        timeoutSeconds: Double
+        timeoutSeconds: Double,
+        scope: Set<String>?, baselineTestDurations: [String: Double]?
     ) async -> PerTestCoverageMap?
 
     /// `TestAdapter.runMutant`, parameterised by which tests to run.

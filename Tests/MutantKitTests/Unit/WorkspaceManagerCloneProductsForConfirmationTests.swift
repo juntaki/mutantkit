@@ -20,7 +20,7 @@ struct WorkspaceManagerCloneProductsForConfirmationTests {
     private let scratchRoot: URL = Self.makeTempDir(prefix: "mutantkit-confirm-clone-scratch")
 
     private static func makeTempDir(prefix: String) -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+        TestTemp.root.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
     }
 
     /// A products directory shaped like a real SwiftPM `.build/<triple>

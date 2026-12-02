@@ -64,7 +64,9 @@ extension XcodeBuildAdapter: TestSelecting {
     public func measurePerTestCoverage(
         artifact: BuildArtifact,
         in workspace: URL,
-        timeoutSeconds: Double
+        timeoutSeconds: Double,
+        // Attributes every test per test, whatever the files: this adapter does not scope.
+        scope _: Set<String>?, baselineTestDurations _: [String: Double]?
     ) async -> PerTestCoverageMap? {
         await PerTestCoverageProfileAttempt.resolve(
             fast: { await measurePerTestCoverageFast(artifact: artifact, in: workspace, timeoutSeconds: timeoutSeconds) },
@@ -77,7 +79,7 @@ extension XcodeBuildAdapter: TestSelecting {
         in workspace: URL,
         timeoutSeconds: Double
     ) async -> PerTestCoverageProfileAttempt {
-        .unavailable(reason: "no fast per-test coverage backend is implemented yet")
+        .noFastBackend
     }
 
     /// Runs every test the baseline bundle reports, one at a time, against
@@ -118,7 +120,7 @@ extension XcodeBuildAdapter: TestSelecting {
         timeoutSeconds: Double
     ) async -> PerTestCoverageMap? {
         let baselineBundle = resultBundlePath(in: workspace, label: "baseline")
-        let inventory = await Self.enumerateTestIdentifiers(inBundle: baselineBundle)
+        let inventory = await Self.enumerateTestIdentifiers(inBundle: baselineBundle, tool: resultReader.tool)
             .reconciled(withConfiguredTargets: configuration.tests.targets)
         // An unproven inventory is no attribution at all (whole-suite fallback), never a narrower one.
         guard let proven = inventory.tests else { return nil }
@@ -161,7 +163,7 @@ extension XcodeBuildAdapter: TestSelecting {
     /// tracking is needed; only the trailing `()` is stripped.
     static func enumerateTestIdentifiers(
         inBundle bundle: URL,
-        tool: ScaledReadOnlyTool = .hostLoadScaled(name: "xcresulttool", baseSeconds: 120)
+        tool: ScaledReadOnlyTool = .hostLoadScaled(name: "xcresulttool", baseSeconds: ToolBudgets.readOnlyToolSeconds)
     ) async -> TestInventory {
         guard FileManager.default.fileExists(atPath: bundle.path) else {
             return .unknown(.enumerationFailed("baseline result bundle is missing"))

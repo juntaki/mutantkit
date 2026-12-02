@@ -84,8 +84,8 @@ public enum SwiftPMTargetResolver {
         let result: ProcessResult
         do {
             result = try await ProcessSupervisor.run(
-                executable: ToolPaths.xcrun,
-                arguments: ["swift", "package", "describe", "--type", "json"],
+                executable: ToolPaths.swift.executable,
+                arguments: ToolPaths.swift.arguments(["package", "describe", "--type", "json"]),
                 workingDirectory: projectRoot,
                 timeoutSeconds: timeoutSeconds
             )
@@ -93,7 +93,7 @@ public enum SwiftPMTargetResolver {
             throw ResolutionError.describeFailed(diagnosis: "\(error)")
         }
         guard result.succeededWithCompleteOutput else {
-            throw ResolutionError.describeFailed(diagnosis: result.failureDiagnosis)
+            throw ResolutionError.describeFailed(diagnosis: result.failureDiagnosis())
         }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -117,7 +117,7 @@ public enum SwiftPMTargetResolver {
     /// `packageRelativePath` is where that directory sits below the real project root, so the keys
     /// stay project-root-relative for a package configured below it (`project.path`).
     public static func resolveTargetInfo(
-        projectRoot: URL, packageRelativePath: String = "", timeoutSeconds: Double = 120
+        projectRoot: URL, packageRelativePath: String = "", timeoutSeconds: Double = ToolBudgets.readOnlyToolSeconds
     ) async throws -> [String: [SchemataTargetInfo]] {
         let decoded = try await describe(projectRoot: projectRoot, timeoutSeconds: timeoutSeconds)
         return Self.targetInfo(from: decoded, projectRoot: projectRoot, packageRelativePath: packageRelativePath)
@@ -126,7 +126,7 @@ public enum SwiftPMTargetResolver {
     /// `resolveTargetInfo` for the package `invocation` resolved: the one build, planning and
     /// classification all describe.
     public static func resolveTargetInfo(
-        in invocation: ResolvedInvocationContext, timeoutSeconds: Double = 120
+        in invocation: ResolvedInvocationContext, timeoutSeconds: Double = ToolBudgets.readOnlyToolSeconds
     ) async throws -> [String: [SchemataTargetInfo]] {
         // Only a host package is built from `project.path`; an Apple-platform package is built by
         // `xcodebuild` from the project root, so it is described there.
@@ -173,7 +173,9 @@ public enum SwiftPMTargetResolver {
     /// built image a compilation unit's target ends up in, by graph
     /// reachability rather than by matching a discovered bundle's filename
     /// against a target name.
-    public static func resolveDependencyGraph(projectRoot: URL, timeoutSeconds: Double = 120) async throws -> SwiftPMDependencyGraph {
+    public static func resolveDependencyGraph(
+        projectRoot: URL, timeoutSeconds: Double = ToolBudgets.readOnlyToolSeconds
+    ) async throws -> SwiftPMDependencyGraph {
         let decoded = try await describe(projectRoot: projectRoot, timeoutSeconds: timeoutSeconds)
         return Self.dependencyGraph(from: decoded, projectRoot: projectRoot)
     }

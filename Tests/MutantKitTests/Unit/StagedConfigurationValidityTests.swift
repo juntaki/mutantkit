@@ -318,7 +318,7 @@ struct StagedConfigurationValidityTests {
 
     /// nil when valid; otherwise the loader error or the validator's errors.
     private static func failure(of sample: Sample) -> String? {
-        let root = sample.projectRoot ?? FileManager.default.temporaryDirectory
+        let root = sample.projectRoot ?? TestTemp.root
         do {
             let configuration = try ConfigurationLoader.parse(sample.yaml, environment: sample.environment)
             let errors = ConfigurationValidator.validate(configuration, projectRoot: root)

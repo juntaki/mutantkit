@@ -170,7 +170,7 @@ struct MutationEvidenceAssembler: Sendable {
             // `RunReport.operationalIssues` (for a reader of `report.json`
             // afterward) is worth more than either alone.
             let diagnosis = "checkpoint write failed for \(point.id): \(error)"
-            FileHandle.standardError.write(Data("warning: \(diagnosis)\n".utf8))
+            StderrDiagnostics.warning("\(diagnosis)")
             await operationalIssues.append(
                 OperationalIssue(severity: .warning, kind: .checkpointWriteFailed, mutationID: point.id, diagnosis: diagnosis)
             )
@@ -183,7 +183,7 @@ struct MutationEvidenceAssembler: Sendable {
                 for: MutationResultCache.Key(mutationID: point.id, contextDigest: resultCacheDigest)
             )
         }
-        await progress?.recordCompletion(outcome: result.outcome)
+        await progress?.recordCompletion(outcome: result.outcome, id: result.id.rawValue)
         return result
     }
 
@@ -264,7 +264,7 @@ struct MutationEvidenceAssembler: Sendable {
             return try artifactStore.publish(url, mutationID: point.id.rawValue, label: label, moveSource: move)
         } catch {
             let diagnosis = "result artifact for \(point.id) was not preserved: \(error)"
-            FileHandle.standardError.write(Data("warning: \(diagnosis)\n".utf8))
+            StderrDiagnostics.warning("\(diagnosis)")
             await operationalIssues.append(
                 OperationalIssue(severity: .warning, kind: .resultArtifactNotPreserved, mutationID: point.id, diagnosis: diagnosis)
             )

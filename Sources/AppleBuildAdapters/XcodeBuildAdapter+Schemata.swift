@@ -41,7 +41,7 @@ extension XcodeBuildAdapter: SchemataBuildable {
             projectArguments: invocationShape.projectArguments(in: workspace), scheme: try await resolveScheme(in: workspace),
             destination: DestinationResolver.buildSettingsDestination(for: destination()),
             derivedDataPath: invocationShape.derivedDataPath(in: workspace), workspace: workspace,
-            timeoutSeconds: configuration.timeouts.baselineSeconds
+            tool: XcodeTargetResolver.showBuildSettingsTool(baseSeconds: configuration.timeouts.baselineSeconds)
         )
         let targetsByName = Dictionary(grouping: units, by: \.buildTarget.targetName)
 

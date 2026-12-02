@@ -23,7 +23,7 @@ struct PostAwaitCancellationGuardCompileViabilityAcceptanceTests {
     /// acceptance suites: definite-initialization and missing-return
     /// diagnostics only surface at a later compiler phase.
     private func compiles(_ source: String) throws -> (succeeded: Bool, output: String) {
-        let file = FileManager.default.temporaryDirectory
+        let file = TestTemp.root
             .appendingPathComponent("post-await-cancellation-guard-compile-viability-\(UUID().uuidString).swift")
         try Data(source.utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }

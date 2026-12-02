@@ -11,7 +11,7 @@ import Testing
 @Suite("ProcessSupervisor: stall watchdog (Gate 3 Phase H10)", .subprocessExclusive)
 struct ProcessSupervisorStallDetectionTests {
     private func progressFilePath(_ label: String) -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-stall-\(label)-\(UUID().uuidString)")
+        TestTemp.root.appendingPathComponent("mutantkit-stall-\(label)-\(UUID().uuidString)")
     }
 
     // MARK: - Ordinary caller (stallDetection: nil, the default) is unaffected
@@ -20,7 +20,7 @@ struct ProcessSupervisorStallDetectionTests {
     func ordinaryCallerWithoutStallDetectionIsUnaffected() async throws {
         let result = try await ProcessSupervisor.run(
             executable: "/bin/sh", arguments: ["-c", "exit 0"],
-            workingDirectory: FileManager.default.temporaryDirectory, timeoutSeconds: 5
+            workingDirectory: TestTemp.root, timeoutSeconds: 5
         )
         #expect(result.succeeded)
         #expect(!result.timedOut)
@@ -66,7 +66,7 @@ struct ProcessSupervisorStallDetectionTests {
         """
         let result = try await ProcessSupervisor.run(
             executable: "/bin/sh", arguments: ["-c", script],
-            workingDirectory: FileManager.default.temporaryDirectory, timeoutSeconds: 60,
+            workingDirectory: TestTemp.root, timeoutSeconds: 60,
             stallDetection: StallDetection(progressFilePath: path, stallTimeoutSeconds: 3, checkIntervalSeconds: 0.1)
         )
         #expect(result.succeeded, "diagnosis: exitCode=\(result.exitCode) timedOut=\(result.timedOut) signal=\(String(describing: result.terminatingSignal))")
@@ -95,7 +95,7 @@ struct ProcessSupervisorStallDetectionTests {
         // not something to precisely engineer away.
         let result = try await ProcessSupervisor.run(
             executable: "/bin/sh", arguments: ["-c", "sleep 30"],
-            workingDirectory: FileManager.default.temporaryDirectory, timeoutSeconds: 60,
+            workingDirectory: TestTemp.root, timeoutSeconds: 60,
             // Small on purpose — this test isolates stall *detection* speed
             // from termination *grace-period* timing (its own dedicated
             // test below), not the default 5s a caller who cares about the
@@ -121,13 +121,13 @@ struct ProcessSupervisorStallDetectionTests {
 
         let stalled = try await ProcessSupervisor.run(
             executable: "/bin/sh", arguments: ["-c", "sleep 30"],
-            workingDirectory: FileManager.default.temporaryDirectory, timeoutSeconds: 60,
+            workingDirectory: TestTemp.root, timeoutSeconds: 60,
             terminationGracePeriodSeconds: 0.2,
             stallDetection: StallDetection(progressFilePath: path, stallTimeoutSeconds: 0.2, checkIntervalSeconds: 0.05)
         )
         let absoluteTimeout = try await ProcessSupervisor.run(
             executable: "/bin/sh", arguments: ["-c", "sleep 30"],
-            workingDirectory: FileManager.default.temporaryDirectory, timeoutSeconds: 0.2,
+            workingDirectory: TestTemp.root, timeoutSeconds: 0.2,
             terminationGracePeriodSeconds: 0.2
         )
         #expect(stalled.timedOut == absoluteTimeout.timedOut)
@@ -146,7 +146,7 @@ struct ProcessSupervisorStallDetectionTests {
         let started = Date()
         let result = try await ProcessSupervisor.run(
             executable: "/bin/sh", arguments: ["-c", "sleep 30"],
-            workingDirectory: FileManager.default.temporaryDirectory, timeoutSeconds: 0.3,
+            workingDirectory: TestTemp.root, timeoutSeconds: 0.3,
             terminationGracePeriodSeconds: 0.2,
             // Larger than timeoutSeconds — if this ever became the
             // controlling deadline instead of timeoutSeconds, this test
@@ -175,7 +175,7 @@ struct ProcessSupervisorStallDetectionTests {
         let started = Date()
         let result = try await ProcessSupervisor.run(
             executable: "/bin/sh", arguments: ["-c", script],
-            workingDirectory: FileManager.default.temporaryDirectory, timeoutSeconds: 60,
+            workingDirectory: TestTemp.root, timeoutSeconds: 60,
             terminationGracePeriodSeconds: 1,
             stallDetection: StallDetection(progressFilePath: path, stallTimeoutSeconds: 0.2, checkIntervalSeconds: 0.05)
         )

@@ -1,16 +1,43 @@
+#if !defined(__APPLE__) && !defined(_GNU_SOURCE)
+// glibc declares dladdr/Dl_info and dl_iterate_phdr only under _GNU_SOURCE.
+#define _GNU_SOURCE
+#endif
+
 #include "mutantkit_protocol_v3.h"
 
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <inttypes.h>
-#include <libkern/OSByteOrder.h>
-#include <mach-o/loader.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#if defined(__APPLE__)
+#include <mach-o/loader.h>
+#else
+#include <elf.h>
+#include <link.h>
+#endif
+
+// Host -> big-endian conversion. Apple's libkern spelling is kept verbatim on
+// Apple platforms (so the emitted bytes there are exactly what they always
+// were); other POSIX systems (glibc, musl) provide the same operation as
+// htobe16/32/64 in <endian.h>. Both take and return the unsigned type of their
+// width, and both are the identity on a big-endian host.
+#if defined(__APPLE__)
+#include <libkern/OSByteOrder.h>
+#define MUTANTKIT_V3_HOST_TO_BIG16(value) OSSwapHostToBigInt16(value)
+#define MUTANTKIT_V3_HOST_TO_BIG32(value) OSSwapHostToBigInt32(value)
+#define MUTANTKIT_V3_HOST_TO_BIG64(value) OSSwapHostToBigInt64(value)
+#else
+#include <endian.h>
+#define MUTANTKIT_V3_HOST_TO_BIG16(value) htobe16(value)
+#define MUTANTKIT_V3_HOST_TO_BIG32(value) htobe32(value)
+#define MUTANTKIT_V3_HOST_TO_BIG64(value) htobe64(value)
+#endif
 
 struct mutantkit_unit_descriptor_v3 {
     bool valid;
@@ -89,6 +116,7 @@ static void mutantkit_v3_parse_environment(void) {
 
 // MARK: - Per-compilation-unit image identity
 
+#if defined(__APPLE__)
 /// Walks `header`'s load commands for `LC_UUID` and copies its 16 raw
 /// bytes into `out`. Returns `false` if `header` is not a 64-bit Mach-O
 /// image this runtime recognizes, or no `LC_UUID` command is present (an
@@ -116,6 +144,101 @@ static bool mutantkit_v3_uuid_from_header(const struct mach_header_64 *header, u
     }
     return false;
 }
+#endif
+
+// MARK: ELF (Linux): the GNU build-id note
+
+/// The image identity an ELF image carries: the first `MUTANTKIT_V3_UUID_SIZE` bytes of its GNU build-id note
+/// (`NT_GNU_BUILD_ID`, owner "GNU"). This is the rule `SchemataImageIdentity` states on the Swift side, and the
+/// two must produce the same bytes from the same note (`SchemataImageIdentityVectors`).
+///
+/// `notes`/`length` are one `PT_NOTE` segment's bytes. Returns `true` and writes 16 bytes only when exactly
+/// one build-id note is present and its descriptor has at least 16 bytes. A short or absent build-id, a
+/// second build-id note, or a malformed note table is `false`, never a padded or guessed identity.
+/// Notes are padded to 4 bytes (what GNU ld, gold and lld write for build-id notes).
+bool mutantkit_v3_uuid_from_gnu_notes(const uint8_t *notes, size_t length, uint8_t *out) {
+    bool found = false;
+    size_t offset = 0;
+    while (length - offset >= 12) {
+        uint32_t name_size, desc_size, type;
+        memcpy(&name_size, notes + offset, 4);
+        memcpy(&desc_size, notes + offset + 4, 4);
+        memcpy(&type, notes + offset + 8, 4);
+        offset += 12;
+        size_t name_padded = ((size_t)name_size + 3U) & ~(size_t)3U;
+        size_t desc_padded = ((size_t)desc_size + 3U) & ~(size_t)3U;
+        if (name_padded < name_size || desc_padded < desc_size || name_padded > length - offset
+            || desc_padded > length - offset - name_padded) {
+            return false;
+        }
+        const uint8_t *name = notes + offset;
+        const uint8_t *desc = notes + offset + name_padded;
+        if (type == 3U /* NT_GNU_BUILD_ID */ && name_size == 4U && memcmp(name, "GNU\0", 4) == 0) {
+            if (found || desc_size < MUTANTKIT_V3_UUID_SIZE) {
+                return false;
+            }
+            memcpy(out, desc, MUTANTKIT_V3_UUID_SIZE);
+            found = true;
+        }
+        offset += name_padded + desc_padded;
+    }
+    return found;
+}
+
+#if !defined(__APPLE__)
+typedef struct {
+    uintptr_t address;
+    uint8_t *out;
+    bool object_found;
+    bool identity_found;
+    bool ambiguous;
+} mutantkit_v3_elf_lookup_t;
+
+/// Finds the loaded object containing `lookup->address` and reads its build-id from its `PT_NOTE` segments.
+/// Several `PT_NOTE` segments holding a build-id each make the object ambiguous (refused).
+static int mutantkit_v3_elf_callback(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    mutantkit_v3_elf_lookup_t *lookup = (mutantkit_v3_elf_lookup_t *)data;
+    bool contains = false;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr) *phdr = &info->dlpi_phdr[i];
+        if (phdr->p_type != PT_LOAD) {
+            continue;
+        }
+        uintptr_t start = (uintptr_t)info->dlpi_addr + (uintptr_t)phdr->p_vaddr;
+        if (lookup->address >= start && lookup->address - start < (uintptr_t)phdr->p_memsz) {
+            contains = true;
+            break;
+        }
+    }
+    if (!contains) {
+        return 0;
+    }
+    lookup->object_found = true;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr) *phdr = &info->dlpi_phdr[i];
+        if (phdr->p_type != PT_NOTE) {
+            continue;
+        }
+        uint8_t candidate[MUTANTKIT_V3_UUID_SIZE];
+        const uint8_t *notes = (const uint8_t *)((uintptr_t)info->dlpi_addr + (uintptr_t)phdr->p_vaddr);
+        if (mutantkit_v3_uuid_from_gnu_notes(notes, (size_t)phdr->p_memsz, candidate)) {
+            if (lookup->identity_found) {
+                lookup->ambiguous = true;
+            }
+            memcpy(lookup->out, candidate, MUTANTKIT_V3_UUID_SIZE);
+            lookup->identity_found = true;
+        }
+    }
+    return 1; // stop: this is the object
+}
+
+static bool mutantkit_v3_uuid_from_address(const void *address, uint8_t *out) {
+    mutantkit_v3_elf_lookup_t lookup = {.address = (uintptr_t)address, .out = out};
+    dl_iterate_phdr(mutantkit_v3_elf_callback, &lookup);
+    return lookup.object_found && lookup.identity_found && !lookup.ambiguous;
+}
+#endif
 
 // MARK: - Transcript writing
 
@@ -138,19 +261,19 @@ static void mutantkit_v3_write_record(
 
     mutantkit_event_record_v3_t record;
     memset(&record, 0, sizeof(record));
-    record.magic_be = OSSwapHostToBigInt32(MUTANTKIT_V3_MAGIC);
-    record.record_size_be = OSSwapHostToBigInt16((uint16_t)sizeof(record));
-    record.protocol_version_be = OSSwapHostToBigInt16((uint16_t)MUTANTKIT_V3_PROTOCOL_VERSION);
+    record.magic_be = MUTANTKIT_V3_HOST_TO_BIG32(MUTANTKIT_V3_MAGIC);
+    record.record_size_be = MUTANTKIT_V3_HOST_TO_BIG16((uint16_t)sizeof(record));
+    record.protocol_version_be = MUTANTKIT_V3_HOST_TO_BIG16((uint16_t)MUTANTKIT_V3_PROTOCOL_VERSION);
     record.event_type = (uint8_t)event_type;
     memcpy(record.run_id, mutantkit_v3_environment.run_id, MUTANTKIT_V3_RUN_ID_SIZE);
     memcpy(record.source_embedding_id, descriptor->source_embedding_id, MUTANTKIT_V3_DIGEST_SIZE);
     memcpy(record.compilation_unit_id, descriptor->compilation_unit_id, MUTANTKIT_V3_DIGEST_SIZE);
-    record.namespace_be = OSSwapHostToBigInt64(namespace_value);
-    record.local_index_be = OSSwapHostToBigInt32(local_index);
-    record.process_id_be = OSSwapHostToBigInt32((int32_t)getpid());
-    record.sequence_be = OSSwapHostToBigInt64(atomic_fetch_add(&mutantkit_v3_sequence, 1) + 1);
+    record.namespace_be = MUTANTKIT_V3_HOST_TO_BIG64(namespace_value);
+    record.local_index_be = MUTANTKIT_V3_HOST_TO_BIG32(local_index);
+    record.process_id_be = MUTANTKIT_V3_HOST_TO_BIG32((int32_t)getpid());
+    record.sequence_be = MUTANTKIT_V3_HOST_TO_BIG64(atomic_fetch_add(&mutantkit_v3_sequence, 1) + 1);
     memcpy(record.image_uuid, descriptor->image_uuid, MUTANTKIT_V3_UUID_SIZE);
-    record.runtime_abi_be = OSSwapHostToBigInt32(MUTANTKIT_V3_RUNTIME_ABI_VERSION);
+    record.runtime_abi_be = MUTANTKIT_V3_HOST_TO_BIG32(MUTANTKIT_V3_RUNTIME_ABI_VERSION);
 
     // Owner-only: this file records per-run observability data (run ID,
     // PID, digests) with no reason to be group/other-readable.
@@ -195,12 +318,19 @@ const mutantkit_unit_descriptor_v3_t *mutantkit_register_unit_v3(
     // image the mutation site was actually compiled into" once more than
     // one image can be involved.
     void *caller = __builtin_return_address(0);
+#if defined(__APPLE__)
     Dl_info info;
     if (dladdr(caller, &info) == 0 || info.dli_fbase == NULL) {
         free(descriptor);
         return NULL;
     }
-    if (!mutantkit_v3_uuid_from_header((const struct mach_header_64 *)info.dli_fbase, descriptor->image_uuid)) {
+    bool have_identity = mutantkit_v3_uuid_from_header((const struct mach_header_64 *)info.dli_fbase, descriptor->image_uuid);
+#else
+    // `caller` itself, not `dladdr`'s base: the object is the one whose loaded segments contain the call site.
+    // `dladdr` is not consulted, since it fails in a static glibc executable that `dl_iterate_phdr` still describes.
+    bool have_identity = mutantkit_v3_uuid_from_address(caller, descriptor->image_uuid);
+#endif
+    if (!have_identity) {
         free(descriptor);
         return NULL;
     }

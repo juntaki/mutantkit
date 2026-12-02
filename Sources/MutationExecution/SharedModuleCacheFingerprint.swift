@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#else
+    import Glibc
+#endif
 import Dispatch
 import Foundation
 import MutationModel
@@ -115,35 +119,79 @@ public actor ToolchainCacheFingerprintProbe {
     /// `SharedModuleCacheFingerprintProbeTests` so the real-subprocess path
     /// can be pinned without going through the memoizing actor wrapper.
     static func probe(workingDirectory: URL) async -> SharedModuleCacheFingerprint {
-        async let swiftOutcome = firstLine(
-            of: "/usr/bin/xcrun", arguments: ["swift", "--version"], workingDirectory: workingDirectory
-        )
-        async let xcodeOutcome = firstLine(
-            of: "/usr/bin/xcodebuild", arguments: ["-version"], workingDirectory: workingDirectory
-        )
-        // `SwiftPackageMacOSAdapter` -- the only adapter this flag applies to
-        // (see `ExecutionSettings.sharedModuleCache`'s own doc comment) --
-        // only ever builds for the host, `macosx`, so that is the one SDK
-        // this probe resolves; matches `ToolchainProbe.buildSDKIdentity`'s
-        // own `xcrun --sdk <name> --show-sdk-version` shape for the
-        // equivalent platform.
-        async let sdkOutcome = firstLine(
-            of: "/usr/bin/xcrun", arguments: ["--sdk", "macosx", "--show-sdk-version"], workingDirectory: workingDirectory
-        )
-        // Named distinctly from the static `targetTriple(workingDirectory:)`
-        // function called on the right — deliberately, not merely by
-        // convention: an `async let name = name(...)` self-shadow is a real
-        // ambiguity risk worth avoiding outright rather than relying on
-        // Swift resolving it the intended way.
-        async let tripleOutcome = targetTriple(workingDirectory: workingDirectory)
-
-        return SharedModuleCacheFingerprint(
-            swiftVersion: resolvedValue(for: await swiftOutcome),
-            xcodeVersion: resolvedValue(for: await xcodeOutcome),
-            sdkVersion: resolvedValue(for: await sdkOutcome),
-            targetTriple: resolvedValue(for: await tripleOutcome)
-        )
+        #if canImport(Darwin)
+            return await probeApple(workingDirectory: workingDirectory)
+        #else
+            return await probeLinux(workingDirectory: workingDirectory)
+        #endif
     }
+
+    #if !canImport(Darwin)
+        /// Linux: the `swift` found on `PATH` is the toolchain that builds, so its version
+        /// and `-print-target-info` triple (which names the OS and architecture) identify the
+        /// cache. There is no Xcode or SDK version here; those two fields carry a fixed marker
+        /// instead of a probe, so a Linux fingerprint can never equal a macOS one.
+        private static func probeLinux(workingDirectory: URL) async -> SharedModuleCacheFingerprint {
+            guard let swift = executableOnPath("swift") else {
+                return SharedModuleCacheFingerprint(
+                    swiftVersion: resolvedValue(for: .notPresent), xcodeVersion: "not-applicable-linux",
+                    sdkVersion: "not-applicable-linux", targetTriple: resolvedValue(for: .notPresent)
+                )
+            }
+            async let swiftOutcome = firstLine(of: swift, arguments: ["--version"], workingDirectory: workingDirectory)
+            async let tripleOutcome = targetTriple(executable: swift, arguments: ["-print-target-info"], workingDirectory: workingDirectory)
+            return SharedModuleCacheFingerprint(
+                swiftVersion: resolvedValue(for: await swiftOutcome),
+                xcodeVersion: "not-applicable-linux",
+                sdkVersion: "not-applicable-linux",
+                targetTriple: resolvedValue(for: await tripleOutcome)
+            )
+        }
+
+        private static func executableOnPath(_ name: String) -> String? {
+            let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
+            for directory in path.split(separator: ":") where directory.hasPrefix("/") {
+                let candidate = "\(directory)/\(name)"
+                if FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
+            }
+            return nil
+        }
+    #endif
+
+    #if canImport(Darwin)
+        private static func probeApple(workingDirectory: URL) async -> SharedModuleCacheFingerprint {
+            async let swiftOutcome = firstLine(
+                of: "/usr/bin/xcrun", arguments: ["swift", "--version"], workingDirectory: workingDirectory
+            )
+            async let xcodeOutcome = firstLine(
+                of: "/usr/bin/xcodebuild", arguments: ["-version"], workingDirectory: workingDirectory
+            )
+            // `SwiftPackageMacOSAdapter` -- the only adapter this flag applies to
+            // (see `ExecutionSettings.sharedModuleCache`'s own doc comment) --
+            // only ever builds for the host, `macosx`, so that is the one SDK
+            // this probe resolves; matches `ToolchainProbe.buildSDKIdentity`'s
+            // own `xcrun --sdk <name> --show-sdk-version` shape for the
+            // equivalent platform.
+            async let sdkOutcome = firstLine(
+                of: "/usr/bin/xcrun", arguments: ["--sdk", "macosx", "--show-sdk-version"], workingDirectory: workingDirectory
+            )
+            // Named distinctly from the static `targetTriple(workingDirectory:)`
+            // function called on the right — deliberately, not merely by
+            // convention: an `async let name = name(...)` self-shadow is a real
+            // ambiguity risk worth avoiding outright rather than relying on
+            // Swift resolving it the intended way.
+            async let tripleOutcome = targetTriple(
+                executable: "/usr/bin/xcrun", arguments: ["swift", "-print-target-info"], workingDirectory: workingDirectory
+            )
+
+            return SharedModuleCacheFingerprint(
+                swiftVersion: resolvedValue(for: await swiftOutcome),
+                xcodeVersion: resolvedValue(for: await xcodeOutcome),
+                sdkVersion: resolvedValue(for: await sdkOutcome),
+                targetTriple: resolvedValue(for: await tripleOutcome)
+            )
+        }
+    #endif
 
     /// What a single probe subprocess (`swift --version`, `xcodebuild
     /// -version`, `xcrun --show-sdk-version`, `swift -print-target-info`)
@@ -209,7 +257,7 @@ public actor ToolchainCacheFingerprintProbe {
     private static func firstLine(of executable: String, arguments: [String], workingDirectory: URL) async -> ProbeOutcome {
         guard FileManager.default.isExecutableFile(atPath: executable) else { return .notPresent }
         guard let result = try? await ProcessSupervisor.run(
-            executable: executable, arguments: arguments, workingDirectory: workingDirectory, timeoutSeconds: 30
+            executable: executable, arguments: arguments, workingDirectory: workingDirectory, timeoutSeconds: ToolBudgets.quickProbeSeconds
         ), result.succeeded, result.outputComplete else { return .untrustworthy }
         guard let line = String(decoding: result.standardOutput, as: UTF8.self)
             .split(separator: "\n")
@@ -233,11 +281,11 @@ public actor ToolchainCacheFingerprintProbe {
     /// Confirmed live against this machine's real toolchain (not assumed):
     /// `xcrun swift -print-target-info` prints a JSON object with a top-level
     /// `"target"` object whose `"triple"` field is exactly this string.
-    private static func targetTriple(workingDirectory: URL) async -> ProbeOutcome {
-        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/xcrun") else { return .notPresent }
+    private static func targetTriple(executable: String, arguments: [String], workingDirectory: URL) async -> ProbeOutcome {
+        guard FileManager.default.isExecutableFile(atPath: executable) else { return .notPresent }
         guard let result = try? await ProcessSupervisor.run(
-            executable: "/usr/bin/xcrun", arguments: ["swift", "-print-target-info"],
-            workingDirectory: workingDirectory, timeoutSeconds: 30
+            executable: executable, arguments: arguments,
+            workingDirectory: workingDirectory, timeoutSeconds: ToolBudgets.quickProbeSeconds
         ), result.succeeded, result.outputComplete else { return .untrustworthy }
 
         guard let triple = Self.parseTargetTriple(fromTargetInfoJSON: result.standardOutput) else { return .untrustworthy }
@@ -322,10 +370,10 @@ public actor SharedModuleCacheNamespace {
     /// A lock file nobody holds that pairs with no cache directory is only collected once it is this
     /// old: an owner locks before it creates its directory, so a younger one may belong to a run that
     /// is between those two steps.
-    static let orphanLockGrace: TimeInterval = 600
+    static let orphanLockGrace: TimeInterval = ToolBudgets.orphanLockGraceSeconds
     /// A legacy un-owned directory is only removed once nothing in it changed for this long: an older
     /// binary building against it keeps writing, and such a binary cannot be asked whether it is alive.
-    static let legacyIdleThreshold: TimeInterval = 24 * 3600
+    static let legacyIdleThreshold: TimeInterval = ToolBudgets.legacyDirectoryIdleSeconds
 
     private let sweep: @Sendable (URL, URL) -> Void
 
@@ -473,13 +521,13 @@ public actor SharedModuleCacheNamespace {
         let root = lockRoot(under: scratchRoot).resolvingSymlinksInPath().standardizedFileURL
         let files = (try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         for file in files where file.pathExtension == "lock" && !knownLockPaths.contains(file.standardizedFileURL.path) {
-            let descriptor = file.path.withCString { Darwin.open($0, O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK) }
+            let descriptor = file.path.withCString { PlatformLibc.open($0, O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK) }
             guard descriptor >= 0 else { continue }
-            defer { Darwin.close(descriptor) }
+            defer { PlatformLibc.close(descriptor) }
             guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { continue }
             var status = stat()
             guard fstat(descriptor, &status) == 0 else { continue }
-            let modified = Date(timeIntervalSince1970: TimeInterval(status.st_mtimespec.tv_sec))
+            let modified = Date(timeIntervalSince1970: TimeInterval(status.modificationSeconds))
             guard now.timeIntervalSince(modified) > orphanLockGrace else { continue }
             // Unlink only the file we hold: the path must still name the inode we locked.
             var onDisk = stat()
@@ -524,7 +572,7 @@ public actor SharedModuleCacheNamespace {
     }
 
     private static func latestTimestamp(_ status: stat) -> Date {
-        let seconds = max(status.st_mtimespec.tv_sec, status.st_atimespec.tv_sec)
+        let seconds = max(status.modificationSeconds, status.accessSeconds)
         return Date(timeIntervalSince1970: TimeInterval(seconds))
     }
 
@@ -536,5 +584,24 @@ public actor SharedModuleCacheNamespace {
         if name == prefix { return true }
         let rest = name.dropFirst(prefix.count + 1)
         return name.hasPrefix(prefix + "-") && rest.count == 16 && rest.allSatisfy(\.isHexDigit)
+    }
+}
+
+private extension stat {
+    /// `st_mtimespec`/`st_atimespec` on Darwin, `st_mtim`/`st_atim` on Glibc.
+    var modificationSeconds: Int {
+        #if canImport(Darwin)
+            st_mtimespec.tv_sec
+        #else
+            st_mtim.tv_sec
+        #endif
+    }
+
+    var accessSeconds: Int {
+        #if canImport(Darwin)
+            st_atimespec.tv_sec
+        #else
+            st_atim.tv_sec
+        #endif
     }
 }

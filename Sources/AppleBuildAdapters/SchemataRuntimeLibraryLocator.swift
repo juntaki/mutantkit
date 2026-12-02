@@ -81,7 +81,7 @@ public enum SchemataRuntimeLibraryLocator {
 
     public enum LocatorError: Error, Equatable, CustomStringConvertible {
         /// The override directory has no `libMutantKitSchemataRuntime.a` in it
-        /// (`.macOS` — unchanged from V1's flat layout).
+        /// (a host build, `.macOS` or `.linux` — the flat layout).
         case libraryNotFound(directory: String)
         /// The override directory has no archive for `platform`. Distinct from
         /// `.libraryNotFound` so the message can name the script that produces it, and
@@ -205,10 +205,10 @@ public enum SchemataRuntimeLibraryLocator {
     private static func locateOverride(
         for platform: SchemataRuntimePlatform, overrideDirectory: URL, sourceDirectory: URL?
     ) throws -> Located {
-        let directory = platform == .macOS ? overrideDirectory : overrideDirectory.appendingPathComponent(platform.rawValue)
+        let directory = platform.isHostBuild ? overrideDirectory : overrideDirectory.appendingPathComponent(platform.rawValue)
         let libraryPath = directory.appendingPathComponent(libraryFileName)
         guard FileManager.default.isReadableFile(atPath: libraryPath.path) else {
-            if platform == .macOS {
+            if platform.isHostBuild {
                 throw LocatorError.libraryNotFound(directory: directory.path)
             }
             throw LocatorError.platformLibraryNotFound(platform: platform, searched: directory.path)

@@ -6,7 +6,7 @@ import Testing
 @Suite("SwiftPM test bundle coverage export")
 struct SwiftPMTestBundleCoverageExportTests {
     private func makeProducts(bundles: [String]) throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-bundles-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("mutantkit-bundles-\(UUID().uuidString)")
         for bundle in bundles {
             let macOS = root.appendingPathComponent("\(bundle).xctest/Contents/MacOS", isDirectory: true)
             try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
@@ -36,10 +36,40 @@ struct SwiftPMTestBundleCoverageExportTests {
         let bundles = ["/b/A", "/b/B", "/b/C"].map { URL(fileURLWithPath: $0) }
 
         #expect(SwiftPMTestBundleCoverageExport.exportArguments(profileData: profile, executables: bundles) == [
-            "llvm-cov", "export", "-format=text", "-instr-profile=/p/default.profdata", "/b/A",
+            "llvm-cov", "export", "-skip-functions", "-format=text", "-instr-profile=/p/default.profdata", "/b/A",
             "-object", "/b/B", "-object", "/b/C"
         ])
         #expect(SwiftPMTestBundleCoverageExport.exportArguments(profileData: profile, executables: []).isEmpty)
+    }
+
+    @Test("An export deserialized once answers both the names-a-file check and the line parse, as the Data entry points do")
+    func singleParseMatchesDataEntryPoints() throws {
+        let json = #"""
+        {"type":"llvm.coverage.json.export","version":"3.0.1","data":[{"files":[{"filename":"/w/Sources/X.swift",
+        "segments":[[1,1,2,true,true,false],[2,1,0,false,false,false]]}]}]}
+        """#
+        let data = Data(json.utf8)
+        let document = try JSONSerialization.jsonObject(with: data)
+        let root = URL(fileURLWithPath: "/w")
+        #expect(SwiftPMTestBundleCoverageExport.namesAFile(document: document) == SwiftPMTestBundleCoverageExport.namesAFile(data))
+        #expect(SwiftPMTestBundleCoverageExport.namesAFile(document: document))
+        guard case let .parsed(executed, mapped) = SourceCoverageReader.parseDetailedOutcome(document: document, projectRoot: root),
+              case let .parsed(executedData, mappedData) = SourceCoverageReader.parseDetailedOutcome(data, projectRoot: root)
+        else { Issue.record("export did not parse"); return }
+        #expect(executed == executedData && mapped == mappedData)
+        #expect(executed["Sources/X.swift"] == [1, 2])
+        #expect(!SwiftPMTestBundleCoverageExport.namesAFile(document: nil))
+        #expect(!SwiftPMTestBundleCoverageExport.namesAFile(document: try JSONSerialization.jsonObject(
+            with: Data(#"{"data":[{"files":[]}]}"#.utf8)
+        )))
+        // The shape `-skip-functions` produces has no `functions` or `totals` key.
+        #expect(!json.contains("functions") && !json.contains("totals"))
+        guard case .malformed = SourceCoverageReader.parseDetailedOutcome(document: nil, projectRoot: root),
+              case .malformed = SourceCoverageReader.parseDetailedOutcome(
+                  document: try JSONSerialization.jsonObject(with: Data(#"{"type":"llvm.coverage.json.export","data":[{}]}"#.utf8)),
+                  projectRoot: root
+              )
+        else { Issue.record("malformed export did not fail closed"); return }
     }
 
     @Test("With fewer than two bundles an earlier export is removed and none is written")
@@ -77,6 +107,40 @@ struct SwiftPMTestBundleCoverageExportTests {
         #expect(outcome == .exported(skippedBundles: []))
         let written = try Data(contentsOf: codecov.appendingPathComponent(SwiftPMTestBundleCoverageExport.outputFileName))
         #expect(String(decoding: written, as: UTF8.self) == "{\"ok\":1}")
+    }
+
+    @Test("An export restricted to files lists them after the bundles, and one that names none of them is repeated without the restriction")
+    func restrictedExportMustNameAFile() async throws {
+        let profile = URL(fileURLWithPath: "/p/default.profdata")
+        let bundles = ["/b/A", "/b/B"].map { URL(fileURLWithPath: $0) }
+        let sources = ["/w/Sources/X.swift"].map { URL(fileURLWithPath: $0) }
+        #expect(SwiftPMTestBundleCoverageExport.exportArguments(profileData: profile, executables: bundles, sources: sources) == [
+            "llvm-cov", "export", "-skip-functions", "-format=text", "-instr-profile=/p/default.profdata", "/b/A", "-object", "/b/B",
+            "/w/Sources/X.swift"
+        ])
+
+        let root = try makeProducts(bundles: ["ATests", "BTests"])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let codecov = try codecovDirectory(in: root)
+
+        // Nothing named: the export is repeated without the restriction, whose answer is complete.
+        let runs = ArgumentsBox()
+        let empty = await SwiftPMTestBundleCoverageExport.refresh(
+            productsDirectory: root, codecovDirectory: codecov, sources: sources,
+            run: { args, _ in
+                await runs.set(args)
+                return args.contains("/w/Sources/X.swift") ? result(output: "{\"data\":[{\"files\":[]}]}") : result(output: "{\"full\":1}")
+            }
+        )
+        #expect(empty == .exported(skippedBundles: []), "no map may be lost because the filter matched nothing")
+        #expect(await !runs.value.contains("/w/Sources/X.swift"), "the last export is the unrestricted one")
+        let written = try Data(contentsOf: codecov.appendingPathComponent(SwiftPMTestBundleCoverageExport.outputFileName))
+        #expect(String(decoding: written, as: UTF8.self) == "{\"full\":1}")
+        let named = await SwiftPMTestBundleCoverageExport.refresh(
+            productsDirectory: root, codecovDirectory: codecov, sources: sources,
+            run: { _, _ in result(output: "{\"data\":[{\"files\":[{\"filename\":\"/w/Sources/X.swift\"}]}]}") }
+        )
+        #expect(named == .exported(skippedBundles: []))
     }
 
     @Test("A leftover bundle with no executable is skipped and named; the others are still exported")
@@ -227,7 +291,7 @@ struct SwiftPMTestBundleCoverageExportTests {
 
     @Test("A products directory that cannot be listed is incomplete, not zero bundles")
     func unlistableProductsDirectoryIsIncomplete() async throws {
-        let missing = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-none-\(UUID().uuidString)")
+        let missing = TestTemp.root.appendingPathComponent("mutantkit-none-\(UUID().uuidString)")
 
         let outcome = await SwiftPMTestBundleCoverageExport.refresh(
             productsDirectory: missing, codecovDirectory: missing.appendingPathComponent("codecov"), run: { _, _ in result() }

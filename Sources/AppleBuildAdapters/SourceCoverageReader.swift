@@ -150,7 +150,12 @@ public enum SourceCoverageReader {
     }
 
     static func parseDetailedOutcome(_ data: Data, projectRoot: URL) -> DetailedParseOutcome {
-        guard let document = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        parseDetailedOutcome(document: try? JSONSerialization.jsonObject(with: data), projectRoot: projectRoot)
+    }
+
+    /// `parseDetailedOutcome(_:projectRoot:)` on an export that is already deserialized.
+    static func parseDetailedOutcome(document: Any?, projectRoot: URL) -> DetailedParseOutcome {
+        guard let document = document as? [String: Any],
               document["type"] as? String == "llvm.coverage.json.export",
               let export = document["data"] as? [[String: Any]] else { return .malformed }
 

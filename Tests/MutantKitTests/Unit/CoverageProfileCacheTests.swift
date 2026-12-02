@@ -9,7 +9,7 @@ import Testing
 /// `MutationRunnerCoverageCacheTests`.
 @Suite("Coverage profile cache")
 struct CoverageProfileCacheTests {
-    private let root: URL = FileManager.default.temporaryDirectory
+    private let root: URL = TestTemp.root
         .appendingPathComponent("coverage-cache-tests-\(UUID().uuidString)")
 
     init() throws {

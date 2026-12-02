@@ -157,7 +157,7 @@ extension MutationRunner {
                 let run = try? await confirmationCoordinator.runMutantTests(
                     prepared.point, artifact: prepared.artifact, in: prepared.sandbox,
                     timeoutSeconds: baseline.timeouts.mutantLimitSeconds(selectedTests: prepared.selectedTests),
-                    selectedTests: prepared.selectedTests
+                    selectedTests: prepared.selectedTests, narrowedLimitGuard: baseline
                 )
                 let testDurationSeconds = Date().timeIntervalSince(testStarted)
                 let result = await finishAfterTest(
@@ -341,7 +341,7 @@ extension MutationRunner {
         let nativeTimeoutAllowanceSeconds: Double? = {
             guard chunk.count > 1 else { return nil }
             let allowance = baseline.timeouts.mutantLimitSeconds
-            return allowance >= 60 ? allowance : nil
+            return allowance >= ToolBudgets.nativeTimeoutAllowanceFloorSeconds ? allowance : nil
         }()
         let batchStarted = Date()
         let runs = await Self.observingCleanup(batchable.runBatch(

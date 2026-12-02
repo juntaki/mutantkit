@@ -73,7 +73,7 @@ struct ConfigurationResolutionTests {
     @Test("load and parse resolve identically for the same bytes")
     func loadParseEquivalence() throws {
         let text = Self.base + "execution:\n  workers: 2\noperators:\n  profile: stronger\n"
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cfg-res-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("cfg-res-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         try text.write(to: dir.appendingPathComponent("mutantkit.yml"), atomically: true, encoding: .utf8)

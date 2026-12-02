@@ -1,4 +1,5 @@
 import Foundation
+import MutationModel
 
 // MARK: - Support types for ProcessSupervisor
 
@@ -11,7 +12,7 @@ import Foundation
 final class PipeDrain: @unchecked Sendable {
     /// Per-stream capture ceiling when the caller does not choose one.
     static let defaultMaxBytes = 256 * 1024 * 1024
-    static let pollSliceMilliseconds: Int32 = 50
+    static let pollSliceMilliseconds: Int32 = ToolBudgets.pipeReadPollSliceMilliseconds
 
     private let lock = NSLock()
     private var storage = Data()

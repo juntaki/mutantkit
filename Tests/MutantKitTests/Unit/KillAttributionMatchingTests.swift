@@ -158,7 +158,7 @@ struct KillAttributionMatchingTests {
             let verificationVersion: Int
             let executionVersion: Int
         }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("kill-matching-cache-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("kill-matching-cache-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let point = try makeAnchoredPoint()
@@ -196,7 +196,7 @@ struct KillAttributionMatchingTests {
     func checkpointIsReverified() async throws {
         let point = try makeAnchoredPoint()
         let plan = makePlan(mutations: [point])
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("kill-matching-\(UUID().uuidString).jsonl")
+        let url = TestTemp.root.appendingPathComponent("kill-matching-\(UUID().uuidString).jsonl")
         defer { try? FileManager.default.removeItem(at: url) }
         let store = CheckpointStore(url: url, policy: Self.policy)
         let colliding = Self.colliding

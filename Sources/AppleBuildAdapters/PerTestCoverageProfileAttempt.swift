@@ -9,6 +9,12 @@ enum PerTestCoverageProfileAttempt: Sendable {
     case complete(PerTestCoverageMap)
     case unavailable(reason: String)
 
+    /// What an adapter's `measurePerTestCoverageFast` answers while it has no
+    /// fast backend: decline, so `resolve` falls through to the serial profiler.
+    static let noFastBackend = PerTestCoverageProfileAttempt.unavailable(
+        reason: "no fast per-test coverage backend is implemented yet"
+    )
+
     /// The fast-then-serial fallback both adapters implement
     /// `TestSelecting.measurePerTestCoverage` as: take the fast profiler's
     /// map when it has one, otherwise fall back to the serial reference

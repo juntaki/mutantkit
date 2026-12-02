@@ -34,7 +34,7 @@ struct CleanSubtreeHFSPlusFallbackAcceptanceTests {
         """
     )
     func fallbackIsCorrectOnARealNonAPFSVolume() async throws {
-        let dmgPath = FileManager.default.temporaryDirectory
+        let dmgPath = TestTemp.root
             .appendingPathComponent("csc-nonapfs-\(UUID().uuidString)")
             .appendingPathExtension("dmg")
         let volumeName = "mkt-csc-\(UUID().uuidString.prefix(8))"

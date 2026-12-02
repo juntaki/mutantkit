@@ -88,7 +88,7 @@ struct SchemataXcodeRuntimeAcceptanceTests {
         let entry = try #require(program.entries.first)
         let token = try #require(entry.selectorToken)
 
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-schemata-xcode-spike-\(UUID().uuidString)")
         let librarySourcesDirectory = directory.appendingPathComponent("Sources")
         let testSourcesDirectory = directory.appendingPathComponent("Tests")
@@ -310,7 +310,7 @@ struct SchemataXcodeRuntimeAcceptanceTests {
         // which gets `Process.processIdentifier` directly. It doesn't need
         // to: the real transcript reports the PID itself, from a startup
         // event matched by the run ID this host *does* control.
-        let transcriptPath = FileManager.default.temporaryDirectory.appendingPathComponent("transcript-\(UUID().uuidString).bin")
+        let transcriptPath = TestTemp.root.appendingPathComponent("transcript-\(UUID().uuidString).bin")
         defer { try? FileManager.default.removeItem(at: transcriptPath) }
         let runID = RunID()
 

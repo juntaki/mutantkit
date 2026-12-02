@@ -14,6 +14,9 @@ extension SwiftPackageMacOSAdapter {
         let expectedTestCount: Int?
         /// `nil` for a single test; set when the unit is a suite shared by several tests.
         let suiteKey: String?
+        /// The test target whose bundle runs this unit, when every test in it is Swift Testing (the only
+        /// kind the direct runner can run); `nil` otherwise.
+        let directTarget: String?
     }
 
     /// The top-level suite a test belongs to: its identifier up to the first `/`.
@@ -42,7 +45,8 @@ extension SwiftPackageMacOSAdapter {
         let single = CoverageUnit(
             filter: test.swiftTestFilterArgument,
             expectedTestCount: test.isSwiftTestingShaped ? 1 : nil,
-            suiteKey: nil
+            suiteKey: nil,
+            directTarget: test.isSwiftTestingShaped ? test.target : nil
         )
         guard granularity == .suite, let suite = suiteName(of: test),
               let size = suiteSizes["\(test.target).\(suite)"] else { return single }
@@ -51,7 +55,8 @@ extension SwiftPackageMacOSAdapter {
         let filter = "^\(NSRegularExpression.escapedPattern(for: test.target))\\."
             + "\(NSRegularExpression.escapedPattern(for: suite))/.*$"
         return CoverageUnit(
-            filter: filter, expectedTestCount: test.isSwiftTestingShaped ? size : nil, suiteKey: key
+            filter: filter, expectedTestCount: test.isSwiftTestingShaped ? size : nil, suiteKey: key,
+            directTarget: test.isSwiftTestingShaped ? test.target : nil
         )
     }
 
@@ -96,6 +101,21 @@ extension SwiftPackageMacOSAdapter {
         private let lock = NSLock()
         private var scratch: [Int: URL] = [:]
         private var built = false
+        private var ambientMap: CoverageMap?
+
+        /// What every `swift test` run executes whatever it selects (see `measureAmbientCoverage`); `nil`
+        /// until measured, and when it could not be.
+        var ambient: CoverageMap? {
+            lock.lock()
+            defer { lock.unlock() }
+            return ambientMap
+        }
+
+        func setAmbient(_ map: CoverageMap?) {
+            lock.lock()
+            defer { lock.unlock() }
+            ambientMap = map
+        }
 
         var artifactBuilt: Bool {
             lock.lock()
@@ -128,11 +148,17 @@ extension SwiftPackageMacOSAdapter {
         }
     }
 
-    /// `clonefile(2)` of `source` to `destination`: copy-on-write on APFS, and never a plain copy,
-    /// because a build directory is large enough that copying it would cost more than the
-    /// parallelism saves.
+    /// The copy-on-write clone of `source` at `destination` (`WorkspaceTreeClone`: `clonefile(2)` on APFS, a
+    /// per-file `FICLONE` tree on a Linux reflink volume), and never a plain copy, because a build directory is
+    /// large enough that copying it would cost more than the parallelism saves.
+    ///
+    /// The volume is probed first, so a volume that cannot clone answers `false` at once and the caller
+    /// measures without parallel slots; whatever a failed clone left is removed.
     static func cloneDirectory(_ source: URL, to destination: URL) -> Bool {
-        clonefile(source.path, destination.path, UInt32(CLONE_NOFOLLOW)) == 0
+        guard WorkspaceTreeClone.probe(at: destination.deletingLastPathComponent()) else { return false }
+        if WorkspaceTreeClone.clone(source, to: destination) { return true }
+        WorkspaceTreeClone.removeFailedClone(at: destination)
+        return false
     }
 }
 
@@ -142,7 +168,7 @@ final class CoverageWarningOnce: @unchecked Sendable {
     private var seen: Set<String> = []
     private let emit: @Sendable (String) -> Void
 
-    init(emit: @escaping @Sendable (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }) {
+    init(emit: @escaping @Sendable (String) -> Void = { StderrDiagnostics.write($0) }) {
         self.emit = emit
     }
 

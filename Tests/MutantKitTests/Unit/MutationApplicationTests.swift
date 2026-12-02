@@ -1,6 +1,7 @@
 import Foundation
+@testable import MutationExecution
 import MutationModel
-import SwiftFrontend
+@testable import SwiftFrontend
 import Testing
 
 /// Applying a mutation is a byte splice and nothing more. These tests pin down
@@ -113,7 +114,7 @@ struct MutationApplicationTests {
     func applyingInPlaceWritesTheFile() throws {
         let point = try discover(Self.source, path: "Sources/Cart.swift", using: Operators.boolLiteral)[0]
 
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemp.root
             .appendingPathComponent("apply-\(UUID().uuidString).swift")
         try Data(Self.source.utf8).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -177,5 +178,146 @@ struct MutationApplicationTests {
             characterOffset != expectedByteOffset,
             "the fixture must contain multi-byte characters before the first site"
         )
+    }
+}
+
+/// A rewritten source must never carry the whole-second modification time an incremental build recorded for an
+/// earlier version of it: the Swift driver on Linux then skips it and the previous mutant's object is linked.
+@Suite("Mutation application: rewrites are visible to an incremental build")
+struct SourceRewriteTests {
+    private static func wholeSecond(_ url: URL) throws -> Double {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        return try #require(attributes[.modificationDate] as? Date).timeIntervalSince1970.rounded(.down)
+    }
+
+    @Test("Two mutants of one file written within one second get different whole-second times")
+    func mutantsWrittenInOneSecondGetDifferentSeconds() throws {
+        let source = "func f(_ a: Int, _ b: Int) -> Bool { a < b }\n"
+        let points = try discover(source, path: "Sources/F.swift", using: Operators.relational)
+        #expect(points.count >= 2)
+        let url = TestTemp.root.appendingPathComponent("rewrite-\(UUID().uuidString).swift")
+        try Data(source.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let pristine = try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date
+
+        var seconds: [Double] = []
+        for point in points.prefix(4) {
+            try MutationApplication.applyInPlace(point, fileAt: url)
+            seconds.append(try Self.wholeSecond(url))
+            // The restore puts the pristine bytes back with the pristine time, as `WorkspaceManager` does.
+            try Data(source.utf8).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: pristine as Any], ofItemAtPath: url.path)
+        }
+        #expect(Set(seconds).count == seconds.count, "whole-second times: \(seconds)")
+    }
+
+    @Test("A stamp is later than the file's previous time and every earlier stamp of the path")
+    func stampIsStrictlyLater() {
+        let now = Date(timeIntervalSince1970: 2_000_000_000.4)
+        let path = "/tmp/stamp-\(UUID().uuidString)"
+        let first = SourceRewrite.nextStamp(for: path, previous: nil, now: now)
+        #expect(first == 2_000_000_000)
+        #expect(SourceRewrite.nextStamp(for: path, previous: nil, now: now) == first + 1)
+        #expect(SourceRewrite.nextStamp(for: path, previous: Date(timeIntervalSince1970: 2_000_000_010.9), now: now) == 2_000_000_011)
+        #expect(SourceRewrite.nextStamp(for: path + "-other", previous: nil, now: now) == first)
+    }
+}
+
+/// `CompiledSourceWitness`: whether a build compiled one source, read from the driver's output file maps.
+@Suite("CompiledSourceWitness: proof that a build compiled the mutated file")
+struct CompiledSourceWitnessTests {
+    private let root: URL
+    private let source: URL
+
+    init() throws {
+        let base = TestTemp.root.appendingPathComponent("witness-\(UUID().uuidString)")
+        root = base.appendingPathComponent(".build/x86_64/debug")
+        source = base.appendingPathComponent("Sources/Loop/Loop.swift")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Loop.build"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("let a = 1".utf8).write(to: source)
+    }
+
+    private func output(_ name: String) -> URL { root.appendingPathComponent("Loop.build/\(name)") }
+
+    private func writeMap(at map: URL, listing listed: URL) throws {
+        let entries: [String: Any] = [
+            "": ["swift-dependencies": output("primary.swiftdeps").path],
+            listed.path: [
+                "dependencies": output("Loop.d").path, "diagnostics": output("Loop.dia").path,
+                "object": output("Loop.swift.o").path
+            ]
+        ]
+        try FileManager.default.createDirectory(at: map.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: entries).write(to: map)
+    }
+
+    /// Writes the file the way the compiler does: a new file renamed over the old one.
+    private func rewrite(_ url: URL) throws {
+        try Data("\(UUID().uuidString)".utf8).write(to: url, options: .atomic)
+    }
+
+    @Test("A compile that rewrote the dependency file but left a byte-identical object is a compile")
+    func identicalObjectStillCounts() throws {
+        try writeMap(at: output("output-file-map.json"), listing: source)
+        for name in ["Loop.d", "Loop.dia", "Loop.swift.o"] { try rewrite(output(name)) }
+        let before = CompiledSourceWitness.observe(source: source, buildRoot: root)
+        try rewrite(output("Loop.d"))
+        #expect(CompiledSourceWitness.finding(source: source, buildRoot: root, since: before) == .compiled)
+    }
+
+    @Test("A build that wrote none of the file's outputs did not compile it")
+    func untouchedOutputsAreNoCompile() throws {
+        try writeMap(at: output("output-file-map.json"), listing: source)
+        for name in ["Loop.d", "Loop.dia", "Loop.swift.o"] { try rewrite(output(name)) }
+        let before = CompiledSourceWitness.observe(source: source, buildRoot: root)
+        #expect(CompiledSourceWitness.finding(source: source, buildRoot: root, since: before) == .notCompiled)
+        #expect(throws: BuildFailure.self) {
+            try CompiledSourceWitness.requireCompiled(
+                source: source, buildRoot: root, since: before,
+                command: CommandRecord(executable: "swift", arguments: [], workingDirectory: "/", exitCode: 0, durationSeconds: 0)
+            )
+        }
+    }
+
+    @Test("A first build that produced the outputs compiled the file; with no map at all nothing is proven")
+    func firstBuildAndUnknownFile() throws {
+        let before = CompiledSourceWitness.observe(source: source, buildRoot: root)
+        #expect(CompiledSourceWitness.finding(source: source, buildRoot: root, since: before) == .notCompiled)
+        try writeMap(at: output("output-file-map.json"), listing: source)
+        try rewrite(output("Loop.d"))
+        #expect(CompiledSourceWitness.finding(source: source, buildRoot: root, since: before) == .compiled)
+        // A file no compiled target holds is not in the product at all: the hash comparison reports that, the
+        // guard does not turn it into an infrastructure failure.
+        let other = source.deletingLastPathComponent().appendingPathComponent("Other.swift")
+        #expect(CompiledSourceWitness.finding(source: other, buildRoot: root, since: before) == .notInBuild)
+    }
+
+    @Test("A listed file of the same name that does not resolve to the mutated one is no proof, not 'not in the build'")
+    func sameNameElsewhereIsNotCompiled() throws {
+        let elsewhere = root.deletingLastPathComponent().appendingPathComponent("Other/LOOP.swift")
+        try writeMap(at: output("output-file-map.json"), listing: elsewhere)
+        let before = CompiledSourceWitness.observe(source: source, buildRoot: root)
+        try rewrite(output("Loop.d"))
+        #expect(CompiledSourceWitness.finding(source: source, buildRoot: root, since: before) == .notCompiled)
+    }
+
+    @Test("Every compile of the file must have run: one of two architectures left untouched is no proof")
+    func everyCompileMustHaveRun() throws {
+        try writeMap(at: output("output-file-map.json"), listing: source)
+        let second = root.appendingPathComponent("Arm.build/Objects-normal/arm64/Loop-OutputFileMap.json")
+        try FileManager.default.createDirectory(at: second.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let armOutputs = second.deletingLastPathComponent()
+        let entries: [String: Any] = [source.path: [
+            "dependencies": armOutputs.appendingPathComponent("Loop.d").path,
+            "object": armOutputs.appendingPathComponent("Loop.o").path
+        ]]
+        try JSONSerialization.data(withJSONObject: entries).write(to: second)
+        for url in [output("Loop.d"), armOutputs.appendingPathComponent("Loop.d")] { try rewrite(url) }
+        let before = CompiledSourceWitness.observe(source: source, buildRoot: root)
+        try rewrite(output("Loop.d"))
+        #expect(CompiledSourceWitness.finding(source: source, buildRoot: root, since: before) == .notCompiled)
+        try rewrite(armOutputs.appendingPathComponent("Loop.d"))
+        #expect(CompiledSourceWitness.finding(source: source, buildRoot: root, since: before) == .compiled)
     }
 }

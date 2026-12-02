@@ -50,7 +50,8 @@ extension MutationRunner {
             )
         }
 
-        let attempt = await establishBaseline(in: sandbox.workspaceRoot, startedAt: started)
+        // Nothing else runs beside the baseline, so it gets every core, not a worker's share.
+        let attempt = await JobBudget.withConcurrency(1) { await establishBaseline(in: sandbox.workspaceRoot, startedAt: started) }
         // The control's products carry this sandbox's paths (`#filePath`), so
         // it lives as long as the control does.
         var control: BaselineControlSource?
@@ -160,10 +161,10 @@ extension MutationRunner {
         // served from a cache.
         let measured = await BaselineCoverageMeasurement(
             configuration: configuration, cache: coverageCache, cacheKey: coverageCacheKey,
-            operationalIssues: operationalIssues
+            scope: plan.mutatedFiles, operationalIssues: operationalIssues
         ).measure(
             with: test, against: artifact, in: sandbox, projectRoot: projectRoot,
-            timeoutSeconds: timeouts.baselineLimitSeconds
+            timeoutSeconds: timeouts.baselineLimitSeconds, baselineTestDurations: run.testDurations
         )
         let perTestCoverage = measured.perTestCoverage
         let coverage = measured.coverage
@@ -188,7 +189,7 @@ extension MutationRunner {
         return .established(BaselineContext(
             record: recordWithProfiling,
             productHash: artifact.productHash,
-            timeouts: timeouts.recordingBaseline(durationSeconds: testDuration),
+            timeouts: timeouts.recordingBaseline(durationSeconds: testDuration, of: run, execution: configuration.execution),
             coverage: coverage,
             perTestCoverage: perTestCoverage,
             control: control
@@ -214,8 +215,8 @@ extension MutationRunner {
             return .established(BaselineContext(
                 record: shared.record,
                 productHash: shared.record.buildProductHash,
-                timeouts: TimeoutController(settings: configuration.timeouts)
-                    .recordingBaseline(durationSeconds: shared.testDurationSeconds),
+                timeouts: TimeoutController(settings: configuration.timeouts, retiredNarrowedLimits: shared.retiredNarrowedLimits)
+                    .recordingBaseline(durationSeconds: shared.testDurationSeconds, testDurations: shared.testDurations),
                 coverage: shared.coverage,
                 perTestCoverage: shared.perTestCoverage,
                 control: shared.control

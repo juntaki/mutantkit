@@ -107,7 +107,7 @@ struct MultiTestBundleCoverageAcceptanceTests {
 
     private static func stage() throws -> URL {
         let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("mutantkit-multibundle-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("mutantkit-multibundle-\(UUID().uuidString)")
         let files: [(String, String)] = [
             ("Package.swift", manifest),
             ("Sources/Multi/Multi.swift", library),

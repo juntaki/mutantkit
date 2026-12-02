@@ -33,7 +33,8 @@ struct SharedBaselineEstablisherTests {
         let configuration = Configuration(execution: ExecutionSettings(selectCoveringTests: false))
 
         let outcome = await SharedBaselineEstablisher.establish(
-            build: build, test: test, in: sandbox, configuration: configuration, projectRoot: sandbox
+            build: build, test: test, in: sandbox, configuration: configuration, projectRoot: sandbox,
+            coverageScope: nil
         )
 
         guard case let .established(baseline) = outcome else {
@@ -59,7 +60,8 @@ struct SharedBaselineEstablisherTests {
         let configuration = Configuration()
 
         let outcome = await SharedBaselineEstablisher.establish(
-            build: build, test: test, in: sandbox, configuration: configuration, projectRoot: sandbox
+            build: build, test: test, in: sandbox, configuration: configuration, projectRoot: sandbox,
+            coverageScope: nil
         )
 
         guard case let .failed(record, diagnosis) = outcome else {
@@ -84,7 +86,8 @@ struct SharedBaselineEstablisherTests {
         let configuration = Configuration()
 
         let outcome = await SharedBaselineEstablisher.establish(
-            build: build, test: test, in: sandbox, configuration: configuration, projectRoot: sandbox
+            build: build, test: test, in: sandbox, configuration: configuration, projectRoot: sandbox,
+            coverageScope: nil
         )
 
         guard case let .failed(record, diagnosis) = outcome else {
@@ -107,13 +110,14 @@ struct SharedBaselineEstablisherTests {
             coverageResult: measured
         )
         let configuration = Configuration(execution: ExecutionSettings(selectCoveringTests: true))
-        let cacheRoot = FileManager.default.temporaryDirectory.appendingPathComponent("shared-baseline-cache-\(UUID().uuidString)")
+        let cacheRoot = TestTemp.root.appendingPathComponent("shared-baseline-cache-\(UUID().uuidString)")
         let cache = CoverageProfileCache(root: cacheRoot)
         let key = CoverageProfileCache.Key(contextDigest: "digest-1")
 
         let outcome = await SharedBaselineEstablisher.establish(
             build: build, test: test, in: sandbox, configuration: configuration, projectRoot: sandbox,
-            coverageCache: .init(cache: cache, key: key)
+            coverageCache: .init(cache: cache, key: key),
+            coverageScope: nil
         )
 
         guard case let .established(baseline) = outcome else {
@@ -136,14 +140,15 @@ struct SharedBaselineEstablisherTests {
             baselineResult: TestRunResult(status: .passed, summary: nil, command: command("test"), resultArtifactPath: nil, diagnosis: "ok")
         )
         let configuration = Configuration(execution: ExecutionSettings(selectCoveringTests: true))
-        let cacheRoot = FileManager.default.temporaryDirectory.appendingPathComponent("shared-baseline-cache-\(UUID().uuidString)")
+        let cacheRoot = TestTemp.root.appendingPathComponent("shared-baseline-cache-\(UUID().uuidString)")
         let cache = CoverageProfileCache(root: cacheRoot)
         let key = CoverageProfileCache.Key(contextDigest: "digest-2")
         await cache.store(cachedMap, for: key)
 
         let outcome = await SharedBaselineEstablisher.establish(
             build: build, test: test, in: sandbox, configuration: configuration, projectRoot: sandbox,
-            coverageCache: .init(cache: cache, key: key)
+            coverageCache: .init(cache: cache, key: key),
+            coverageScope: nil
         )
 
         guard case let .established(baseline) = outcome else {
@@ -208,7 +213,8 @@ private actor SpyTestAdapter: TestAdapter, TestSelecting {
     }
 
     func measurePerTestCoverage(
-        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double
+        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double,
+        scope: Set<String>?, baselineTestDurations: [String: Double]?
     ) async -> PerTestCoverageMap? {
         measurePerTestCoverageCallCount += 1
         return coverageResult

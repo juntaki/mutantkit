@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+    import FoundationXML
+#endif
 
 extension XcodeTargetResolver {
     /// A buildable a scheme names, with the container it was written against (`container:Foo.xcodeproj`

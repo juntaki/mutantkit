@@ -78,7 +78,7 @@ struct InlineSuppressionDirectiveTests {
 
 @Suite("Planner inline suppression pipeline")
 struct PlannerInlineSuppressionTests {
-    private let root = FileManager.default.temporaryDirectory
+    private let root = TestTemp.root
         .appendingPathComponent("mutantkit-inline-suppression-\(UUID().uuidString)")
     private let toolchain = ToolchainFingerprint(
         toolVersion: "0.1.0", toolCommitSHA: nil, swiftVersion: "6.3.3", swiftSyntaxVersion: "603.0.2", xcodeVersion: nil

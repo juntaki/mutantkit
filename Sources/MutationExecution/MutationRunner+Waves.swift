@@ -347,8 +347,8 @@ extension MutationRunner {
             // timeout already goes through — without killing this batch's
             // shared `xcodebuild` invocation or losing its other members'
             // results. Every member of one chunk resolves to the identical
-            // `mutantLimitSeconds` today (the selected-test-width clamp
-            // that could once have varied it per mutant was removed, see
+            // `mutantLimitSeconds` today (batching is Xcode-only, which records
+            // no per-test baseline durations, see
             // `TimeoutController.mutantLimitSeconds(selectedTests:)`), so
             // one value covers the whole batch rather than needing
             // per-item grouping.
@@ -365,7 +365,7 @@ extension MutationRunner {
             let nativeTimeoutAllowanceSeconds: Double? = {
                 guard chunk.count > 1 else { return nil }
                 let allowance = baseline.timeouts.mutantLimitSeconds
-                return allowance >= 60 ? allowance : nil
+                return allowance >= ToolBudgets.nativeTimeoutAllowanceFloorSeconds ? allowance : nil
             }()
             let batchStarted = monotonicNow()
             let runs = await Self.observingCleanup(batchable.runBatch(
@@ -586,7 +586,7 @@ extension MutationRunner {
         let timeoutSeconds = baseline.timeouts.mutantLimitSeconds(selectedTests: selectedTests)
         let run = try? await confirmationCoordinator.runMutantTests(
             prepared.point, artifact: prepared.artifact, in: prepared.sandbox,
-            timeoutSeconds: timeoutSeconds, selectedTests: selectedTests
+            timeoutSeconds: timeoutSeconds, selectedTests: selectedTests, narrowedLimitGuard: baseline
         )
         let duration = monotonicNow() - testStarted
         return (

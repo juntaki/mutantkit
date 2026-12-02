@@ -145,21 +145,32 @@ public struct PerTestCoverageMap: Sendable, Hashable, Codable {
     /// measured, which says nothing about whether any test reaches it, so `testsCovering` makes no
     /// claim about it. A file absent here has no such information, and is judged as it always was.
     public let mappedLines: [String: Set<Int>]
+    /// Whether this map answers only for the files of one run, from suites measured whole (see
+    /// `PerTestCoverageAttribution.attributeScoped`). A suite that reached none of those files was not
+    /// run test by test. A line no suite reached is therefore stated never reached (`aggregate()`),
+    /// although a test that depends on what ran before it, or on nothing a whole-suite run repeats,
+    /// could reach it alone: the one case this map does not measure. A line a suite reached but no test
+    /// of it is credited with alone keeps the suite's own credit (`refined`), so it runs that suite's tests.
+    /// A suite stage one could not measure whole is measured test by test only, so there it is the alone
+    /// measurement that decides, as when every test is measured alone.
+    public let isScopedFromSuites: Bool
 
     public init(
         coveringTests: [String: [Int: Set<TestIdentifier>]],
         source: String,
         unattributedTests: Set<TestIdentifier> = [],
-        mappedLines: [String: Set<Int>] = [:]
+        mappedLines: [String: Set<Int>] = [:],
+        isScopedFromSuites: Bool = false
     ) {
         self.coveringTests = coveringTests
         self.unattributedTests = unattributedTests
         self.source = source
         self.mappedLines = mappedLines
+        self.isScopedFromSuites = isScopedFromSuites
     }
 
     private enum CodingKeys: String, CodingKey {
-        case coveringTests, source, unattributedTests, tests, mappedLines
+        case coveringTests, source, unattributedTests, tests, mappedLines, isScopedFromSuites
     }
 
     public init(from decoder: Decoder) throws {
@@ -184,6 +195,7 @@ public struct PerTestCoverageMap: Sendable, Hashable, Codable {
         unattributedTests = try resolve(container.decodeIfPresent([Int].self, forKey: .unattributedTests) ?? [])
         mappedLines = try (container.decodeIfPresent([String: [Int]].self, forKey: .mappedLines) ?? [:])
             .mapValues(Set.init)
+        isScopedFromSuites = try container.decodeIfPresent(Bool.self, forKey: .isScopedFromSuites) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -211,6 +223,7 @@ public struct PerTestCoverageMap: Sendable, Hashable, Codable {
         if !mappedLines.isEmpty {
             try container.encode(mappedLines.mapValues { $0.sorted() }, forKey: .mappedLines)
         }
+        if isScopedFromSuites { try container.encode(true, forKey: .isScopedFromSuites) }
     }
 
     public var isEmpty: Bool { coveringTests.isEmpty }
@@ -235,6 +248,9 @@ public struct PerTestCoverageMap: Sendable, Hashable, Codable {
         // does reach it go unrun, and the mutant survive; the caller runs everything instead.
         if let mapped = mappedLines[file], !mapped.contains(line) { return nil }
         let attributed = coveringTests[file]?[line]
+        // A scoped map names no test for a line no suite reached: the caller runs everything (the mutant is
+        // noCoverage first when `aggregate()` can say so).
+        if attributed == nil, isScopedFromSuites { return nil }
         guard !unattributedTests.isEmpty else { return attributed }
         return (attributed ?? []).union(unattributedTests)
     }
@@ -280,5 +296,75 @@ public struct PerTestCoverageMap: Sendable, Hashable, Codable {
             executedLines[file] = Set(lines.keys)
         }
         return CoverageMap(executedLines: executedLines, source: source, mappedLines: mappedLines)
+    }
+}
+
+// MARK: - Two-stage scoping
+
+public extension PerTestCoverageMap {
+    /// The tests a mutant in any of `files` could need: every test credited with a line of one of
+    /// them, and every test that could not be proven (it may cover them too).
+    func testsCovering(anyOf files: Set<String>) -> Set<TestIdentifier> {
+        var selected = unattributedTests
+        for file in files {
+            for tests in (coveringTests[file] ?? [:]).values { selected.formUnion(tests) }
+        }
+        return selected
+    }
+
+    /// This map with the attribution of `tests` taken from `detail` instead.
+    ///
+    /// `self` credits a suite's lines to every test in it; `detail` measured `tests` one by one, so
+    /// each one's lines are its own and a subset of what `self` credits. A line `self` credits to a
+    /// suite (`suiteKey`) that `detail` credits to none of that suite's tests (the suite reached it,
+    /// no test alone does) keeps the suite's credit: those are the tests that may reach it. A test
+    /// `detail` could not measure (or all of them, when `detail` is `nil`) is unattributed, never left
+    /// with the coarser credit.
+    func refined(
+        replacing tests: Set<TestIdentifier>, suiteKey: (TestIdentifier) -> String?, with detail: PerTestCoverageMap?
+    ) -> PerTestCoverageMap {
+        var covering: [String: [Int: Set<TestIdentifier>]] = [:]
+        for (file, lines) in coveringTests {
+            // Kept even when empty, so `aggregate()` can still say "never reached" for the file.
+            covering[file] = lines.mapValues { $0.subtracting(tests) }
+        }
+        var mapped = mappedLines
+        let suites = Dictionary(uniqueKeysWithValues: tests.map { ($0, suiteKey($0) ?? "") })
+        if let detail {
+            for (file, lines) in detail.coveringTests {
+                for (line, byTest) in lines { covering[file, default: [:]][line, default: []].formUnion(byTest) }
+            }
+            for (file, lines) in detail.mappedLines { mapped[file, default: []].formUnion(lines) }
+            for (file, lines) in coveringTests {
+                for (line, suiteCredit) in lines {
+                    let credited = detail.coveringTests[file]?[line] ?? []
+                    let reachedBySuite = Dictionary(grouping: suiteCredit.intersection(tests)) { suites[$0] ?? "" }
+                    for members in reachedBySuite.values where members.allSatisfy({ !credited.contains($0) }) {
+                        covering[file, default: [:]][line, default: []].formUnion(members)
+                    }
+                }
+            }
+        }
+        let unmeasured = detail?.unattributedTests ?? tests
+        return PerTestCoverageMap(
+            coveringTests: covering.mapValues { $0.filter { !$0.value.isEmpty } },
+            source: source,
+            unattributedTests: unattributedTests.subtracting(tests).union(unmeasured),
+            mappedLines: mapped,
+            isScopedFromSuites: isScopedFromSuites
+        )
+    }
+
+    /// Only what is known about `files`. A file with no coverage entry stays absent (a file this
+    /// map has no information about is judged as it always was), and a test credited with no line
+    /// of any of them drops out, so the cache entry holds only what a mutant can ask about.
+    func restricted(to files: Set<String>) -> PerTestCoverageMap {
+        PerTestCoverageMap(
+            coveringTests: coveringTests.filter { files.contains($0.key) },
+            source: source,
+            unattributedTests: unattributedTests,
+            mappedLines: mappedLines.filter { files.contains($0.key) },
+            isScopedFromSuites: true
+        )
     }
 }

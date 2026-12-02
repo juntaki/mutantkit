@@ -141,7 +141,7 @@ struct BatchXCTestRunBuilderTests {
     /// them pointing at the identical binary.
     @Test("Two items sharing one source xctestrun each get their own, independent EnvironmentVariables")
     func sharedSourceXCTestRunGetsIndependentEnvironmentPerConfiguration() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-batch-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("mutantkit-batch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -194,7 +194,7 @@ struct BatchXCTestRunBuilderTests {
 
     @Test("environmentVariables merges additively into a target that already has its own EnvironmentVariables")
     func environmentVariablesMergesAdditively() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-batch-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("mutantkit-batch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -220,7 +220,7 @@ struct BatchXCTestRunBuilderTests {
 
     @Test("A nil environmentVariables (every isolated-mode caller) leaves EnvironmentVariables untouched")
     func nilEnvironmentVariablesIsANoOp() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-batch-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("mutantkit-batch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -244,7 +244,7 @@ extension BatchXCTestRunBuilderTests {
 
     @Test("Reading a nonexistent xctestrun throws .unreadable rather than crashing")
     func unreadableXCTestRunThrows() {
-        let missing = FileManager.default.temporaryDirectory
+        let missing = TestTemp.root
             .appendingPathComponent("mutantkit-no-such-\(UUID().uuidString).xctestrun")
 
         #expect(throws: BatchXCTestRunError.self) {
@@ -256,7 +256,7 @@ extension BatchXCTestRunBuilderTests {
 
     @Test("A narrowed item's OnlyTestIdentifiers overrides whatever the source xctestrun had, scoped to its own target")
     func narrowingOverridesOnlyTestIdentifiers() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-batch-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("mutantkit-batch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -291,7 +291,7 @@ extension BatchXCTestRunBuilderTests {
     /// the `xcodebuild` command-line level for a non-batched run.
     @Test("A target with none of the selection's tests is dropped from the configuration, not narrowed to empty")
     func targetWithNoSelectedTestsIsDropped() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-batch-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("mutantkit-batch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -320,7 +320,7 @@ extension BatchXCTestRunBuilderTests {
 
     @Test("build(items:) narrows correctly from a TestConfigurations-shaped source xctestrun")
     func buildNarrowsFromTestConfigurationsShapedSource() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-batch-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("mutantkit-batch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -349,7 +349,7 @@ extension BatchXCTestRunBuilderTests {
 
     @Test("Selected tests split across two targets narrow each target independently")
     func selectionSplitAcrossTargetsNarrowsEachIndependently() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-batch-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("mutantkit-batch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -385,7 +385,7 @@ extension BatchXCTestRunBuilderTests {
 
     @Test("A configuration whose selection matches no target at all throws rather than silently running everything")
     func selectionMatchingNoTargetThrows() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-batch-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("mutantkit-batch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 

@@ -16,7 +16,7 @@ import Testing
 @Suite("Simulator pool: prepare(udid:) boot lifecycle")
 struct SimulatorPoolLifecycleTests {
     private static let udid = "DEADBEAF-0000-0000-0000-000000000001"
-    private static let workingDirectory = FileManager.default.temporaryDirectory
+    private static let workingDirectory = TestTemp.root
 
     private static let singleDeviceJSON = """
     {"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-18-0": [

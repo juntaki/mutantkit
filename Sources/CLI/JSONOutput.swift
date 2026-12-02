@@ -1,4 +1,6 @@
+import ArgumentParser
 import Foundation
+import MutationExecution
 import MutationModel
 
 /// The one canonical way every `--json`-supporting command turns a value
@@ -52,6 +54,23 @@ enum JSONOutput {
     /// or stderr as prose an agent's JSON parser was not expecting.
     static func emitError(code: String, message: String, remedy: String? = nil) throws {
         try emit(JSONErrorEnvelope(code: code, message: message, remedy: remedy))
+    }
+
+    /// Runs `body`. With `json`, a Linux containment refusal (no delegated cgroup v2 subtree) becomes the
+    /// `commandError` document, code `linuxContainmentUnavailable`, with its remedy, and the operational exit: a
+    /// `--json` caller always gets one JSON document. Without `json`, or for any other error, the error propagates.
+    static func reportingContainmentRefusal<T>(json: Bool, _ body: () async throws -> T) async throws -> T {
+        do {
+            return try await body()
+        } catch let error as ProcessSupervisorError {
+            guard json, case let .linuxContainmentUnavailable(reason, remedy) = error else { throw error }
+            try emitError(
+                code: "linuxContainmentUnavailable",
+                message: "Process supervision on Linux needs a writable cgroup v2 subtree, and there is none: \(reason)",
+                remedy: remedy
+            )
+            throw ExitCode(MutantKitExit.operationalError)
+        }
     }
 }
 

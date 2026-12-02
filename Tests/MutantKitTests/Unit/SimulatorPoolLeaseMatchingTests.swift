@@ -14,7 +14,7 @@ struct SimulatorPoolLeaseMatchingTests {
 
     private func pool() -> SimulatorPool {
         SimulatorPool(
-            workingDirectory: FileManager.default.temporaryDirectory,
+            workingDirectory: TestTemp.root,
             processRunner: { _, arguments, _, _ in
                 ProcessResult(
                     exitCode: 0,

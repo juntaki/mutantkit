@@ -59,7 +59,7 @@ struct OperatorCatalogCommand: ParsableCommand {
                 let known = registry.allDescriptors.map(\.id).sorted().joined(separator: "\n  ")
                 guard json else {
                     // v0.5 Stable Contracts: diagnostics go to stderr, not stdout.
-                    FileHandle.standardError.write(Data("No operator '\(operatorID)'. Known operators:\n  \(known)\n".utf8))
+                    StderrDiagnostics.note("No operator '\(operatorID)'. Known operators:\n  \(known)")
                     throw ExitCode(MutantKitExit.operationalError)
                 }
                 // v0.5 Stable Contracts: this path used to print prose

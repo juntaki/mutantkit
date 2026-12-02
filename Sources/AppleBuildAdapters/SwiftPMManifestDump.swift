@@ -9,11 +9,11 @@ import MutationExecution
 /// dependencies and without writing to the package, so it is safe to run on
 /// the user's tree.
 enum SwiftPMManifestDump {
-    static let arguments = ["swift", "package", "dump-package"]
+    static let arguments = ToolPaths.swift.arguments(["package", "dump-package"])
 
     /// The raw JSON `dump-package` prints for the manifest in `directory`.
     ///
-    /// The process runs through `xcrun` with the ambient environment, the
+    /// The process runs through the host's `swift` command with the ambient environment, the
     /// same way `swift build` does, so a manifest that branches on the
     /// environment evaluates here as it will in the build.
     static func run(
@@ -21,7 +21,7 @@ enum SwiftPMManifestDump {
         timeoutSeconds: Double,
         processRunner: ProcessRunner
     ) async throws -> Data {
-        var result = try await processRunner(ToolPaths.xcrun, arguments, directory, timeoutSeconds)
+        var result = try await processRunner(ToolPaths.swift.executable, arguments, directory, timeoutSeconds)
 
         // A truncated capture (`outputComplete == false`) has reached this
         // point on real CI with an empty stderr under extreme resource
@@ -35,7 +35,7 @@ enum SwiftPMManifestDump {
         // bounded retry, not an open-ended loop: a manifest that is
         // genuinely unreadable fails the same way on the retry too.
         if !result.outputComplete {
-            result = try await processRunner(ToolPaths.xcrun, arguments, directory, timeoutSeconds)
+            result = try await processRunner(ToolPaths.swift.executable, arguments, directory, timeoutSeconds)
         }
 
         guard result.outputComplete else {

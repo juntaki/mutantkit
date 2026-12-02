@@ -81,7 +81,7 @@ struct RelationalOperatorSchemataRuntimeAcceptanceTests {
         let entry = try #require(program.entries.first)
         let token = try #require(entry.selectorToken)
 
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-relational-schemata-runtime-spike-\(UUID().uuidString)")
         let sourcesDirectory = directory.appendingPathComponent("Sources/RelationalSchemataRuntimeSpike")
         try FileManager.default.createDirectory(at: sourcesDirectory, withIntermediateDirectories: true)
@@ -156,7 +156,7 @@ struct RelationalOperatorSchemataRuntimeAcceptanceTests {
         #expect(unmutated.output.contains("lhsCount=1"), "the left operand must be evaluated exactly once, not zero or twice")
         #expect(unmutated.output.contains("rhsCount=1"), "the right operand must be evaluated exactly once, not zero or twice")
 
-        let transcriptPath = FileManager.default.temporaryDirectory.appendingPathComponent("transcript-\(UUID().uuidString).bin")
+        let transcriptPath = TestTemp.root.appendingPathComponent("transcript-\(UUID().uuidString).bin")
         defer { try? FileManager.default.removeItem(at: transcriptPath) }
 
         let mutated = try runSpikeExecutable(at: directory, environment: [

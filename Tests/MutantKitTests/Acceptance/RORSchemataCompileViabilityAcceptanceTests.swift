@@ -20,7 +20,7 @@ import Testing
 @Suite("Acceptance: relational-operator schemata compile viability", .enabled(if: Acceptance.isEnabled))
 struct RORSchemataCompileViabilityAcceptanceTests {
     private func typeChecks(_ source: String) throws -> Bool {
-        let file = FileManager.default.temporaryDirectory
+        let file = TestTemp.root
             .appendingPathComponent("relational-schemata-compile-viability-\(UUID().uuidString).swift")
         try Data(source.utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }

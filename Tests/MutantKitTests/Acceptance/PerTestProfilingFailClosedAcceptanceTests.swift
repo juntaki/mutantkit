@@ -29,7 +29,8 @@ struct PerTestProfilingFailClosedAcceptanceTests {
         let adapter = SwiftPackageMacOSAdapter(configuration: Configuration())
         let artifact = try await adapter.buildBaseline(in: workspace)
 
-        let map = await adapter.measurePerTestCoverage(artifact: artifact, in: workspace, timeoutSeconds: 60)
+        let map = await adapter.measurePerTestCoverage(artifact: artifact, in: workspace, timeoutSeconds: 60, scope: nil,
+                                                       baselineTestDurations: nil)
 
         let profile = try #require(map, "the serial reference profiler produced no attribution")
         #expect(
@@ -56,7 +57,9 @@ struct PerTestProfilingFailClosedAcceptanceTests {
         #expect(tests.count == 2, "fixture drifted: expected exactly widgetANeverFails + widgetBNeverProfiles")
 
         let map = try #require(
-            await adapter.measurePerTestCoverage(artifact: artifact, in: workspace, timeoutSeconds: Self.isolatedRunTimeoutSeconds),
+            await adapter.measurePerTestCoverage(
+                artifact: artifact, in: workspace, timeoutSeconds: Self.isolatedRunTimeoutSeconds, scope: nil, baselineTestDurations: nil
+            ),
             "the per-test pass should keep the measurable test's attribution and carry the unmeasurable one explicitly"
         )
 

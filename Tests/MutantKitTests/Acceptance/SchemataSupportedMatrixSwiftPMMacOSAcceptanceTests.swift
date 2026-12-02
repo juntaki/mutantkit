@@ -77,7 +77,7 @@ struct SchemataSupportedMatrixSwiftPMMacOSAcceptanceTests {
     /// that a real release install resolves the same runtime via
     /// `.provenance == .bundled` instead.
     private func assertOverrideProvenance() throws {
-        let located = try SchemataRuntimeLibraryLocator.locate(for: .macOS)
+        let located = try SchemataRuntimeLibraryLocator.locate(for: .host)
         #expect(located.provenance == .override)
     }
 

@@ -45,7 +45,7 @@ struct ResolvedDestinationPlatformTests {
     }
 
     private func pool(devices: [String: [(udid: String, name: String)]]) -> SimulatorPool {
-        SimulatorPool(workingDirectory: FileManager.default.temporaryDirectory, processRunner: { _, arguments, _, _ in
+        SimulatorPool(workingDirectory: TestTemp.root, processRunner: { _, arguments, _, _ in
             let body = arguments.contains("runtimes")
                 ? SimctlFixtures.runtimesJSON([.init(SimctlFixtures.prefix + "iOS-26-0", "26.0", "iOS")])
                 : SimctlFixtures.devicesJSON(devices)
@@ -57,7 +57,7 @@ struct ResolvedDestinationPlatformTests {
     }
 
     private func writeMainFormatManifest() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("run-manifest-\(UUID().uuidString).json")
+        let url = TestTemp.root.appendingPathComponent("run-manifest-\(UUID().uuidString).json")
         let device = SimulatorDevice(
             udid: "UDID-1", name: "iPhone 17 Pro", runtimeIdentifier: SimctlFixtures.prefix + "iOS-26-0", state: "Booted"
         )

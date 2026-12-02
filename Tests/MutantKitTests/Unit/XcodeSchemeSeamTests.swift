@@ -6,7 +6,7 @@ import Testing
 @Suite("Xcode scheme action flags")
 struct XcodeSchemeSeamTests {
     private func scheme(entries: String, implicit: String) throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("seam-\(UUID().uuidString).xcodeproj")
+        let root = TestTemp.root.appendingPathComponent("seam-\(UUID().uuidString).xcodeproj")
         let dir = root.appendingPathComponent("xcshareddata/xcschemes")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let xml = "<Scheme><BuildAction buildImplicitDependencies = \"\(implicit)\"><BuildActionEntries>\(entries)</BuildActionEntries></BuildAction></Scheme>"

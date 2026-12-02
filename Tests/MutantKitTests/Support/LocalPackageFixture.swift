@@ -19,7 +19,7 @@ enum LocalPackageFixture {
     /// A fresh directory that stands in for the common parent of a project
     /// and its sibling packages.
     static func makeLayoutRoot(label: String) throws -> URL {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemp.root
             .appendingPathComponent("MutantKit-\(label)-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root

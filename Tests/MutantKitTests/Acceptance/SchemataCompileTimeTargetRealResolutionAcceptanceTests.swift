@@ -20,7 +20,7 @@ struct SchemataCompileTimeTargetRealResolutionAcceptanceTests {
     private static let clientFile = "Sources/Client/Client.swift"
 
     private static func writeFixture() throws -> URL {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemp.root
             .appendingPathComponent("mutantkit-macro-fixture-\(UUID().uuidString)", isDirectory: true)
         let files: [String: String] = [
             "Package.swift": """

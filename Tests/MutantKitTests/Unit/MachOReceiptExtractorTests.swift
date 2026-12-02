@@ -267,7 +267,7 @@ struct MachOReceiptExtractorTests {
     /// closest this test can get to ground truth.
     @Test("a real swiftc-built binary's LC_UUID matches dwarfdump's own reading", .subprocessExclusive)
     func realBuiltBinaryUUIDMatchesDwarfdump() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("macho-fixture-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("macho-fixture-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 

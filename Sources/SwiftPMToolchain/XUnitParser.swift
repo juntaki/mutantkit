@@ -1,5 +1,8 @@
 import Foundation
 import MutationModel
+#if canImport(FoundationXML)
+    import FoundationXML
+#endif
 
 /// Reads the JUnit XML that `swift test --xunit-output` produces.
 ///
@@ -11,15 +14,15 @@ import MutationModel
 /// `xunit.xml` for XCTest and `xunit-swift-testing.xml` for Swift Testing. A
 /// package may use either or both, so both are read and merged; reading only the
 /// requested path silently reports zero tests for a Swift Testing suite.
-enum XUnitParser {
+public enum XUnitParser {
     /// The paths SwiftPM may write, given the `--xunit-output` value it was passed.
-    static func candidatePaths(for requested: URL) -> [URL] {
+    public static func candidatePaths(for requested: URL) -> [URL] {
         [requested, swiftTestingSiblingPath(for: requested)]
     }
 
     /// The Swift Testing sibling SwiftPM derives from `--xunit-output`'s own
     /// requested path — `<stem>-swift-testing.<ext>` alongside it.
-    static func swiftTestingSiblingPath(for requested: URL) -> URL {
+    public static func swiftTestingSiblingPath(for requested: URL) -> URL {
         let directory = requested.deletingLastPathComponent()
         let stem = requested.deletingPathExtension().lastPathComponent
         let ext = requested.pathExtension.isEmpty ? "xml" : requested.pathExtension
@@ -30,7 +33,7 @@ enum XUnitParser {
     ///
     /// Returns `nil` when no report exists at all, which the caller must treat as
     /// "no verdict" rather than as a suite of zero passing tests.
-    static func summary(forRequestedOutput requested: URL) -> TestOutcomeSummary? {
+    public static func summary(forRequestedOutput requested: URL) -> TestOutcomeSummary? {
         let suites = candidatePaths(for: requested).compactMap { parse(contentsOf: $0) }
         guard !suites.isEmpty else { return nil }
 
@@ -63,6 +66,19 @@ enum XUnitParser {
         )
     }
 
+    /// Each test's share of the run's wall time, `classname/name` -> seconds (`Report.testDurations`), merged
+    /// over every report SwiftPM wrote; `nil` when none was written. Measured by the test framework around the
+    /// test body only, so a caller that bounds a process adds the cost of starting one.
+    public static func testDurations(forRequestedOutput requested: URL) -> [String: Double]? {
+        let suites = candidatePaths(for: requested).compactMap { parse(contentsOf: $0) }
+        guard !suites.isEmpty else { return nil }
+        var merged: [String: Double] = [:]
+        for report in suites {
+            for (name, seconds) in report.testDurations { merged[name, default: 0] += seconds }
+        }
+        return merged
+    }
+
     /// The merged *executed* count — `total` minus `skipped` — without
     /// `summary`'s "an all-zero merge means no measurement" collapse: the
     /// opposite fact a selected-test shortfall check needs, proof that a
@@ -76,7 +92,7 @@ enum XUnitParser {
     /// `tests="1" skipped="1"`, so counting it as executed would let a
     /// selected test that never actually ran satisfy the shortfall check —
     /// exactly the false pass this check exists to prevent.
-    static func rawExecutedCount(forRequestedOutput requested: URL) -> Int? {
+    public static func rawExecutedCount(forRequestedOutput requested: URL) -> Int? {
         let suites = candidatePaths(for: requested).compactMap { parse(contentsOf: $0) }
         guard !suites.isEmpty else { return nil }
         return suites.reduce(0) { $0 + $1.total - $1.skipped }
@@ -96,7 +112,7 @@ enum XUnitParser {
     /// Swift Testing sibling itself was not written or did not parse, the
     /// same "genuinely unknown" contract `rawExecutedCount` uses, scoped to
     /// the one report this claim is actually about.
-    static func swiftTestingExecutedCount(forRequestedOutput requested: URL) -> Int? {
+    public static func swiftTestingExecutedCount(forRequestedOutput requested: URL) -> Int? {
         guard let report = parse(contentsOf: swiftTestingSiblingPath(for: requested)) else { return nil }
         return report.total - report.skipped
     }
@@ -110,7 +126,7 @@ enum XUnitParser {
     /// skipped tests out of it (`tests="3" skipped="1"` for four test cases), so subtracting
     /// `skipped` from it counts a skipped test twice. A report with suite attributes only falls back
     /// to `total - skipped`.
-    static func swiftTestingAccountedCount(forRequestedOutput requested: URL) -> Int? {
+    public static func swiftTestingAccountedCount(forRequestedOutput requested: URL) -> Int? {
         guard let report = parse(contentsOf: swiftTestingSiblingPath(for: requested)) else { return nil }
         return report.testcaseCount > 0 ? report.testcaseCount : report.total - report.skipped
     }
@@ -118,26 +134,42 @@ enum XUnitParser {
     /// How many tests the Swift Testing report records as skipped. A skipped test is reported as a
     /// `testcase` with a `skipped` child under a suite that counts `tests="0"`, which is why the
     /// merged summary of such a run is empty; this reads the count the report states.
-    static func swiftTestingSkippedCount(forRequestedOutput requested: URL) -> Int? {
+    public static func swiftTestingSkippedCount(forRequestedOutput requested: URL) -> Int? {
         parse(contentsOf: swiftTestingSiblingPath(for: requested))?.skipped
     }
 
-    struct Report {
-        var total = 0
-        var failed = 0
-        var skipped = 0
+    public struct Report {
+        public var total = 0
+        public var failed = 0
+        public var skipped = 0
         /// `testcase` elements, skipped ones included.
-        var testcaseCount = 0
-        var duration: Double = 0
-        var failingTests: [String] = []
+        public var testcaseCount = 0
+        public var duration: Double = 0
+        public var failingTests: [String] = []
+        /// Each `testcase`'s share of its `testsuite`'s wall time, keyed `classname/name` as `failingTests` is.
+        /// A test named twice keeps the sum of its entries.
+        ///
+        /// A testcase's own `time` is the wall time from its start to its end. Swift Testing runs the tests of
+        /// one process concurrently, so that span includes the time the test waited for its siblings: the
+        /// testcase times of a full suite add up to far more than the run took (48720 s for a 328 s run, about
+        /// 150x), and a few tests' times would bound a run of just those tests at the whole-suite limit. So
+        /// when a suite's testcase times add up to more than the suite's own `time`, each is scaled by
+        /// `time / sum`, which makes them add up to the run's wall time. A suite that ran its tests one after
+        /// another (an XCTest report) adds up to no more than its `time` and keeps the measured values, as
+        /// does a suite that states no `time`. The share is an estimate of what the test costs a run, not a
+        /// bound on it: a test that is long on its own gets the same share as one that only waited, so a
+        /// limit derived from it can be too short; `NarrowedLimitGuard` is what makes such a limit harmless.
+        public var testDurations: [String: Double] = [:]
+
+        public init() {}
     }
 
-    static func parse(contentsOf url: URL) -> Report? {
+    public static func parse(contentsOf url: URL) -> Report? {
         guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
         return parse(data)
     }
 
-    static func parse(_ data: Data) -> Report? {
+    public static func parse(_ data: Data) -> Report? {
         let delegate = Delegate()
         let parser = XMLParser(data: data)
         parser.delegate = delegate
@@ -154,6 +186,9 @@ enum XUnitParser {
         /// `failed`, deflates `passed = total - failed - skipped`, and lists the
         /// same test three times as having caught the mutant.
         private var currentTestFailed = false
+        /// Each open `testsuite`'s `time` and its own testcases' times, innermost last, folded into
+        /// `report.testDurations` when it closes. The first frame holds testcases outside any suite.
+        private var suites: [(time: Double?, durations: [String: Double])] = [(nil, [:])]
 
         func parser(
             _ parser: XMLParser,
@@ -169,6 +204,7 @@ enum XUnitParser {
                 report.total += attributes["tests"].flatMap(Int.init) ?? 0
                 report.skipped += attributes["skipped"].flatMap(Int.init) ?? 0
                 report.duration += attributes["time"].flatMap(Double.init) ?? 0
+                suites.append((attributes["time"].flatMap(Double.init), [:]))
 
             case "testcase":
                 let suite = attributes["classname"] ?? "?"
@@ -176,6 +212,10 @@ enum XUnitParser {
                 currentTest = "\(suite)/\(name)"
                 currentTestFailed = false
                 report.testcaseCount += 1
+                // A testcase that states no time (a skipped one) has no duration, never a zero one.
+                if let seconds = attributes["time"].flatMap(Double.init) {
+                    suites[suites.count - 1].durations["\(suite)/\(name)", default: 0] += seconds
+                }
 
             case "failure", "error":
                 // Derived from the elements rather than the suite's `failures`
@@ -194,6 +234,10 @@ enum XUnitParser {
             namespaceURI: String?,
             qualifiedName: String?
         ) {
+            if elementName == "testsuite", suites.count > 1 {
+                fold(suites.removeLast())
+                return
+            }
             guard elementName == "testcase" else { return }
             if currentTestFailed {
                 report.failed += 1
@@ -203,6 +247,20 @@ enum XUnitParser {
             }
             currentTest = nil
             currentTestFailed = false
+        }
+
+        func parserDidEndDocument(_ parser: XMLParser) {
+            // Testcases outside any `testsuite` keep their own times.
+            for frame in suites { fold(frame) }
+            suites = []
+        }
+
+        /// Adds a closed suite's own testcase times to the report as their share of the suite's wall time (see
+        /// `Report.testDurations`).
+        private func fold(_ frame: (time: Double?, durations: [String: Double])) {
+            let sum = frame.durations.values.reduce(0, +)
+            let scale = frame.time.map { time in time > 0 && sum > time ? time / sum : 1 } ?? 1
+            for (name, seconds) in frame.durations { report.testDurations[name, default: 0] += seconds * scale }
         }
     }
 }

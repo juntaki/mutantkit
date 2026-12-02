@@ -146,7 +146,7 @@ struct PlanCommand: AsyncParsableCommand {
     static func validateDiffBaseAndSince(diffBase: String?, since: String?) throws {
         if diffBase != nil, since != nil, diffBase != since {
             // v0.5 Stable Contracts: diagnostics go to stderr, not stdout.
-            FileHandle.standardError.write(Data("Pass either --diff-base or --since, not two different refs.\n".utf8))
+            StderrDiagnostics.note("Pass either --diff-base or --since, not two different refs.")
             throw ExitCode(MutantKitExit.operationalError)
         }
     }
@@ -158,16 +158,17 @@ struct PlanCommand: AsyncParsableCommand {
     // Failing here instead means every plan.json that does get written
     // always has a trustworthy toolchain identity.
     private func resolvedToolchain(root: URL) async throws -> ToolchainFingerprint {
-        let toolchainProbe = await ToolchainProbe.fingerprint(workingDirectory: root)
+        // A containment refusal (Linux without a delegated cgroup) propagates with its own remedy.
+        let toolchainProbe = try await ToolchainProbe.fingerprint(workingDirectory: root)
         guard let toolchain = Self.toolchainForPlanning(from: toolchainProbe) else {
             // v0.5 Stable Contracts: diagnostics go to stderr, not stdout.
-            FileHandle.standardError.write(Data("""
+            StderrDiagnostics.write("""
             Could not establish this machine's toolchain identity: a probe \
             (swift/xcodebuild/xcrun) failed, timed out, or produced no \
             parseable output. Writing a plan now would record an \
             under-evidenced toolchain identity in plan.json. Re-run \
             `mutantkit plan` once the toolchain can be probed cleanly.\n
-            """.utf8))
+            """)
             throw ExitCode(MutantKitExit.operationalError)
         }
         return toolchain
@@ -187,14 +188,14 @@ struct PlanCommand: AsyncParsableCommand {
 
     private static func warnIfNothingDiscovered(_ plan: MutationPlan) {
         guard plan.discoveredCount == 0 else { return }
-        FileHandle.standardError.write(Data("""
+        StderrDiagnostics.write("""
         warning: zero mutations discovered. This is either a genuinely trivial project, \
         or sources.include/exclude in mutantkit.yml does not match this project's real \
         source layout (a common cause: setup's generated default of "Sources/**" assumes \
         a SwiftPM-style layout, which a plain Xcode-app-template project — sources directly \
         under a folder named after the app, not "Sources/" — does not follow). Check \
         sources.include against your project's actual source directories.\n\n
-        """.utf8))
+        """)
     }
 }
 
