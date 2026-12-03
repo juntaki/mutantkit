@@ -47,7 +47,7 @@ struct SchemeSourceWiringTests {
     }
 
     private static func projectRoot() throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("scheme-wiring-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("scheme-wiring-\(UUID().uuidString)")
         try FileManager.default.createDirectory(
             at: root.appendingPathComponent("App.xcodeproj"), withIntermediateDirectories: true
         )
@@ -71,7 +71,7 @@ struct SchemeSourceWiringTests {
     }
 
     private func savedManifest(from resolution: AppleAdapterFactory.Resolution) throws -> RunManifest {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("wiring-manifest-\(UUID().uuidString).json")
+        let url = TestTemp.root.appendingPathComponent("wiring-manifest-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
         let context = RunCommand.ManifestWriteContext(
             resolution: resolution, settings: Configuration(), toolchain: makeToolchain(),

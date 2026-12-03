@@ -14,7 +14,7 @@ import Testing
 @Suite("Small CLI commands: previously unreached branches")
 struct SmallCLICommandCoverageGapTests {
     private func makeScratchDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemp.root
             .appendingPathComponent("MutantKit-SmallCLICommandCoverageGapTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

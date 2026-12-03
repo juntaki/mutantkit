@@ -54,7 +54,7 @@ struct SchemataMutationRunnerAcceptanceTests {
     """
 
     private func stageUnawarePackage() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-schemata-runner-\(UUID().uuidString)")
         let librarySourcesDirectory = directory.appendingPathComponent("Sources/SchemataRunnerFixtureLib")
         let testSourcesDirectory = directory.appendingPathComponent("Tests/SchemataRunnerFixtureLibTests")
@@ -101,7 +101,7 @@ struct SchemataMutationRunnerAcceptanceTests {
     func fullRunProducesCorrectVerdicts() async throws {
         let projectDirectory = try stageUnawarePackage()
         defer { try? FileManager.default.removeItem(at: projectDirectory) }
-        let scratchRoot = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-schemata-scratch-\(UUID().uuidString)")
+        let scratchRoot = TestTemp.root.appendingPathComponent("mutantkit-schemata-scratch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: scratchRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratchRoot) }
 

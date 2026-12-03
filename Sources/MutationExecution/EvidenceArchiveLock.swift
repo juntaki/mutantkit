@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#else
+    import Glibc
+#endif
 import Foundation
 import MutationModel
 
@@ -31,11 +35,11 @@ final class EvidenceArchiveLock: @unchecked Sendable {
     static func acquire(directory: URL, runID: String, now: Date = Date()) throws -> EvidenceArchiveLock? {
         let path = directory.appendingPathComponent(fileName).path
         // O_CLOEXEC: a spawned child must not inherit the descriptor and keep the lock alive.
-        let fd = Darwin.open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR)
+        let fd = PlatformLibc.open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR)
         guard fd >= 0 else { throw posixError(path, errno) }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
             let code = errno
-            Darwin.close(fd)
+            PlatformLibc.close(fd)
             if code == EWOULDBLOCK { return nil }
             throw posixError(path, code)
         }
@@ -45,10 +49,10 @@ final class EvidenceArchiveLock: @unchecked Sendable {
         do {
             let data = try JSONEncoder().encode(record)
             guard ftruncate(fd, 0) == 0,
-                  data.withUnsafeBytes({ Darwin.pwrite(fd, $0.baseAddress, $0.count, 0) }) == data.count
+                  data.withUnsafeBytes({ PlatformLibc.pwrite(fd, $0.baseAddress, $0.count, 0) }) == data.count
             else { throw posixError(path, errno) }
         } catch {
-            Darwin.close(fd)
+            PlatformLibc.close(fd)
             throw error
         }
         return EvidenceArchiveLock(fd: fd)
@@ -59,7 +63,7 @@ final class EvidenceArchiveLock: @unchecked Sendable {
         state.lock()
         defer { state.unlock() }
         guard fd >= 0 else { return }
-        Darwin.close(fd)
+        PlatformLibc.close(fd)
         fd = -1
     }
 
@@ -92,9 +96,9 @@ final class EvidenceArchiveLock: @unchecked Sendable {
     private static func withAbandonedLock<T>(of directory: URL, runID: String, _ body: (Int64) -> T) -> T? {
         let lockPath = directory.appendingPathComponent(fileName).path
         let manifest = directory.appendingPathComponent(EvidenceArchiveCodec.manifestFileName).path
-        let fd = Darwin.open(lockPath, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        let fd = PlatformLibc.open(lockPath, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { return nil }
-        defer { Darwin.close(fd) }
+        defer { PlatformLibc.close(fd) }
         // Taking it exclusively proves no writer holds it, and keeps one from starting until `body` is done.
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { return nil }
         guard !FileManager.default.fileExists(atPath: manifest),

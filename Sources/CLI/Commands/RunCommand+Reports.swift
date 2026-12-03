@@ -99,9 +99,9 @@ extension RunCommand {
         try raw.map { value in
             guard let kind = ReportKind(rawValue: value) else {
                 // v0.5 Stable Contracts: diagnostics go to stderr, not stdout.
-                FileHandle.standardError.write(Data(
-                    "Unknown report '\(value)'. Expected one of: \(ReportKind.allCases.map(\.rawValue).joined(separator: ", ")).\n".utf8
-                ))
+                StderrDiagnostics.note(
+                    "Unknown report '\(value)'. Expected one of: \(ReportKind.allCases.map(\.rawValue).joined(separator: ", "))."
+                )
                 throw ExitCode(MutantKitExit.operationalError)
             }
             return kind
@@ -113,7 +113,7 @@ extension RunCommand {
         _ report: RunReport,
         plan: MutationPlan,
         to store: RunHistoryStore,
-        stderr: (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }
+        stderr: (String) -> Void = { StderrDiagnostics.write($0) }
     ) -> String? {
         do {
             try store.record(report, plan: plan)
@@ -167,13 +167,13 @@ extension RunCommand {
     /// that function under this project's `function_body_length` limit, the
     /// same motive as `PostProvisioningInputs` nearby.
     static func failClosedForSimulatorPreparationFailure(_ preparation: SimulatorPreparationRecord) throws -> Never {
-        FileHandle.standardError.write(Data(
-            "Simulator \(preparation.name ?? "(unknown)") did not pass bootstatus: \(preparation.detail ?? "unknown failure").\n".utf8
-        ))
-        FileHandle.standardError.write(Data(
-            ("Failing closed before the baseline: a simulator that cannot be verified ready "
-                + "would surface as infrastructure failures mid-run.\n").utf8
-        ))
+        StderrDiagnostics.note(
+            "Simulator \(preparation.name ?? "(unknown)") did not pass bootstatus: \(preparation.detail ?? "unknown failure")."
+        )
+        StderrDiagnostics.write(
+            "Failing closed before the baseline: a simulator that cannot be verified ready "
+                + "would surface as infrastructure failures mid-run.\n"
+        )
         throw ExitCode(MutantKitExit.operationalError)
     }
 
@@ -190,7 +190,7 @@ extension RunCommand {
     }
 
     static func writeToStandardError(_ line: String) {
-        FileHandle.standardError.write(Data(line.utf8))
+        StderrDiagnostics.write(line)
     }
 
     /// `report` (if given) replaces the config's own `reports:` outright,

@@ -9,7 +9,7 @@ struct TestPriorityStoreSnapshotTests {
     private static let testB = TestIdentifier(target: "FakeTests", qualifiedName: "SomeClass/testB")
 
     private func scratchURL() -> URL {
-        FileManager.default.temporaryDirectory
+        TestTemp.root
             .appendingPathComponent("priority-store-\(UUID().uuidString)", isDirectory: true)
             .appendingPathComponent("priority.json")
     }
@@ -68,7 +68,7 @@ struct TestPriorityStoreSnapshotTests {
 
     @Test("A persistence failure is reported, not swallowed, and does not disturb in-run ordering")
     func persistenceFailureReported() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("priority-blocked-\(UUID().uuidString)")
+        let directory = TestTemp.root.appendingPathComponent("priority-blocked-\(UUID().uuidString)")
         try Data().write(to: directory) // a file where the parent directory must be
         let store = TestPriorityStore(url: directory.appendingPathComponent("priority.json"))
         await store.recordDetection(by: Self.testB)

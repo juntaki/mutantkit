@@ -9,7 +9,7 @@ struct SwiftPackageMacOSAdapterCoverageIncompleteTests {
     private let adapter = SwiftPackageMacOSAdapter(configuration: Configuration())
 
     private func makeProducts(bundles: [String], strays: [String] = [], profile: Bool, coverageJSON: Bool) throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-adapter-cov-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("mutantkit-adapter-cov-\(UUID().uuidString)")
         for bundle in bundles {
             let macOS = root.appendingPathComponent("\(bundle).xctest/Contents/MacOS", isDirectory: true)
             try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)

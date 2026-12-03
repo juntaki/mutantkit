@@ -54,7 +54,7 @@ struct MergeCommand: AsyncParsableCommand {
             ).record(merged, plan: loadedPlan)
         } catch {
             let diagnosis = "history write failed for \(merged.planID): \(error)"
-            FileHandle.standardError.write(Data("warning: \(diagnosis)\n".utf8))
+            StderrDiagnostics.warning("\(diagnosis)")
         }
 
         guard merged.integrity.passed else {

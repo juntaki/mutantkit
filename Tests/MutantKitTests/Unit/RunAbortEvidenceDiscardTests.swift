@@ -151,7 +151,7 @@ struct RunAbortEvidenceDiscardTests {
                 try await scenario.publish { refreshed.set() }
             })
         }
-        #expect(stderr.text.hasPrefix("Error: Run aborted: injected: pid 42"), "stderr: \(stderr.text)")
+        #expect(stderr.text.hasPrefix("error: Run aborted: injected: pid 42"), "stderr: \(stderr.text)")
         #expect(!FileManager.default.fileExists(atPath: scenario.output.path), "--output must not be written")
         #expect(!FileManager.default.fileExists(atPath: scenario.runDirectory.appendingPathComponent("report.html").path))
         #expect(!FileManager.default.fileExists(atPath: scenario.runDirectory.appendingPathComponent("history").path))
@@ -192,7 +192,7 @@ struct RunAbortEvidenceDiscardTests {
 // MARK: - Fixtures
 
 private func makeTempDir(prefix: String) -> URL {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+    let url = TestTemp.root.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
     try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
 }
@@ -379,7 +379,9 @@ private actor CoverageSelectingAdapter: TestSelecting, SchemataTestable {
         return scriptedRun(.failed, verified: true)
     }
 
-    func measurePerTestCoverage(artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double) async -> PerTestCoverageMap? {
+    func measurePerTestCoverage(
+        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double, scope: Set<String>?, baselineTestDurations: [String: Double]?
+    ) async -> PerTestCoverageMap? {
         measureCalls += 1
         if coverageTripsMonitor {
             // What `ProcessSupervisor.run` does for the coverage pass's own

@@ -1,6 +1,7 @@
 import Foundation
 import MutationExecution
 import MutationModel
+import SwiftPMToolchain
 
 /// Chooses the adapter for a project.
 ///
@@ -10,6 +11,27 @@ import MutationModel
 /// missing modules that look like the user's fault, and an unexplained choice
 /// gives them nothing to argue with.
 public enum AppleAdapterFactory {
+    /// A project kind this host cannot build at all.
+    public struct UnsupportedHostError: Error, CustomStringConvertible, Equatable {
+        public let kind: ProjectKind
+
+        public var description: String {
+            "A project of kind `\(kind.rawValue)` needs Xcode (`xcodebuild`, simulators), which exists only on macOS. "
+                + "On Linux only a Swift package built with `swift build` / `swift test` is supported "
+                + "(`project.kind: swiftPackageMacOS`, or a package that declares a host platform)."
+        }
+    }
+
+    /// Refuses, before anything is built, a kind that needs Xcode on a host without it.
+    static func requireHostSupport(for kind: ProjectKind, platform: HostPlatform = .current) throws {
+        switch (platform, kind) {
+        case (.linux, .xcodeProject), (.linux, .xcodeWorkspace), (.linux, .swiftPackageApple):
+            throw UnsupportedHostError(kind: kind)
+        default:
+            return
+        }
+    }
+
     /// The adapter, plus how the project was identified.
     public struct Resolution: Sendable {
         public let adapter: any ProjectAdapter
@@ -63,6 +85,7 @@ public enum AppleAdapterFactory {
         schemeDiscoveryLogPath: String?
     ) async throws -> Resolution {
         let detection = try await detect(configuration: configuration, in: directory, manifestDumps: manifestDumps)
+        try requireHostSupport(for: detection.kind)
         let (resolvedDestination, resolvedScheme) = try await resolveDestinationIfNeeded(
             for: detection, configuration: configuration, in: directory,
             processRunner: processRunner, schemeDiscoveryLogPath: schemeDiscoveryLogPath
@@ -93,6 +116,7 @@ public enum AppleAdapterFactory {
         replaying resolvedDestination: ResolvedDestination
     ) async throws -> Resolution {
         let detection = try await detect(configuration: configuration, in: directory, manifestDumps: nil)
+        try requireHostSupport(for: detection.kind)
         let completed = try await DestinationResolver.completingForReplay(
             resolvedDestination, using: SimulatorPool(workingDirectory: directory)
         )

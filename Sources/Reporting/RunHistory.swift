@@ -199,9 +199,7 @@ public struct RunHistoryStore: Sendable {
             } catch {
                 // Best-effort history: a record this build cannot read does
                 // not fail the command, but it is never silent.
-                FileHandle.standardError.write(Data(
-                    "warning: could not read history record \(url.lastPathComponent), skipping it (\(error))\n".utf8
-                ))
+                StderrDiagnostics.warning("could not read history record \(url.lastPathComponent), skipping it (\(error))")
                 return nil
             }
         }

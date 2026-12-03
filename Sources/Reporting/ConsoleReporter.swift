@@ -27,6 +27,11 @@ public struct ConsoleReporter: Reporter {
                     + "\(interruption.plannedMutants) mutants. Not a trustworthy measurement; resume the run to finish it."
             ))
         }
+        let infrastructure = InfrastructureResultPolicy(report: report)
+        if let headline = infrastructure.headline {
+            let label = palette.bold("Infrastructure: ")
+            out.append((infrastructure.exceedsThreshold ? palette.red(label) : label) + headline)
+        }
         out.append(baselineSection(report))
         out.append(integritySection(report))
         out.append(scoreSection(report))

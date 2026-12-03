@@ -16,8 +16,10 @@ extension SwiftPackageMacOSAdapter {
         let urls = paths.filter { $0.hasSuffix(".swift") }.sorted().map { sources.appendingPathComponent($0) }
         guard let instrumentation = StaticInitializerInstrumentation.rewrite(urls) else { return nil }
         let built = try? await ProcessSupervisor.run(
-            executable: ToolPaths.xcrun,
-            arguments: ["swift", "build", "--build-tests", "--enable-code-coverage"],
+            executable: ToolPaths.swift.executable,
+            arguments: ToolPaths.swiftBuilding(
+                ["build", "--build-tests", "--enable-code-coverage"] + jobBudget.swiftArguments(coverage: true)
+            ),
             workingDirectory: package,
             timeoutSeconds: timeoutSeconds,
             terminationGracePeriodSeconds: configuration.timeouts.terminationGracePeriodSeconds

@@ -88,13 +88,16 @@ public struct PrioritizingTestAdapter: TestSelecting, TestAdapterWrapping, Senda
     public func measurePerTestCoverage(
         artifact: BuildArtifact,
         in workspace: URL,
-        timeoutSeconds: Double
+        timeoutSeconds: Double,
+        scope: Set<String>?, baselineTestDurations: [String: Double]?
     ) async -> PerTestCoverageMap? {
         guard let selecting = selectingBase else { return nil }
         return await selecting.measurePerTestCoverage(
             artifact: artifact,
             in: workspace,
-            timeoutSeconds: timeoutSeconds
+            timeoutSeconds: timeoutSeconds,
+            scope: scope,
+            baselineTestDurations: baselineTestDurations
         )
     }
 
@@ -343,9 +346,9 @@ public actor TestPriorityStore {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let lockPath = url.path + ".lock"
-            let fd = Darwin.open(lockPath, O_RDWR | O_CREAT | O_CLOEXEC, S_IRUSR | S_IWUSR)
+            let fd = PlatformLibc.open(lockPath, O_RDWR | O_CREAT | O_CLOEXEC, S_IRUSR | S_IWUSR)
             guard fd >= 0 else { throw PersistError("cannot open lock \(lockPath): \(String(cString: strerror(errno)))") }
-            defer { Darwin.close(fd) } // closing drops the flock
+            defer { PlatformLibc.close(fd) } // closing drops the flock
             var locked = flock(fd, LOCK_EX)
             while locked != 0, errno == EINTR { locked = flock(fd, LOCK_EX) }
             guard locked == 0 else { throw PersistError("cannot lock \(lockPath): \(String(cString: strerror(errno)))") }
@@ -405,6 +408,6 @@ extension TestPriorityStore {
     }
 
     @Sendable private static func standardError(_ line: String) {
-        FileHandle.standardError.write(Data(line.utf8))
+        StderrDiagnostics.write(line)
     }
 }

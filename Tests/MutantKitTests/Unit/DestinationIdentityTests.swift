@@ -28,7 +28,7 @@ struct DestinationIdentityTests {
     }
 
     private func tempRoot() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("dest-id-\(UUID().uuidString)")
+        let url = TestTemp.root.appendingPathComponent("dest-id-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }

@@ -22,7 +22,7 @@ struct InspectCommandAgentJSONTests {
     func noResultReportsNoResultYet() throws {
         let point = try makeAnchoredPoint()
         let report = InspectCommand.agentEvidenceReport(
-            point: point, descriptor: makeDescriptor(), result: nil, toolchain: nil, projectRoot: FileManager.default.temporaryDirectory
+            point: point, descriptor: makeDescriptor(), result: nil, toolchain: nil, projectRoot: TestTemp.root
         )
 
         #expect(report.verdict == nil)
@@ -40,7 +40,7 @@ struct InspectCommandAgentJSONTests {
         let result = makeResult(point: point, outcome: .survived, testSummary: makeTestSummary(total: 4, passed: 4, failed: 0))
 
         let report = InspectCommand.agentEvidenceReport(
-            point: point, descriptor: makeDescriptor(), result: result, toolchain: nil, projectRoot: FileManager.default.temporaryDirectory
+            point: point, descriptor: makeDescriptor(), result: result, toolchain: nil, projectRoot: TestTemp.root
         )
 
         #expect(report.verdict == "survived")
@@ -63,7 +63,7 @@ struct InspectCommandAgentJSONTests {
         let result = makeResult(point: point, outcome: .killedByAssertion, testSummary: summary)
 
         let report = InspectCommand.agentEvidenceReport(
-            point: point, descriptor: makeDescriptor(), result: result, toolchain: nil, projectRoot: FileManager.default.temporaryDirectory
+            point: point, descriptor: makeDescriptor(), result: result, toolchain: nil, projectRoot: TestTemp.root
         )
 
         #expect(report.verdict == "killedByAssertion")
@@ -129,7 +129,7 @@ struct InspectCommandAgentJSONTests {
         let point = try makeAnchoredPoint(file: "Sources/DoesNotExist.swift")
 
         let report = InspectCommand.agentEvidenceReport(
-            point: point, descriptor: makeDescriptor(), result: nil, toolchain: nil, projectRoot: FileManager.default.temporaryDirectory
+            point: point, descriptor: makeDescriptor(), result: nil, toolchain: nil, projectRoot: TestTemp.root
         )
 
         #expect(report.source.context == nil)
@@ -139,7 +139,7 @@ struct InspectCommandAgentJSONTests {
     func jsonUsesTheOperatorKeyName() throws {
         let point = try makeAnchoredPoint()
         let report = InspectCommand.agentEvidenceReport(
-            point: point, descriptor: makeDescriptor(), result: nil, toolchain: nil, projectRoot: FileManager.default.temporaryDirectory
+            point: point, descriptor: makeDescriptor(), result: nil, toolchain: nil, projectRoot: TestTemp.root
         )
 
         let data = try MutationPlan.encoder().encode(report)
@@ -153,7 +153,7 @@ struct InspectCommandAgentJSONTests {
     func guidanceIsAlwaysPresent() throws {
         let point = try makeAnchoredPoint()
         let report = InspectCommand.agentEvidenceReport(
-            point: point, descriptor: makeDescriptor(), result: nil, toolchain: nil, projectRoot: FileManager.default.temporaryDirectory
+            point: point, descriptor: makeDescriptor(), result: nil, toolchain: nil, projectRoot: TestTemp.root
         )
 
         #expect(report.guidance.testBehaviorNotMutation == true)
@@ -176,7 +176,7 @@ struct InspectCommandAgentJSONTests {
     // MARK: - Helpers
 
     private func makeScratchDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("inspect-json-tests-\(UUID().uuidString)")
+        let url = TestTemp.root.appendingPathComponent("inspect-json-tests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }

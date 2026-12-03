@@ -51,7 +51,7 @@ struct XcodeSchemataConfirmationAcceptanceTests {
     """
 
     private func stageProject() throws -> (directory: URL, projectFile: URL) {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-xcode-confirm-\(UUID().uuidString)")
         let librarySourcesDirectory = directory.appendingPathComponent("Sources")
         let testSourcesDirectory = directory.appendingPathComponent("Tests")
@@ -133,7 +133,7 @@ struct XcodeSchemataConfirmationAcceptanceTests {
     func crashIsConfirmedByARealIndependentProcess() async throws {
         let (directory, projectFile) = try stageProject()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let scratchRoot = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-xcode-confirm-scratch-\(UUID().uuidString)")
+        let scratchRoot = TestTemp.root.appendingPathComponent("mutantkit-xcode-confirm-scratch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: scratchRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratchRoot) }
 

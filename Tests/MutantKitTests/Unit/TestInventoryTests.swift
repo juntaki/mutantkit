@@ -67,7 +67,7 @@ struct FreshResultBundleTests {
     }
 
     private func scratch() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = TestTemp.root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
     }
@@ -85,7 +85,7 @@ struct FreshResultBundleTests {
 
     @Test("A result directory that cannot be created is reported")
     func failedCreationIsReported() throws {
-        let bundle = FileManager.default.temporaryDirectory
+        let bundle = TestTemp.root
             .appendingPathComponent(UUID().uuidString).appendingPathComponent("r.xcresult")
         let failure = XCTestInvocationService.prepareFreshResultBundle(bundle, fileManager: RefusingCreation())
         #expect(failure?.contains("could not be created") == true)
@@ -145,7 +145,7 @@ struct InvocationOwnsFreshBundleTests {
     }
 
     private func scratch() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = TestTemp.root.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
     }

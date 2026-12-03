@@ -65,7 +65,7 @@ struct XcodeSchemataAdapterAcceptanceTests {
         let entry = try #require(program.entries.first)
         let token = try #require(entry.selectorToken)
 
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-xcode-adapter-conformance-\(UUID().uuidString)")
         let librarySourcesDirectory = directory.appendingPathComponent("Sources")
         let testSourcesDirectory = directory.appendingPathComponent("Tests")
@@ -151,7 +151,7 @@ struct XcodeSchemataAdapterAcceptanceTests {
         #expect(unmutated.status == .passed, "no requested token must behave exactly like the original program: \(unmutated.diagnosis)")
 
         let runID = RunID()
-        let transcriptPath = FileManager.default.temporaryDirectory.appendingPathComponent("transcript-\(UUID().uuidString).bin")
+        let transcriptPath = TestTemp.root.appendingPathComponent("transcript-\(UUID().uuidString).bin")
         defer { try? FileManager.default.removeItem(at: transcriptPath) }
 
         let mutated = try await adapter.runSchemataToken(
@@ -232,7 +232,7 @@ struct XcodeSchemataAdapterAcceptanceTests {
 
     @Test("buildSchemataChunk refuses a lowered source whose relative path resolves outside the workspace")
     func buildSchemataChunkRejectsPathTraversal() async throws {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-xcode-adapter-conformance-traversal-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }

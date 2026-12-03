@@ -142,7 +142,7 @@ struct SchemataMatrixIOSSimulatorAcceptanceTests {
         let entry = try #require(program.entries.first)
         let token = try #require(entry.selectorToken)
 
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-matrix-ios-simulator-evidence-\(UUID().uuidString)")
         let librarySourcesDirectory = directory.appendingPathComponent("Sources")
         let testSourcesDirectory = directory.appendingPathComponent("Tests")
@@ -299,7 +299,7 @@ struct SchemataMatrixIOSSimulatorAcceptanceTests {
         #expect(artifact.productHash != nil, "a real build must produce a hashable product")
 
         let runID = RunID()
-        let transcriptPath = FileManager.default.temporaryDirectory.appendingPathComponent("transcript-\(UUID().uuidString).bin")
+        let transcriptPath = TestTemp.root.appendingPathComponent("transcript-\(UUID().uuidString).bin")
         defer { try? FileManager.default.removeItem(at: transcriptPath) }
 
         // `timeoutSeconds` was 180. Real public CI evidence (2026-09-10/11,

@@ -109,3 +109,13 @@ disabled_rules:
 # move introduces (a leftover import no syntax-only rule sees).
 analyzer_rules:
   - unused_import
+
+# On Apple platforms swift-crypto's `Crypto` module only re-exports
+# `CryptoKit`, so the analyzer attributes `SHA256` to `CryptoKit` and would call
+# `import Crypto` unused. It is the one spelling that builds on every platform
+# (Linux has no CryptoKit), so it stays.
+unused_import:
+  allowed_transitive_imports:
+    - module: Crypto
+      allowed_transitive_imports:
+        - CryptoKit

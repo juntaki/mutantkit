@@ -16,12 +16,12 @@ struct PrioritizingTestAdapterTests {
     private static let testB = TestIdentifier(target: "FakeTests", qualifiedName: "SomeClass/testB")
 
     private func store() -> TestPriorityStore {
-        TestPriorityStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("priority-\(UUID().uuidString).json"))
+        TestPriorityStore(url: TestTemp.root.appendingPathComponent("priority-\(UUID().uuidString).json"))
     }
 
     private func artifact() -> BuildArtifact {
         BuildArtifact(
-            productsDirectory: FileManager.default.temporaryDirectory, productHash: "h1", xctestrunPath: nil,
+            productsDirectory: TestTemp.root, productHash: "h1", xctestrunPath: nil,
             command: CommandRecord(executable: "swift", arguments: ["build"], workingDirectory: "/t")
         )
     }
@@ -48,7 +48,7 @@ struct PrioritizingTestAdapterTests {
         let point = try makeAnchoredPoint()
 
         let result = try await adapter.runMutant(
-            point, artifact: artifact(), in: FileManager.default.temporaryDirectory, timeoutSeconds: 30,
+            point, artifact: artifact(), in: TestTemp.root, timeoutSeconds: 30,
             selectedTests: [Self.testA, Self.testB]
         )
 
@@ -71,7 +71,7 @@ struct PrioritizingTestAdapterTests {
         let point = try makeAnchoredPoint()
 
         _ = try await adapter.runMutant(
-            point, artifact: artifact(), in: FileManager.default.temporaryDirectory, timeoutSeconds: 30,
+            point, artifact: artifact(), in: TestTemp.root, timeoutSeconds: 30,
             selectedTests: [Self.testA]
         )
 
@@ -91,7 +91,7 @@ struct PrioritizingTestAdapterTests {
         let point = try makeAnchoredPoint()
 
         _ = try await adapter.runMutant(
-            point, artifact: artifact(), in: FileManager.default.temporaryDirectory, timeoutSeconds: 30,
+            point, artifact: artifact(), in: TestTemp.root, timeoutSeconds: 30,
             selectedTests: []
         )
 
@@ -116,7 +116,7 @@ struct PrioritizingTestAdapterTests {
         let point = try makeAnchoredPoint()
 
         let result = try await adapter.runMutant(
-            point, artifact: artifact(), in: FileManager.default.temporaryDirectory, timeoutSeconds: 30,
+            point, artifact: artifact(), in: TestTemp.root, timeoutSeconds: 30,
             selectedTests: [Self.testA, Self.testB]
         )
 
@@ -137,7 +137,7 @@ struct PrioritizingTestAdapterTests {
         let point = try makeAnchoredPoint()
 
         let result = try await adapter.runMutant(
-            point, artifact: artifact(), in: FileManager.default.temporaryDirectory, timeoutSeconds: 30,
+            point, artifact: artifact(), in: TestTemp.root, timeoutSeconds: 30,
             selectedTests: [Self.testA, Self.testB]
         )
 
@@ -156,7 +156,7 @@ struct PrioritizingTestAdapterTests {
         let adapter = PrioritizingTestAdapter(base: fake, priorityStore: store())
 
         let result = await adapter.measurePerTestCoverage(
-            artifact: artifact(), in: FileManager.default.temporaryDirectory, timeoutSeconds: 30
+            artifact: artifact(), in: TestTemp.root, timeoutSeconds: 30, scope: nil, baselineTestDurations: nil
         )
 
         #expect(result == coverage, "the real measured map must be returned, not thrown away")
@@ -167,7 +167,7 @@ struct PrioritizingTestAdapterTests {
         let adapter = PrioritizingTestAdapter(base: PlainTestAdapterOnly(), priorityStore: store())
 
         let result = await adapter.measurePerTestCoverage(
-            artifact: artifact(), in: FileManager.default.temporaryDirectory, timeoutSeconds: 30
+            artifact: artifact(), in: TestTemp.root, timeoutSeconds: 30, scope: nil, baselineTestDurations: nil
         )
 
         #expect(result == nil)
@@ -200,7 +200,8 @@ private actor ScriptedTestSelectingAdapter: TestSelecting {
     }
 
     func measurePerTestCoverage(
-        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double
+        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double,
+        scope: Set<String>?, baselineTestDurations: [String: Double]?
     ) async -> PerTestCoverageMap? {
         coverageMap
     }

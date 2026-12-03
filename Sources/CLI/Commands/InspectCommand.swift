@@ -270,7 +270,7 @@ extension InspectCommand {
             try JSONOutput.emit(ErrorJSON(error: "No mutation \(id) in \(plan)."))
         } else {
             // v0.5 Stable Contracts: diagnostics go to stderr, not stdout.
-            FileHandle.standardError.write(Data("No mutation \(id) in \(plan).\n".utf8))
+            StderrDiagnostics.note("No mutation \(id) in \(plan).")
         }
         throw ExitCode(MutantKitExit.operationalError)
     }
@@ -301,7 +301,7 @@ extension InspectCommand {
                     remedy: failure.remedy
                 )
             } else {
-                FileHandle.standardError.write(Data("\(failure.description)\n".utf8))
+                StderrDiagnostics.note("\(failure.description)")
             }
             throw ExitCode(MutantKitExit.operationalError)
         }

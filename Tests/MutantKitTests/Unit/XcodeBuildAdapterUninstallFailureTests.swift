@@ -61,7 +61,7 @@ struct XcodeBuildAdapterUninstallFailureTests {
     /// uses this; none reaches a real simulator, a real `simctl`, or a real
     /// `xcodebuild`.
     private func adapter(processRunner: @escaping ProcessRunner) -> XcodeBuildAdapter {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemp.root
         return XcodeBuildAdapter(
             configuration: Configuration(),
             kind: .xcodeProject,
@@ -96,7 +96,7 @@ struct XcodeBuildAdapterUninstallFailureTests {
     /// top-level target dictionary naming one `TestHostBundleIdentifier` —
     /// exactly the shape `bundleIdentifiers(inXCTestRun:)` already parses.
     private func makeXCTestRun() throws -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemp.root
             .appendingPathComponent("XcodeBuildAdapterUninstallFailureTests-\(UUID().uuidString).xctestrun")
         let plist: [String: Any] = [
             "SomeTarget": ["TestHostBundleIdentifier": Self.bundleID]
@@ -108,7 +108,7 @@ struct XcodeBuildAdapterUninstallFailureTests {
 
     private func artifact(xctestrunPath: URL?) -> BuildArtifact {
         BuildArtifact(
-            productsDirectory: FileManager.default.temporaryDirectory,
+            productsDirectory: TestTemp.root,
             productHash: nil,
             xctestrunPath: xctestrunPath,
             command: CommandRecord(executable: "xcodebuild", arguments: [], workingDirectory: "/tmp")
@@ -341,7 +341,7 @@ struct XcodeBuildAdapterUninstallFailureTests {
         ).runTestsAfterUninstall(
             lease: lease(udid: Self.bogusUDID),
             artifact: artifact(xctestrunPath: xctestrun),
-            in: FileManager.default.temporaryDirectory,
+            in: TestTemp.root,
             label: "uninstall-suppression-isolated",
             timeoutSeconds: 30
         )
@@ -368,7 +368,7 @@ struct XcodeBuildAdapterUninstallFailureTests {
         ).runSchemataTokenAfterUninstall(
             lease: lease(udid: Self.bogusUDID),
             artifact: artifact(xctestrunPath: xctestrun),
-            in: FileManager.default.temporaryDirectory,
+            in: TestTemp.root,
             timeoutSeconds: 30,
             environment: [:],
             testFilters: nil
@@ -397,7 +397,7 @@ struct XcodeBuildAdapterUninstallFailureTests {
         ).runTestsAfterUninstall(
             lease: lease(udid: Self.bogusUDID),
             artifact: artifact(xctestrunPath: xctestrun),
-            in: FileManager.default.temporaryDirectory,
+            in: TestTemp.root,
             label: "uninstall-suppression-empty-output",
             timeoutSeconds: 30
         )

@@ -1,4 +1,3 @@
-import Foundation
 import MutationModel
 
 extension MutationEvidenceAssembler {
@@ -14,9 +13,7 @@ extension MutationEvidenceAssembler {
         } catch {
             let diagnosis = "evidence archive write failed for \(mutationID): \(error)"
             if evidenceArchive.noteWriteFailure(diagnosis) {
-                FileHandle.standardError.write(
-                    Data("warning: \(diagnosis) (further archive write failures are counted, not repeated)\n".utf8)
-                )
+                StderrDiagnostics.warning("\(diagnosis) (further archive write failures are counted, not repeated)")
             }
         }
     }

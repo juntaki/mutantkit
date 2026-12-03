@@ -4,7 +4,7 @@ import Testing
 @Suite("ReadinessHandshake: waits end on the fact, never on a wall-clock budget")
 struct ReadinessHandshakeTests {
     private func tempPath() -> String {
-        FileManager.default.temporaryDirectory.appendingPathComponent("mkit-handshake-\(UUID().uuidString)").path
+        TestTemp.root.appendingPathComponent("mkit-handshake-\(UUID().uuidString)").path
     }
 
     @Test("A producer that is slow (longer than a poll tick, many times over) is waited for, not failed")
@@ -24,11 +24,12 @@ struct ReadinessHandshakeTests {
     @Test("A producer that is gone without writing fails promptly instead of waiting out any budget")
     func goneProducerFailsPromptly() {
         let path = tempPath()
-        let started = Date()
+        var checks = 0
         #expect(throws: ReadinessHandshakeFailure.self) {
-            try ReadinessHandshake.waitForPID(at: path) { false }
+            try ReadinessHandshake.waitForPID(at: path) { checks += 1; return false }
         }
-        #expect(Date().timeIntervalSince(started) < 2)
+        // Counted, not timed: any retry or budgeted wait would consult the producer again.
+        #expect(checks == 1, "the first dead-producer check must end the wait, saw \(checks)")
     }
 
     @Test("A write that lands just before the producer ends is still honoured")

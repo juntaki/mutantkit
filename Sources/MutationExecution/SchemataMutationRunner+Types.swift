@@ -145,6 +145,10 @@ extension SchemataMutationRunner {
         /// sibling whose own verdict cannot be trusted, so the whole MutationID is re-run once in isolated
         /// mode instead.
         case multiTargetUnscorablePlacement
+        /// The mutant timed out under a limit narrowed from its selection's baseline durations, and the unmutated
+        /// selection could not meet that limit either (or no control could be made): the timeout says nothing
+        /// about the mutant. The selection is retired from narrowing and the mutant is re-run in isolated mode.
+        case narrowedLimitRetired
     }
 
     /// One mutation this run could not prove activation for from schemata
@@ -229,6 +233,20 @@ extension SchemataMutationRunner {
         }
     }
 
+    /// The worker budget split: `chunks` chunks run at once, each with `lanes` entry lanes, so `chunks * lanes` never
+    /// exceeds `workers`. Fewer chunks than workers leave the rest of the budget to the lanes of the chunks that run.
+    struct WorkerSplit: Sendable {
+        let workers: Int
+        let chunks: Int
+        let lanes: Int
+
+        init(workers: Int, chunks: Int) {
+            self.workers = max(1, workers)
+            self.chunks = max(1, min(self.workers, chunks))
+            lanes = self.workers / self.chunks
+        }
+    }
+
     /// The run-wide values every chunk needs besides its own program: the
     /// resolved per-mutant timeout controller, the baseline coverage, and the
     /// cross-chunk placement bookkeeping (`tracker` is a live reference, never
@@ -239,6 +257,49 @@ extension SchemataMutationRunner {
         let coverage: CoverageMap?
         let expectedPlacementsByMutationID: [MutationID: Int]
         let tracker: CompletedPlacementsTracker
+        /// Chunks in flight at once, and how many entry lanes each may use.
+        let split: WorkerSplit
+        /// The run's reusable build sandboxes; a chunk leases one for its whole life.
+        let buildSandboxes: SchemataBuildSandboxPool
+        /// This chunk's own progress counter; `nil` until `runChunkTracked` attaches one.
+        var chunkProgress: ChunkProgress?
+    }
+
+    /// Reports one chunk's mutants to the run's progress counter as each is
+    /// finalized, so a single chunk holding hundreds of mutants (one hour of
+    /// per-mutant test runs) is not silent until it ends. A chunk that stops
+    /// early (build failure, hang budget, containment) never reaches its
+    /// remaining entries; `topUp()` counts them so the counter always ends
+    /// at its total instead of stalling short, which reads like a hung run.
+    actor ChunkProgress {
+        private let reporter: MutationModel.ProgressReporter?
+        private let expected: Int
+        private var reported = 0
+
+        init(reporter: MutationModel.ProgressReporter?, expected: Int) {
+            self.reporter = reporter
+            self.expected = expected
+        }
+
+        /// Counts one entry; a `.verified` result's outcome feeds the
+        /// killed/survived tally, an isolated fallback has none yet.
+        func entrySettled(_ result: EntryRunOutcome?) async {
+            guard reported < expected else { return }
+            reported += 1
+            if case let .verified(settled)? = result {
+                await reporter?.recordCompletion(outcome: settled.record.outcome)
+            } else {
+                await reporter?.recordCompletion()
+            }
+        }
+
+        /// Counts the entries this chunk never reached, after `runChunk` returns.
+        func topUp() async {
+            while reported < expected {
+                reported += 1
+                await reporter?.recordCompletion()
+            }
+        }
     }
 
     /// One chunk task's contribution to the `TaskGroup` in `run()` — the

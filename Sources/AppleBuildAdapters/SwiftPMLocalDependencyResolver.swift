@@ -1,5 +1,6 @@
 import Foundation
 import MutationExecution
+import MutationModel
 
 /// Finds the local packages a SwiftPM project's build loads, by asking
 /// SwiftPM.
@@ -20,7 +21,7 @@ public struct SwiftPMLocalDependencyResolver: LocalPackageDependencyResolving {
 
     /// - Parameter manifestDumps: shared with `ProjectDetector.detect` so
     ///   the project's manifest is evaluated once per run.
-    public init(timeoutSeconds: Double = 60, manifestDumps: SwiftPMManifestDumps = SwiftPMManifestDumps()) {
+    public init(timeoutSeconds: Double = ToolBudgets.boundedToolSeconds, manifestDumps: SwiftPMManifestDumps = SwiftPMManifestDumps()) {
         self.init(timeoutSeconds: timeoutSeconds, manifestDumps: manifestDumps, processRunner: defaultProcessRunner)
     }
 

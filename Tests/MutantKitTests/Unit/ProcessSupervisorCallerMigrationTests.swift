@@ -72,14 +72,14 @@ struct ProcessSupervisorCallerMigrationTests {
     }
 
     private static func bundle() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("caller-mig-\(UUID().uuidString)/r.xcresult")
+        TestTemp.root.appendingPathComponent("caller-mig-\(UUID().uuidString)/r.xcresult")
     }
 
     @Test("xcodebuild single: an unobserved exit is infrastructure and the bundle is not consulted")
     func xcodebuildSingleUnobservedExit() async {
         let run = await Self.service(Self.unobservedExit()).runSingle(
             arguments: [], resultBundle: Self.bundle(), timeoutSeconds: 1, timeoutDiagnosis: "t",
-            in: FileManager.default.temporaryDirectory,
+            in: TestTemp.root,
             classify: { XCResultAdapter.Outcome(status: .passed, summary: makeTestSummary(), diagnosis: "from bundle") }
         )
         #expect(run.status == .infrastructureFailure)
@@ -91,7 +91,7 @@ struct ProcessSupervisorCallerMigrationTests {
     func xcodebuildBatchUnobservedExit() async {
         let runs = await Self.service(Self.unobservedExit()).runBatch(
             arguments: [], resultBundle: Self.bundle(), timeoutSeconds: 1,
-            configurationTestIdentifiers: ["a": ["T/a"], "b": ["T/b"]], in: FileManager.default.temporaryDirectory
+            configurationTestIdentifiers: ["a": ["T/a"], "b": ["T/b"]], in: TestTemp.root
         )
         #expect(runs.count == 2)
         #expect(runs.values.allSatisfy {

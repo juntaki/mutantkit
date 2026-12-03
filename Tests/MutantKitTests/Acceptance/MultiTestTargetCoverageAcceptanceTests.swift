@@ -16,7 +16,8 @@ struct MultiTestTargetCoverageAcceptanceTests {
 
         let adapter = SwiftPackageMacOSAdapter(configuration: Configuration())
         let artifact = try await adapter.buildBaseline(in: workspace)
-        let map = try #require(await adapter.measurePerTestCoverage(artifact: artifact, in: workspace, timeoutSeconds: 120))
+        let map = try #require(await adapter.measurePerTestCoverage(artifact: artifact, in: workspace, timeoutSeconds: 120, scope: nil,
+                                                                    baselineTestDurations: nil))
 
         func targets(covering file: String) -> Set<String> {
             Set((map.coveringTests[file] ?? [:]).values.flatMap { $0 }.map(\.target))
@@ -35,7 +36,8 @@ struct MultiTestTargetCoverageAcceptanceTests {
 
         let adapter = SwiftPackageMacOSAdapter(configuration: Configuration())
         let artifact = try await adapter.buildBaseline(in: workspace)
-        let map = try #require(await adapter.measurePerTestCoverage(artifact: artifact, in: workspace, timeoutSeconds: 120))
+        let map = try #require(await adapter.measurePerTestCoverage(artifact: artifact, in: workspace, timeoutSeconds: 120, scope: nil,
+                                                                    baselineTestDurations: nil))
         let aggregate = try #require(map.aggregate())
 
         #expect(aggregate.observation(forFile: "Sources/Alpha/Unused.swift", line: 3)?.mutatedLineWasExecuted == false)

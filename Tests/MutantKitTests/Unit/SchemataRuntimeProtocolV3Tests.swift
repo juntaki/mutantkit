@@ -53,7 +53,7 @@ struct SchemataRuntimeProtocolV3Tests {
     /// `URL` built with `try!`: a compile failure must surface as a normal
     /// thrown error from `harnessBinary()`, not a forced unwrap.
     private static let harnessBinaryResult: Result<URL, Error> = Result {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-v3-harness-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("mutantkit-v3-harness-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let sourceURL = root.appendingPathComponent("harness.c")
         try Data(harnessSource.utf8).write(to: sourceURL)
@@ -162,7 +162,7 @@ struct SchemataRuntimeProtocolV3Tests {
     }
 
     private func makeTranscriptPath() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-v3-transcript-\(UUID().uuidString)")
+        TestTemp.root.appendingPathComponent("mutantkit-v3-transcript-\(UUID().uuidString)")
     }
 
     // MARK: - Real record layout

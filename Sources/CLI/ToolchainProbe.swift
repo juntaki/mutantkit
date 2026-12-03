@@ -2,6 +2,7 @@ import AppleBuildAdapters
 import Foundation
 import MutationExecution
 import MutationModel
+import SwiftPMToolchain
 
 /// Reads the toolchain's identity from the toolchain itself.
 ///
@@ -132,6 +133,12 @@ enum ToolchainProbe {
         !outcomes.contains { $0.vetoesIdentityEvidence }
     }
 
+    /// macOS: the `/usr/bin/swift` shim (it resolves to the active Xcode's `swift`). Linux: the `swift` on `PATH`,
+    /// the one the build itself runs; a missing one is `.notPresent`, never another path.
+    private static var swiftProbeExecutable: String {
+        HostPlatform.current == .linux ? HostToolchain.swiftCommand().executable : "/usr/bin/swift"
+    }
+
     /// `resolvedDestination`: the run's own already-resolved destination
     /// (`nil` for callers with no destination yet, e.g. `mutantkit plan`,
     /// which legitimately has nothing to report for either
@@ -142,16 +149,17 @@ enum ToolchainProbe {
     /// (`ResolvedDestination`'s own doc comment), so anything this function
     /// guessed on its own could disagree with what the run actually
     /// built/tested against.
+    /// Throws only a containment refusal (see `firstLine`).
     static func fingerprint(
-        workingDirectory: URL, resolvedDestination: ResolvedDestination? = nil
-    ) async -> ToolchainProbeResult {
-        async let swiftOutcome = firstLine(of: "/usr/bin/swift", arguments: ["--version"], in: workingDirectory)
-        async let xcodeOutcome = firstLine(of: "/usr/bin/xcodebuild", arguments: ["-version"], in: workingDirectory)
-        async let sdk = buildSDKIdentity(resolvedDestination: resolvedDestination, workingDirectory: workingDirectory)
+        workingDirectory: URL, resolvedDestination: ResolvedDestination? = nil, launch: Launch = supervisedLaunch
+    ) async throws -> ToolchainProbeResult {
+        async let swiftOutcome = firstLine(of: swiftProbeExecutable, arguments: ["--version"], in: workingDirectory, launch: launch)
+        async let xcodeOutcome = firstLine(of: "/usr/bin/xcodebuild", arguments: ["-version"], in: workingDirectory, launch: launch)
+        async let sdk = buildSDKIdentity(resolvedDestination: resolvedDestination, workingDirectory: workingDirectory, launch: launch)
 
-        let swift = await swiftOutcome
-        let xcode = await xcodeOutcome
-        let sdkResult = await sdk
+        let swift = try await swiftOutcome
+        let xcode = try await xcodeOutcome
+        let sdkResult = try await sdk
 
         let fingerprint = ToolchainFingerprint(
             toolVersion: ToolVersion.version,
@@ -200,8 +208,8 @@ enum ToolchainProbe {
     /// build probe legitimately does — that string would still get hashed
     /// into a cache key as if it were the whole, real SDK identity.
     private static func buildSDKIdentity(
-        resolvedDestination: ResolvedDestination?, workingDirectory: URL
-    ) async -> (identity: String?, complete: Bool) {
+        resolvedDestination: ResolvedDestination?, workingDirectory: URL, launch: Launch
+    ) async throws -> (identity: String?, complete: Bool) {
         guard let requested = resolvedDestination?.requested,
               let platformValue = DestinationResolver.field(named: "platform", inDestination: requested)
               ?? DestinationResolver.field(named: "generic/platform", inDestination: requested),
@@ -220,13 +228,13 @@ enum ToolchainProbe {
         }
 
         async let versionOutcome = firstLine(
-            of: "/usr/bin/xcrun", arguments: ["--sdk", sdkName, "--show-sdk-version"], in: workingDirectory
+            of: "/usr/bin/xcrun", arguments: ["--sdk", sdkName, "--show-sdk-version"], in: workingDirectory, launch: launch
         )
         async let buildOutcome = firstLine(
-            of: "/usr/bin/xcrun", arguments: ["--sdk", sdkName, "--show-sdk-build-version"], in: workingDirectory
+            of: "/usr/bin/xcrun", arguments: ["--sdk", sdkName, "--show-sdk-build-version"], in: workingDirectory, launch: launch
         )
-        let version = await versionOutcome
-        let build = await buildOutcome
+        let version = try await versionOutcome
+        let build = try await buildOutcome
 
         if !Self.combinedIdentityEvidenceComplete(version, build) {
             // Never report a value alongside this: a version-probe-incomplete
@@ -266,31 +274,42 @@ enum ToolchainProbe {
         }
     }
 
+    /// How a probe is launched: the supervisor in production, a stand-in in tests.
+    typealias Launch = @Sendable (_ executable: String, _ arguments: [String], _ workingDirectory: URL) async throws -> ProcessResult
+
+    static let supervisedLaunch: Launch = { executable, arguments, workingDirectory in
+        try await ProcessSupervisor.run(
+            executable: executable,
+            arguments: arguments,
+            workingDirectory: workingDirectory,
+            // A version probe that has not answered in 30s is broken, and
+            // waiting longer will not make it answer.
+            timeoutSeconds: ToolBudgets.quickProbeSeconds
+        )
+    }
+
     /// Internal, not `private`: exercised directly by
     /// `ToolchainProbeVersionOutcomeTests` against scripted executables this
     /// suite controls, so the `.notPresent`/`.probeFailed`/`.incomplete`
     /// split below can be pinned against a real subprocess without waiting
     /// on `fingerprint`'s own hardcoded `/usr/bin/...` paths to fail in the
     /// right way.
+    /// Throws only `ProcessSupervisorError.linuxContainmentUnavailable`: supervision refused to start anything on this
+    /// host (no delegated cgroup v2 subtree). That is not a fact about the toolchain, and reading it as a failed probe
+    /// would hide the refusal and its remedy behind "could not establish the toolchain identity".
     static func firstLine(
         of executable: String,
         arguments: [String],
-        in workingDirectory: URL
-    ) async -> VersionProbeOutcome {
+        in workingDirectory: URL,
+        launch: Launch = supervisedLaunch
+    ) async throws -> VersionProbeOutcome {
         // A clean, reproducible absence: nothing was ever launched, so
         // nothing here can time out, be signalled, or answer differently on
         // a retry.
         guard FileManager.default.isExecutableFile(atPath: executable) else { return .notPresent }
 
         do {
-            let result = try await ProcessSupervisor.run(
-                executable: executable,
-                arguments: arguments,
-                workingDirectory: workingDirectory,
-                // A version probe that has not answered in 30s is broken, and
-                // waiting longer will not make it answer.
-                timeoutSeconds: 30
-            )
+            let result = try await launch(executable, arguments, workingDirectory)
             // Checked before `succeeded`: an incomplete capture proves
             // nothing one way or the other about what the process actually
             // printed, so it gets its own outcome rather than being folded
@@ -311,6 +330,9 @@ enum ToolchainProbe {
                 .map({ $0.trimmingCharacters(in: .whitespaces) })
             else { return .probeFailed }
             return .value(value)
+        } catch let refusal as ProcessSupervisorError {
+            if case .linuxContainmentUnavailable = refusal { throw refusal }
+            return .probeFailed
         } catch {
             // The executable exists (the guard above already confirmed
             // that) but could not actually be launched/piped — a transient,

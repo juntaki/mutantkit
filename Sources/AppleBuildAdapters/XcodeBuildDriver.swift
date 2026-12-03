@@ -51,6 +51,32 @@ struct BuildDriver: Sendable {
     /// collaborator already, so there is no "duplicate the logic" choice to
     /// make here.
     let scheme: XcodeSchemeResolver
+    /// The host's core count the job budget splits; a test injects its own.
+    var cores: Int = ProcessInfo.processInfo.activeProcessorCount
+
+    /// The `xcodebuild build-for-testing` command line, `-jobs` included.
+    func buildForTestingArguments(
+        in workspace: URL, scheme resolvedScheme: String, buildDestination: String, derivedData: URL,
+        enableCoverage: Bool, extraArguments: [String]
+    ) -> [String] {
+        // `build-for-testing`, not `build`: it produces the test bundles *and* the
+        // `.xctestrun` that `test-without-building` needs, which is what lets the
+        // build and test phases be timed and classified separately.
+        var arguments = shape.projectArguments(in: workspace) + [
+            "build-for-testing",
+            "-scheme", resolvedScheme,
+            "-destination", buildDestination,
+            "-derivedDataPath", derivedData.path
+        ] + JobBudget(execution: configuration.execution, cores: cores).xcodebuildArguments(coverage: enableCoverage)
+        // Build-setting overrides (e.g. XcodeLinkerInjector's OTHER_LDFLAGS/
+        // LIBRARY_SEARCH_PATHS) go last, matching xcodebuild's own
+        // convention of trailing NAME=value pairs after every flag.
+        arguments.append(contentsOf: extraArguments)
+        if enableCoverage {
+            arguments.append(contentsOf: ["-enableCodeCoverage", "YES"])
+        }
+        return arguments
+    }
 
     /// - Parameter enableCoverage: adds `-enableCodeCoverage YES` to
     ///   `build-for-testing` itself. Confirmed necessary, not just the test
@@ -79,22 +105,10 @@ struct BuildDriver: Sendable {
         let resolvedScheme = try await scheme.resolve(in: workspace, logPath: schemeDiscoveryLogPath)
         let derivedData = shape.derivedDataPath(in: workspace)
 
-        // `build-for-testing`, not `build`: it produces the test bundles *and* the
-        // `.xctestrun` that `test-without-building` needs, which is what lets the
-        // build and test phases be timed and classified separately.
-        var arguments = shape.projectArguments(in: workspace) + [
-            "build-for-testing",
-            "-scheme", resolvedScheme,
-            "-destination", buildDestination,
-            "-derivedDataPath", derivedData.path
-        ]
-        // Build-setting overrides (e.g. XcodeLinkerInjector's OTHER_LDFLAGS/
-        // LIBRARY_SEARCH_PATHS) go last, matching xcodebuild's own
-        // convention of trailing NAME=value pairs after every flag.
-        arguments.append(contentsOf: extraArguments)
-        if enableCoverage {
-            arguments.append(contentsOf: ["-enableCodeCoverage", "YES"])
-        }
+        let arguments = buildForTestingArguments(
+            in: workspace, scheme: resolvedScheme, buildDestination: buildDestination, derivedData: derivedData,
+            enableCoverage: enableCoverage, extraArguments: extraArguments
+        )
 
         let result: ProcessResult
         do {

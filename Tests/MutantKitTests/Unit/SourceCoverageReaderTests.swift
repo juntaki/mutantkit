@@ -247,7 +247,7 @@ struct SourceCoverageReaderTests {
 
     @Test("read returns nil when the directory does not exist")
     func readMissingDirectory() {
-        let missing = FileManager.default.temporaryDirectory
+        let missing = TestTemp.root
             .appendingPathComponent("mutantkit-no-such-\(UUID().uuidString)")
 
         #expect(SourceCoverageReader.read(directory: missing, projectRoot: projectRoot) == nil)
@@ -388,7 +388,7 @@ struct SourceCoverageReaderTests {
     // MARK: - Helpers
 
     private func makeTemporaryDirectory() -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemp.root
             .appendingPathComponent("mutantkit-coverage-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

@@ -120,10 +120,13 @@ public enum XcodeTargetResolver {
     /// `SchemataRunOrchestration.classify` can treat both backends
     /// identically.
     ///
-    public static func resolveTargetInfo(projectRoot: URL, timeoutSeconds: Double = 120) async throws -> [String: [SchemataTargetInfo]] {
+    public static func resolveTargetInfo(
+        projectRoot: URL, timeoutSeconds: Double = ToolBudgets.readOnlyToolSeconds
+    ) async throws -> [String: [SchemataTargetInfo]] {
         let xcodeprojURL = try locateXcodeproj(in: projectRoot)
         return try await resolveMembership(
-            xcodeprojURL: xcodeprojURL, relativeTo: projectRoot, scheme: nil, extraSchemeDirectories: [], timeoutSeconds: timeoutSeconds
+            xcodeprojURL: xcodeprojURL, relativeTo: projectRoot, scheme: nil, extraSchemeDirectories: [],
+            tool: showBuildSettingsTool(baseSeconds: timeoutSeconds)
         ).targetInfo
     }
 
@@ -142,14 +145,14 @@ public enum XcodeTargetResolver {
     /// exercised. Fail-closed: a missing scheme name or definition throws `schemeNotProvable`
     /// instead of falling back to every target.
     public static func resolveSchemeScopedTargetInfo(
-        in invocation: ResolvedInvocationContext, timeoutSeconds: Double = 120
+        in invocation: ResolvedInvocationContext, timeoutSeconds: Double = ToolBudgets.readOnlyToolSeconds
     ) async throws -> SchemeScopedResolution {
         guard let xcodeprojURL = invocation.detection.projectFile else {
             throw ResolutionError.projectNotFound(directory: invocation.projectRoot.path)
         }
         return try await resolveMembership(
             xcodeprojURL: xcodeprojURL, relativeTo: invocation.projectRoot, scheme: .required(invocation.scheme),
-            extraSchemeDirectories: [], timeoutSeconds: timeoutSeconds
+            extraSchemeDirectories: [], tool: Self.showBuildSettingsTool(baseSeconds: timeoutSeconds)
         )
     }
 
@@ -159,25 +162,33 @@ public enum XcodeTargetResolver {
     /// no target and fall back to isolated execution, which is safe; nothing is ever attributed
     /// to a guessed target.
     public static func resolveWorkspaceTargetInfo(
-        projectRoot: URL, timeoutSeconds: Double = 120
+        projectRoot: URL, timeoutSeconds: Double = ToolBudgets.readOnlyToolSeconds
     ) async throws -> [String: [SchemataTargetInfo]] {
         try await resolveWorkspace(
-            workspaceURL: try locateXcworkspace(in: projectRoot), projectRoot: projectRoot, scheme: nil, timeoutSeconds: timeoutSeconds
+            workspaceURL: try locateXcworkspace(in: projectRoot), projectRoot: projectRoot, scheme: nil,
+            tool: showBuildSettingsTool(baseSeconds: timeoutSeconds)
         ).targetInfo
     }
 
     /// Workspace counterpart of `resolveSchemeScopedTargetInfo`; the scheme may live in the
     /// workspace's own `xcshareddata` or in any member project.
     public static func resolveSchemeScopedWorkspaceTargetInfo(
-        in invocation: ResolvedInvocationContext, timeoutSeconds: Double = 120
+        in invocation: ResolvedInvocationContext, timeoutSeconds: Double = ToolBudgets.readOnlyToolSeconds
     ) async throws -> SchemeScopedResolution {
         guard let workspaceURL = invocation.detection.projectFile else {
             throw ResolutionError.workspaceNotFound(directory: invocation.projectRoot.path)
         }
         return try await resolveWorkspace(
             workspaceURL: workspaceURL, projectRoot: invocation.projectRoot, scheme: .required(invocation.scheme),
-            timeoutSeconds: timeoutSeconds
+            tool: Self.showBuildSettingsTool(baseSeconds: timeoutSeconds)
         )
+    }
+
+    /// `xcodebuild -showBuildSettings` runs under the one load-scaled budget every
+    /// read-only Xcode tool shares: a fixed budget killed it on a loaded host and the
+    /// run silently degraded to isolated mode.
+    static func showBuildSettingsTool(baseSeconds: Double) -> ScaledReadOnlyTool {
+        .hostLoadScaled(name: "xcodebuild -showBuildSettings", baseSeconds: baseSeconds)
     }
 
     enum SchemeScope {
@@ -185,7 +196,7 @@ public enum XcodeTargetResolver {
     }
 
     private static func resolveWorkspace(
-        workspaceURL: URL, projectRoot: URL, scheme: SchemeScope?, timeoutSeconds: Double
+        workspaceURL: URL, projectRoot: URL, scheme: SchemeScope?, tool: ScaledReadOnlyTool
     ) async throws -> SchemeScopedResolution {
         let dataURL = workspaceURL.appendingPathComponent("contents.xcworkspacedata")
         let data: Data
@@ -200,18 +211,18 @@ public enum XcodeTargetResolver {
         guard !members.isEmpty else { throw ResolutionError.workspaceHasNoProjects(path: workspaceURL.path) }
         return try await resolveProjects(
             members, relativeTo: projectRoot, scheme: scheme, schemeContainers: [workspaceURL] + members,
-            tolerateMemberFailures: true, timeoutSeconds: timeoutSeconds
+            tolerateMemberFailures: true, tool: tool
         )
     }
 
     /// Resolves one `.xcodeproj`. Source paths are re-rooted from the project's own directory to
     /// `projectRoot` (a no-op when the project sits directly in it).
     static func resolveMembership(
-        xcodeprojURL: URL, relativeTo projectRoot: URL, scheme: SchemeScope?, extraSchemeDirectories: [URL], timeoutSeconds: Double
+        xcodeprojURL: URL, relativeTo projectRoot: URL, scheme: SchemeScope?, extraSchemeDirectories: [URL], tool: ScaledReadOnlyTool
     ) async throws -> SchemeScopedResolution {
         try await resolveProjects(
             [xcodeprojURL], relativeTo: projectRoot, scheme: scheme, schemeContainers: [xcodeprojURL] + extraSchemeDirectories,
-            tolerateMemberFailures: false, timeoutSeconds: timeoutSeconds
+            tolerateMemberFailures: false, tool: tool
         )
     }
 
@@ -233,7 +244,7 @@ public enum XcodeTargetResolver {
     /// `tolerateMemberFailures` (its files then run isolated); a scheme closure that needs it still refuses.
     private static func resolveProjects(
         _ projects: [URL], relativeTo projectRoot: URL, scheme: SchemeScope?, schemeContainers: [URL],
-        tolerateMemberFailures: Bool, timeoutSeconds: Double
+        tolerateMemberFailures: Bool, tool: ScaledReadOnlyTool
     ) async throws -> SchemeScopedResolution {
         var graph = ProjectGraph(loader: Self.loadMemberships)
         for url in projects {
@@ -255,7 +266,7 @@ public enum XcodeTargetResolver {
             do {
                 let resolution = try await projectTargetInfo(
                     project, identity: identity, builtNames: built.map { $0[identity] ?? [] },
-                    projectRoot: projectRoot, timeoutSeconds: timeoutSeconds
+                    projectRoot: projectRoot, tool: tool
                 )
                 for (source, targets) in resolution.targetInfo { merged[source, default: []].append(contentsOf: targets) }
                 outside.formUnion(resolution.filesOutsideScheme)
@@ -269,7 +280,7 @@ public enum XcodeTargetResolver {
     /// One project's target info; `builtNames` nil means unscoped (every target), otherwise only those
     /// names are resolved and the rest contribute their sources to `filesOutsideScheme`.
     private static func projectTargetInfo(
-        _ project: ProjectGraph.Project, identity: String, builtNames: Set<String>?, projectRoot: URL, timeoutSeconds: Double
+        _ project: ProjectGraph.Project, identity: String, builtNames: Set<String>?, projectRoot: URL, tool: ScaledReadOnlyTool
     ) async throws -> SchemeScopedResolution {
         let projectDirectory = project.url.deletingLastPathComponent()
         var unbuiltSources: Set<String> = []
@@ -284,7 +295,7 @@ public enum XcodeTargetResolver {
             guard membership.compilesSources else { continue }
             let showBuildSettingsStart = GateTimingRecorder.shared.now()
             let settings = try await showBuildSettings(
-                xcodeprojURL: project.url, target: membership.name, timeoutSeconds: timeoutSeconds
+                xcodeprojURL: project.url, target: membership.name, tool: tool
             )
             await GateTimingRecorder.shared.record(
                 "targetResolver.showBuildSettings", chunkID: membership.name, start: showBuildSettingsStart
@@ -352,22 +363,22 @@ public enum XcodeTargetResolver {
     /// an `xcodebuild` invocation this classification-only step has no
     /// need to pay for.
     private static func showBuildSettings(
-        xcodeprojURL: URL, target: String, timeoutSeconds: Double
+        xcodeprojURL: URL, target: String, tool: ScaledReadOnlyTool
     ) async throws -> ResolvedSettings {
         let result: ProcessResult
+        let budget: LoadScaledBudget
         do {
-            result = try await ProcessSupervisor.run(
-                executable: ToolPaths.xcodebuild,
-                arguments: ["-showBuildSettings", "-json", "-project", xcodeprojURL.path, "-target", target],
-                workingDirectory: xcodeprojURL.deletingLastPathComponent(),
-                timeoutSeconds: timeoutSeconds
+            (result, budget) = try await tool.runBudgeted(
+                ToolPaths.xcodebuild,
+                ["-showBuildSettings", "-json", "-project", xcodeprojURL.path, "-target", target],
+                in: xcodeprojURL.deletingLastPathComponent()
             )
         } catch {
             throw ResolutionError.showBuildSettingsFailed(target: target, diagnosis: "\(error)")
         }
         guard result.succeededWithCompleteOutput else {
             throw ResolutionError.showBuildSettingsFailed(
-                target: target, diagnosis: result.failureDiagnosis
+                target: target, diagnosis: result.failureDiagnosis(budgetSeconds: budget.seconds)
             )
         }
         return try Self.parseBuildSettings(result.standardOutput, target: target)

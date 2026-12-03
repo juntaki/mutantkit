@@ -33,9 +33,9 @@ import Testing
 /// per test — identical for the no-op case, distinct for the control case.
 @Suite("Mutation runner: no-op build-product short-circuit")
 struct MutationRunnerNoOpShortCircuitTests {
-    private let root: URL = FileManager.default.temporaryDirectory
+    private let root: URL = TestTemp.root
         .appendingPathComponent("mutantkit-noop-project-\(UUID().uuidString)")
-    private let scratchRoot: URL = FileManager.default.temporaryDirectory
+    private let scratchRoot: URL = TestTemp.root
         .appendingPathComponent("mutantkit-noop-scratch-\(UUID().uuidString)")
     private let toolchain = ToolchainFingerprint(
         toolVersion: "0.1.0",

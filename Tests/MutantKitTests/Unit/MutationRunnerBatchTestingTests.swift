@@ -28,7 +28,7 @@ struct MutationRunnerBatchTestingTests {
     )
 
     private static func makeTempDir(prefix: String) -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+        TestTemp.root.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
     }
 
     /// Three independent bool-literal mutation sites, one per line — two
@@ -534,7 +534,8 @@ private actor SpyBatchAdapter: TestSelecting, BatchTestable {
     }
 
     func measurePerTestCoverage(
-        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double
+        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double,
+        scope: Set<String>?, baselineTestDurations: [String: Double]?
     ) async -> PerTestCoverageMap? {
         perTestCoverage
     }

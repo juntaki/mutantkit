@@ -394,7 +394,7 @@ struct WorkspaceManagerCleanSubtreeCloningTests {
 /// `private` nested one would have been.
 private enum CleanSubtreeCloningFixture {
     static func makeTempDir(prefix: String) -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+        TestTemp.root.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
     }
 
     /// A single, deliberately-mixed fixture that exercises every shape this

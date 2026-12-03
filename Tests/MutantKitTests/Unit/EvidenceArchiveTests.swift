@@ -20,7 +20,7 @@ struct EvidenceArchiveTests {
     static let policy = MutationVerdictVerifier.VerdictVerificationPolicy.permissive
 
     func makeFixture(runID: String = "run-a") throws -> Fixture {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("evidence-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("evidence-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let point = try makeAnchoredPoint()
         let plan = makePlan(mutations: [point])

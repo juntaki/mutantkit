@@ -30,7 +30,7 @@ import Testing
 struct MergeCommandHistoryTests {
     @Test("merge writes one history record with the merged counts, not a per-shard fragment")
     func mergeRecordsMergedCounts() async throws {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("MutantKit-MergeCommandHistoryTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }

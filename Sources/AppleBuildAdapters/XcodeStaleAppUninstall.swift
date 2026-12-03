@@ -1,5 +1,6 @@
 import Foundation
 import MutationExecution
+import MutationModel
 
 //
 // Extracted from `XcodeBuildAdapter.swift` as part of the execution-engine
@@ -40,7 +41,7 @@ struct StaleAppUninstaller: Sendable {
     /// verbatim.
     func uninstall(
         artifact: BuildArtifact, from lease: SimulatorLease,
-        report: (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }
+        report: (String) -> Void = { StderrDiagnostics.write($0) }
     ) async -> Outcome {
         guard let xctestrun = artifact.xctestrunPath else { return .ready }
         for bundleID in Self.bundleIdentifiers(inXCTestRun: xctestrun) {

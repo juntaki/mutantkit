@@ -832,6 +832,158 @@ jobs:
             build.log
             test.log
 
+  # Linux port, stage 1: the portable modules (MutationModel, SwiftFrontend,
+  # SwiftCoreOperators, ApplePlatformOperators, MutationPlanner, Reporting,
+  # MuterCompatibility) and the unit tests that need only them, built from the
+  # real repository layout by the same Package.swift (its Linux branch leaves
+  # out the macOS-only execution layer, the CLI and the Mach-O runtime). Not part
+  # of `merge-gate` yet: it is a new signal, promoted by a deliberate edit once it
+  # has proven stable.
+  #
+  # Runs on the runner HOST, not in a job container: Linux process supervision
+  # needs a writable (delegated) cgroup v2 subtree and refuses to run without
+  # one, and a default job container has a read-only cgroupfs. The tests run in
+  # `systemd-run --user --scope -p Delegate=yes`, which gives them a delegated
+  # scope without privileges, so the cgroup tests really run (never skipped).
+  # The toolchain is the pinned swift.org release (Scripts/tool-versions.env),
+  # sha256-verified, not the version the runner image happens to ship.
+  unit-linux:
+    name: Unit tests (Linux, portable modules)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain (pinned Swift, sha256-verified)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          # Prerequisites of the official toolchain, plus the tools the process tests spawn
+          # (/usr/bin/pgrep, /usr/bin/tail) and Scripts/assert-tests-ran.sh needs (python3).
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            binutils git libc6-dev libcurl4-openssl-dev libedit2 libgcc-13-dev libpython3-dev libsqlite3-0 \
+            libstdc++-13-dev libxml2-dev libncurses-dev pkg-config tzdata zlib1g-dev procps coreutils python3
+          Scripts/install-swift-linux.sh --prefix "$RUNNER_TEMP/swift"
+          echo "$RUNNER_TEMP/swift/usr/bin" >> "$GITHUB_PATH"
+      - name: Delegated cgroup (systemd-run --user --scope -p Delegate=yes)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Fail here, with the reason, if the host cannot give a delegated scope: the tests below would otherwise
+          # all refuse to run. The scope's own cgroup must be writable by this user.
+          systemd-run --user --scope -p Delegate=yes --expand-environment=no --quiet bash -c '
+            set -euo pipefail
+            cgroup=/sys/fs/cgroup$(sed "s#0::##" /proc/self/cgroup)
+            echo "scope cgroup: $cgroup"
+            test -w "$cgroup/cgroup.procs"
+            mkdir "$cgroup/ci-probe" && rmdir "$cgroup/ci-probe"
+            echo "delegated cgroup v2: ok"'
+      - name: Schemata runtime byte order (non-Apple branch)
+        run: Scripts/check-protocol-v3-byteorder.sh
+      - name: Build
+        shell: bash
+        run: |
+          set -o pipefail
+          swift build --build-tests 2>&1 | tee build.log
+      - name: Test
+        shell: bash
+        run: |
+          # `|| test_exit=$?`: errexit is on, so a bare failing pipeline would
+          # end the step before the zero-tests check ran.
+          set -o pipefail
+          test_exit=0
+          # In a delegated scope, so every attempt can get its own cgroup (see the job comment).
+          systemd-run --user --scope -p Delegate=yes --expand-environment=no --quiet \
+            bash -c 'set -o pipefail; swift test --skip-build --xunit-output unit.xml 2>&1 | tee test.log' || test_exit=$?
+          # The cgroup suite must have executed: a rename, a filter or a gate must not leave a green job that never exercised it.
+          Scripts/assert-tests-ran.sh unit.xml "unit (portable modules, Linux)" ProcessSupervisorLinuxContainmentTests || test_exit=1
+          exit $test_exit
+      - name: Upload unit failure logs
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-linux-failure-logs
+          if-no-files-found: ignore
+          path: |
+            build.log
+            test.log
+            unit.xml
+            unit-swift-testing.xml
+
+  # The SwiftPM acceptance suites on Linux: the real `mutantkit` binary plans and
+  # runs the Swift package fixture (isolated mode, ELF build-product identity) and
+  # the suites name the mutants that must die and survive. Runs like unit-linux:
+  # on the host with the pinned toolchain, inside a delegated cgroup v2 scope, since
+  # process supervision on Linux contains every tool run in its own cgroup.
+  # Informational, like unit-linux, until the Linux port is declared supported.
+  acceptance-linux:
+    name: Acceptance (swift-package) (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain (pinned Swift, sha256-verified)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          # Prerequisites of the official toolchain, plus python3 for Scripts/assert-tests-ran.sh.
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            binutils git libc6-dev libcurl4-openssl-dev libedit2 libgcc-13-dev libpython3-dev libsqlite3-0 \
+            libstdc++-13-dev libxml2-dev libncurses-dev pkg-config tzdata zlib1g-dev procps coreutils python3
+          Scripts/install-swift-linux.sh --prefix "$RUNNER_TEMP/swift"
+          echo "$RUNNER_TEMP/swift/usr/bin" >> "$GITHUB_PATH"
+      - name: Delegated cgroup (systemd-run --user --scope -p Delegate=yes)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Fail here, with the reason, if the host cannot give a delegated scope: every
+          # mutantkit run below would otherwise refuse to start.
+          systemd-run --user --scope -p Delegate=yes --expand-environment=no --quiet bash -c '
+            set -euo pipefail
+            cgroup=/sys/fs/cgroup$(sed "s#0::##" /proc/self/cgroup)
+            echo "scope cgroup: $cgroup"
+            test -w "$cgroup/cgroup.procs"
+            mkdir "$cgroup/ci-probe" && rmdir "$cgroup/ci-probe"
+            echo "delegated cgroup v2: ok"'
+      - name: Build
+        shell: bash
+        run: |
+          # The suites drive .build/debug/mutantkit, so the executable is built by name too.
+          set -o pipefail
+          { swift build --build-tests && swift build --product mutantkit; } 2>&1 | tee build.log
+      - name: Acceptance
+        shell: bash
+        env:
+          MUTANTKIT_ACCEPTANCE: "1"
+          MUTANTKIT_ACCEPTANCE_SIMULATOR: "0"
+          ACCEPTANCE_FILTER: "SwiftPackageMacOSAcceptanceTests|SwiftPackageMacOSProjectPathAcceptanceTests|SwiftPackageMacOSXCTestXUnitAcceptanceTests"
+        run: |
+          # `|| test_exit=$?`: errexit is on, so a bare failing pipeline would
+          # end the step before the zero-tests check ran.
+          set -o pipefail
+          test_exit=0
+          IFS='|' read -ra suites <<< "$ACCEPTANCE_FILTER"
+          # In a delegated scope, so every supervised run can get its own cgroup (see the job comment).
+          systemd-run --user --scope -p Delegate=yes --expand-environment=no --quiet \
+            bash -c 'set -o pipefail; swift test --skip-build --xunit-output acceptance.xml --filter "$ACCEPTANCE_FILTER" 2>&1 | tee acceptance.log' \
+            || test_exit=$?
+          Scripts/assert-tests-ran.sh acceptance.xml "fixture swift-package (Linux)" "${suites[@]}" || test_exit=1
+          exit $test_exit
+      - name: Upload acceptance failure logs
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: acceptance-linux-failure-logs
+          if-no-files-found: ignore
+          path: |
+            build.log
+            acceptance.log
+            acceptance.xml
+            acceptance-swift-testing.xml
+
   # Xcode 26.6 compatibility lane (macos-26 image): the reduced set of
   # fixtures that prove the previous toolchain generation still works for
   # SwiftPM packages, local-path dependencies and an Xcode project in the

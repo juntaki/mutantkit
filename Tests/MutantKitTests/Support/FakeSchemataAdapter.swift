@@ -30,36 +30,12 @@ import Testing
 /// unlocked during concurrent execution because nothing ever mutates them
 /// again once a test starts running the adapter.
 final class FakeSchemataAdapter: BuildAdapter, SchemataBuildable, TestAdapter, SchemataTestable, TestSelecting, SchemataBatchTestable,
-    @unchecked Sendable {
+    SchemataClonedWorkspaceTestable, @unchecked Sendable {
     /// One token can be scripted with more than one behavior (the schemata timeout-isolation design):
     /// index 0 is the primary run, index 1 the first confirmation (the same
     /// selector token is reused for both in the real protocol). The last
     /// entry repeats once exhausted, so a single-behavior script — the
     /// common case, Group 2's own tests — needs no change.
-    enum Behavior {
-        case passed(includeHit: Bool)
-        case timedOut
-        case crashed
-    }
-
-    struct Script {
-        let compilationUnitID: CompilationUnitID
-        let sourceEmbeddingID: SHA256Digest
-        let behaviors: [Behavior]
-
-        init(compilationUnitID: CompilationUnitID, sourceEmbeddingID: SHA256Digest, includeHit: Bool) {
-            self.init(
-                compilationUnitID: compilationUnitID, sourceEmbeddingID: sourceEmbeddingID, behaviors: [.passed(includeHit: includeHit)]
-            )
-        }
-
-        init(compilationUnitID: CompilationUnitID, sourceEmbeddingID: SHA256Digest, behaviors: [Behavior]) {
-            self.compilationUnitID = compilationUnitID
-            self.sourceEmbeddingID = sourceEmbeddingID
-            self.behaviors = behaviors
-        }
-    }
-
     private static let processID: Int32 = 4242
 
     var scripts: [SchemataSelectorToken: Script] = [:]
@@ -131,6 +107,21 @@ final class FakeSchemataAdapter: BuildAdapter, SchemataBuildable, TestAdapter, S
     /// the time a test reads it, every concurrent chunk task has already
     /// completed.
     private(set) var buildCallCount = 0
+
+    /// `SchemataClonedWorkspaceTestable`: whether entry lanes may run this adapter in workspace clones.
+    var runsSchemataTokensInClonedWorkspaces = true
+    /// The most `runSchemataToken` calls ever in flight at once (individual runs only, not batch members).
+    private(set) var maxConcurrentTokenRuns = 0
+    /// Every chunk build's workspace and what it held as the build started (`builtWorkspaces`, `workspaceStateAtBuildStart`).
+    let buildStarts = BuildStartLog()
+    /// Token-less (control) runs, and whether they fail (a suite that cannot pass in a lane).
+    private(set) var tokenlessRunCount = 0
+    var controlFails = false
+    /// Make the build leave a directory nothing can list, as a failed enumeration would meet.
+    var buildLeavesUnlistableDirectory = false
+    private var tokenRunsInFlight = 0
+    /// The workspace every individual token run was given, by token and call order.
+    private(set) var workspacesSeenByToken: [SchemataSelectorToken: [URL]] = [:]
 
     /// Every `timeoutSeconds` this adapter was actually handed, split by
     /// which kind of run asked for it — the direct evidence that schemata
@@ -214,6 +205,8 @@ final class FakeSchemataAdapter: BuildAdapter, SchemataBuildable, TestAdapter, S
     func buildSchemataChunk(loweredSources: [SchemataSourceFile], in workspace: URL) async throws -> BuildArtifact {
         let callIndex: Int = lock.withLock {
             buildCallCount += 1
+            buildStarts.record(workspace)
+            leaveBuildProducts(in: workspace)
             return buildCallCount
         }
 
@@ -307,7 +300,8 @@ final class FakeSchemataAdapter: BuildAdapter, SchemataBuildable, TestAdapter, S
     private(set) var measurePerTestCoverageCallCount = 0
 
     func measurePerTestCoverage(
-        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double
+        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double,
+        scope: Set<String>?, baselineTestDurations: [String: Double]?
     ) async -> PerTestCoverageMap? {
         lock.withLock { measurePerTestCoverageCallCount += 1 }
         return perTestCoverageToReturn
@@ -352,6 +346,16 @@ final class FakeSchemataAdapter: BuildAdapter, SchemataBuildable, TestAdapter, S
             tokenTimeoutSeconds.append(timeoutSeconds)
             selectedTestsSeen.append(selectedTests)
             if !isInsideBatchDispatch { individualRunSchemataTokenCallCount += 1 }
+            tokenRunsInFlight += 1
+            maxConcurrentTokenRuns = max(maxConcurrentTokenRuns, tokenRunsInFlight)
+            if let raw = environment[SchemataEvidenceCollector.tokenEnvironmentVariable] {
+                workspacesSeenByToken[Self.token(from: raw), default: []].append(workspace)
+            }
+        }
+        defer { lock.withLock { tokenRunsInFlight -= 1 } }
+        if environment[SchemataEvidenceCollector.tokenEnvironmentVariable] == nil {
+            lock.withLock { tokenlessRunCount += 1 }
+            return Self.scriptedResult(controlFails ? .failed : .passed, verified: true)
         }
         guard
             let tokenString = environment[SchemataEvidenceCollector.tokenEnvironmentVariable],
@@ -602,5 +606,74 @@ private extension FakeSchemataAdapter {
             timeoutOrigin: status == .timedOut ? .process : nil,
             cleanupVerified: verified, cleanupDiagnosis: verified ? nil : "injected unverified cleanup"
         )
+    }
+}
+
+// Nested value types live in an extension so the class body stays within the lint length budget.
+extension FakeSchemataAdapter {
+    enum Behavior {
+        case passed(includeHit: Bool)
+        case timedOut
+        case crashed
+    }
+
+    struct Script {
+        let compilationUnitID: CompilationUnitID
+        let sourceEmbeddingID: SHA256Digest
+        let behaviors: [Behavior]
+
+        init(compilationUnitID: CompilationUnitID, sourceEmbeddingID: SHA256Digest, includeHit: Bool) {
+            self.init(
+                compilationUnitID: compilationUnitID, sourceEmbeddingID: sourceEmbeddingID, behaviors: [.passed(includeHit: includeHit)]
+            )
+        }
+
+        init(compilationUnitID: CompilationUnitID, sourceEmbeddingID: SHA256Digest, behaviors: [Behavior]) {
+            self.compilationUnitID = compilationUnitID
+            self.sourceEmbeddingID = sourceEmbeddingID
+            self.behaviors = behaviors
+        }
+    }
+}
+
+/// What every chunk build found in its workspace; written only under the adapter's lock.
+final class BuildStartLog: @unchecked Sendable {
+    struct Start { let workspace: URL; let hadProduct: Bool; let hadStraySource: Bool }
+    fileprivate(set) var entries: [Start] = []
+
+    func record(_ workspace: URL) {
+        let manager = FileManager.default
+        entries.append(Start(
+            workspace: workspace,
+            hadProduct: manager.fileExists(atPath: workspace.appendingPathComponent(FakeSchemataAdapter.productRelativePath).path),
+            hadStraySource: manager.fileExists(atPath: workspace.appendingPathComponent(FakeSchemataAdapter.sourceRelativePath).path)
+        ))
+    }
+}
+
+extension FakeSchemataAdapter {
+    /// The workspace of every chunk build, in call order.
+    var builtWorkspaces: [URL] { buildStarts.entries.map(\.workspace) }
+    /// For every chunk build, in call order: whether the workspace already held the build product and the stray
+    /// source file the previous build left, as the build started.
+    var workspaceStateAtBuildStart: [BuildStartLog.Start] { buildStarts.entries }
+
+    static let productRelativePath = ".build/debug/product.a"
+    static let sourceRelativePath = "Tests/Fixture.txt"
+
+    /// What a real build leaves for a test to reach through an absolute path: a build product and a source file.
+    func leaveBuildProducts(in workspace: URL) {
+        let manager = FileManager.default
+        for relative in [Self.productRelativePath, Self.sourceRelativePath] {
+            let file = workspace.appendingPathComponent(relative)
+            try? manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            manager.createFile(atPath: file.path, contents: Data("built".utf8))
+            try? manager.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)], ofItemAtPath: file.path)
+        }
+        if buildLeavesUnlistableDirectory {
+            let hidden = workspace.appendingPathComponent("unlistable")
+            try? manager.createDirectory(at: hidden, withIntermediateDirectories: true)
+            try? manager.setAttributes([.posixPermissions: 0], ofItemAtPath: hidden.path)
+        }
     }
 }

@@ -312,42 +312,162 @@ enum OperatorExclusions {
     /// doc comment cites a real corpus incident for
     /// (`AsyncThrottleSequence.swift`, 2026-08).
     ///
-    /// Deliberately does **not** try to replicate Swift's own constant-
-    /// folding rules precisely (a syntactic tool has no principled way to
-    /// know which compound expressions the compiler will and will not
-    /// fold for reachability, only that the set is broader than the one
-    /// obvious case). Instead: any mutation target reachable from a
-    /// while/repeat condition slot by climbing only through other
-    /// expression nodes (`ExprSyntaxProtocol`) — parens, binary/ternary/
-    /// prefix operators, anything an ordinary compound boolean expression
-    /// is built from — is excluded from schemata lowering unconditionally,
-    /// whether or not the *original*, unmutated condition actually is
-    /// compile-time-constant. A false positive here costs one site its
+    /// Deliberately does **not** replicate Swift's folding rules precisely.
+    /// Any mutation target reachable from a while/repeat condition slot by
+    /// climbing only through other expression nodes is excluded when
+    /// `mayFoldToConstant` says the whole condition could be folded,
+    /// whether or not the *original*, unmutated condition actually is.
+    /// A condition that reads through a call, subscript or named member
+    /// is not excluded (see `mayFoldToConstant`). A false positive here costs one site its
     /// schemata fast path, falling back to isolated mode where it runs
     /// identically either way — never a broken chunk build, the same
     /// asymmetric trade-off `isControlFlowConstantCondition`'s own doc
     /// comment already accepts for its own, narrower check. Climbing stops
     /// (and reports `false`) at the first non-expression ancestor — a
-    /// closure body, a call argument list boundary via a non-expression
-    /// wrapper, a statement, or a declaration — since a condition
+    /// closure body, a statement, or a declaration — since a condition
     /// expression's own reachability folding does not reach into what a
     /// nested closure or called function does internally.
     static func isInsideLoopConditionExpressionTree(_ node: some SyntaxProtocol) -> Bool {
         var current = Syntax(node)
         while let parent = current.parent {
             if let repeatStatement = parent.as(RepeatStmtSyntax.self) {
-                return Syntax(repeatStatement.condition) == current
+                guard Syntax(repeatStatement.condition) == current else { return false }
+                return mayFoldToConstant(repeatStatement.condition)
             }
             if let element = parent.as(ConditionElementSyntax.self) {
-                guard case let .expression(expression) = element.condition, Syntax(expression) == current,
-                      let list = element.parent?.as(ConditionElementListSyntax.self), list.count == 1,
+                guard case .expression = element.condition,
+                      let list = element.parent?.as(ConditionElementListSyntax.self),
                       list.parent?.is(WhileStmtSyntax.self) == true
                 else { return false }
-                return true
+                // A list is constant only if every element is; an element that binds (`let x = e`,
+                // `case p = e`) is as constant as its initializer.
+                return list.allSatisfy { mayFoldToConstant(element: $0.condition) }
             }
-            guard parent.asProtocol(SyntaxProtocol.self) is ExprSyntaxProtocol else { return false }
+            // Parentheses and call arguments are tuple/argument-list nodes, not expressions; a site inside
+            // them is still inside the condition.
+            guard parent.asProtocol(SyntaxProtocol.self) is ExprSyntaxProtocol
+                || parent.is(LabeledExprSyntax.self) || parent.is(LabeledExprListSyntax.self)
+            else { return false }
             current = parent
         }
         return false
+    }
+
+    /// Whether the compiler's reachability folding might treat `condition` as a compile-time constant.
+    /// Measured with `swiftc -emit-sil` (the diagnostic runs in the mandatory pipeline, so the build
+    /// configuration does not matter): all-literal conditions fold, and so do local `let`/never-written
+    /// `var` references, an element of a local tuple (`t.0`, `lt.a`, `nt.p.a`, an alias of one), a static
+    /// member of a type (`Int.max`, `Swift.Int.max`, `size_t.max`), a conversion of literals (`Int(10)`),
+    /// a ternary whose condition is constant, a binding of a constant optional and a `while a, b` list of
+    /// such conditions. A condition that reads through a call to a function, a subscript or a named member
+    /// of a value (`ti < t.count`, `i < a.count`, `s.isEmpty`) does not fold, and replacing its operator
+    /// with a runtime selector does not change that. So a condition is kept excluded unless it contains
+    /// such a read; any ternary keeps it excluded because its folding depends on the condition arm alone.
+    static func mayFoldToConstant(_ condition: some SyntaxProtocol) -> Bool {
+        let scan = OpaqueReadScanner(viewMode: .sourceAccurate, foldableRoots: foldableRootNames(enclosing: condition))
+        scan.walk(condition)
+        return scan.hasTernary || !scan.hasOpaqueRead
+    }
+
+    private static func mayFoldToConstant(element: ConditionElementSyntax.Condition) -> Bool {
+        switch element {
+        case let .expression(expression): mayFoldToConstant(expression)
+        case let .matchingPattern(matching): mayFoldToConstant(matching.initializer.value)
+        case let .optionalBinding(binding): binding.initializer.map { mayFoldToConstant($0.value) } ?? true
+        case .availability: true
+        }
+    }
+
+    /// Names around `node` that a member read through folds: locals bound to a tuple (`let lt = (a: 1, b: 2)`,
+    /// a tuple type annotation) and locals that alias one (`let lt2 = lt`).
+    private static func foldableRootNames(enclosing node: some SyntaxProtocol) -> Set<String> {
+        var scope = Syntax(node)
+        while let parent = scope.parent, !scope.is(FunctionDeclSyntax.self), !scope.is(InitializerDeclSyntax.self),
+              !scope.is(AccessorDeclSyntax.self), !scope.is(SubscriptDeclSyntax.self),
+              !scope.is(DeinitializerDeclSyntax.self) {
+            scope = parent
+        }
+        let collector = TupleLocalCollector(viewMode: .sourceAccurate)
+        collector.walk(scope)
+        var names = collector.tuples
+        var grew = true
+        while grew {
+            grew = false
+            for (alias, target) in collector.aliases where names.contains(target) && !names.contains(alias) {
+                names.insert(alias)
+                grew = true
+            }
+        }
+        return names
+    }
+
+    private final class TupleLocalCollector: SyntaxVisitor {
+        var tuples: Set<String> = []
+        var aliases: [(alias: String, target: String)] = []
+
+        override func visit(_ node: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
+            guard let identifier = node.pattern.as(IdentifierPatternSyntax.self) else { return .visitChildren }
+            let name = identifier.identifier.text
+            if node.initializer?.value.is(TupleExprSyntax.self) == true
+                || node.typeAnnotation?.type.is(TupleTypeSyntax.self) == true {
+                tuples.insert(name)
+            } else if let target = node.initializer?.value.as(DeclReferenceExprSyntax.self)?.baseName.text {
+                aliases.append((name, target))
+            }
+            return .visitChildren
+        }
+    }
+
+    private final class OpaqueReadScanner: SyntaxVisitor {
+        let foldableRoots: Set<String>
+        var hasOpaqueRead = false
+        var hasTernary = false
+
+        init(viewMode: SyntaxTreeViewMode, foldableRoots: Set<String>) {
+            self.foldableRoots = foldableRoots
+            super.init(viewMode: viewMode)
+        }
+
+        override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
+            // `Int(10)` is a literal conversion and folds; only a call to a lowercase-named function is a read
+            // the compiler cannot see through.
+            if let name = node.calledExpression.as(DeclReferenceExprSyntax.self)?.baseName.text, isTypeName(name) {
+                return .visitChildren
+            }
+            hasOpaqueRead = true
+            return .visitChildren
+        }
+
+        override func visit(_ node: SubscriptCallExprSyntax) -> SyntaxVisitorContinueKind {
+            hasOpaqueRead = true
+            return .visitChildren
+        }
+
+        override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
+            guard let base = node.base, Int(node.declName.baseName.text) == nil else { return .visitChildren }
+            if !isFoldableBase(base) { hasOpaqueRead = true }
+            return .visitChildren
+        }
+
+        override func visit(_ node: TernaryExprSyntax) -> SyntaxVisitorContinueKind {
+            hasTernary = true
+            return .visitChildren
+        }
+
+        /// Uppercase-initial names are types; imported C types are lowercase with a `_t` suffix.
+        private func isTypeName(_ name: String) -> Bool {
+            name.first?.isUppercase == true || name.hasSuffix("_t")
+        }
+
+        /// A base whose members fold: a type, a local tuple, a generic type, or a member chain rooted in one.
+        private func isFoldableBase(_ base: ExprSyntax) -> Bool {
+            if let name = base.as(DeclReferenceExprSyntax.self)?.baseName.text {
+                return isTypeName(name) || foldableRoots.contains(name)
+            }
+            if let member = base.as(MemberAccessExprSyntax.self), let inner = member.base {
+                return isFoldableBase(inner)
+            }
+            return base.is(GenericSpecializationExprSyntax.self)
+        }
     }
 }

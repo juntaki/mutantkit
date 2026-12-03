@@ -124,10 +124,7 @@ public actor CheckpointStore {
             do {
                 try FileManager.default.removeItem(at: url)
             } catch {
-                FileHandle.standardError.write(Data(
-                    "warning: could not discard checkpoint records from an aborted run at \(url.path): \(error). Rerun with --no-resume.\n"
-                        .utf8
-                ))
+                StderrDiagnostics.warning("could not discard checkpoint records from an aborted run at \(url.path): \(error). Rerun with --no-resume.")
             }
         }
     }

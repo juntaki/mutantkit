@@ -1,5 +1,6 @@
 import Foundation
 import MutationExecution
+import MutationModel
 
 public extension SimulatorPool {
     // MARK: - Worker-pool cloning
@@ -11,7 +12,7 @@ public extension SimulatorPool {
 
     /// How long an unbound record (clone intent, device never seen) is kept before recovery
     /// concludes the clone was never created: `simctl clone` can outlive a killed client.
-    static let unboundRecordGraceSeconds: TimeInterval = 600
+    static let unboundRecordGraceSeconds: TimeInterval = ToolBudgets.unboundCloneRecordGraceSeconds
 
     /// What `recoverAbandonedClones()` did.
     struct CloneRecoveryReport: Sendable, Equatable {
@@ -185,8 +186,8 @@ public extension SimulatorPool {
     /// `false` = it could not be booted.
     internal func restoreBase(udid: String) async -> Bool {
         for attempt in 0 ..< 3 {
-            if attempt > 0 { try? await Task.sleep(for: .seconds(2)) }
-            if (try? await attemptBoot(udid: udid, bootTimeoutSeconds: 90)) != nil { return true }
+            if attempt > 0 { try? await Task.sleep(for: .seconds(ToolBudgets.simulatorRestoreRetryDelaySeconds)) }
+            if (try? await attemptBoot(udid: udid, bootTimeoutSeconds: ToolBudgets.simulatorBootSeconds)) != nil { return true }
         }
         return false
     }
@@ -359,10 +360,10 @@ public extension SimulatorPool {
             if undeleted.isEmpty, baseRestored { throw error }
             if error is CancellationError {
                 // Cancellation stays cancellation; the leftovers are still in the ledger.
-                FileHandle.standardError.write(Data(
-                    ("warning: cancelled simulator provisioning left clone(s) \(undeleted) / base restored: "
-                        + "\(baseRestored); the next run removes the clones\n").utf8
-                ))
+                StderrDiagnostics.warning(
+                    "cancelled simulator provisioning left clone(s) \(undeleted) / base restored: "
+                        + "\(baseRestored); the next run removes the clones"
+                )
                 throw error
             }
             throw SimulatorCloneError.rollbackIncomplete(

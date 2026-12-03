@@ -48,6 +48,9 @@ public struct RunManifest: Codable, Sendable {
     /// field existed (decoded as absence), and for runs whose destination was
     /// never a simulator.
     public let simulatorPreparation: SimulatorPreparationRecord?
+    /// The build/test job budget this run split across its workers (`-j` / `-jobs` of every invocation).
+    /// `nil` on manifests written before this field existed (decoded as absence).
+    public let jobBudget: JobBudget?
 
     public init(
         planID: String,
@@ -63,7 +66,8 @@ public struct RunManifest: Codable, Sendable {
         toolchain: ToolchainFingerprint,
         configurationHash: String,
         resourceSnapshot: ResourceSnapshot? = nil,
-        simulatorPreparation: SimulatorPreparationRecord? = nil
+        simulatorPreparation: SimulatorPreparationRecord? = nil,
+        jobBudget: JobBudget? = nil
     ) {
         self.planID = planID
         self.workUnitID = workUnitID
@@ -79,6 +83,7 @@ public struct RunManifest: Codable, Sendable {
         self.configurationHash = configurationHash
         self.resourceSnapshot = resourceSnapshot
         self.simulatorPreparation = simulatorPreparation
+        self.jobBudget = jobBudget
     }
 
     /// `.mutantkit/run-manifest-<workUnitID>.json` — one per work unit, like the

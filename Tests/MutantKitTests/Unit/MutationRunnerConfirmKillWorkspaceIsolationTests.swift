@@ -45,7 +45,7 @@ struct MutationRunnerConfirmKillWorkspaceIsolationTests {
     )
 
     private static func makeTempDir(prefix: String) -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+        TestTemp.root.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
     }
 
     private func writeSingleMutantProject() throws {
@@ -125,7 +125,7 @@ struct MutationRunnerConfirmKillWorkspaceIsolationTests {
         // race the primary workspace's own destruction (`evaluate(_:
         // baseline:)` destroys it as soon as this mutant's evaluation is
         // fully done, which may happen before or after the escapee's own
-        // 3-second write loop finishes; the *fixture's* own genuine
+        // 20-second write loop finishes; the *fixture's* own genuine
         // activity is proven synchronously instead, not by surviving that
         // race).
         let calls = await log.workspaces
@@ -301,7 +301,7 @@ private actor EscapingDescendantTestAdapter: TestAdapter {
             // determined entirely by *when* `confirmationSandbox` was
             // cloned (at `prepare` time, before this call ever started),
             // never by how this poll happens to resolve.
-            let deadline = Date().addingTimeInterval(2.0)
+            let deadline = Date().addingTimeInterval(15)
             var observed = FileManager.default.fileExists(atPath: markerPath)
             while !observed, Date() < deadline {
                 usleep(5000)
@@ -339,7 +339,7 @@ private actor EscapingDescendantTestAdapter: TestAdapter {
     private static func spawnEscapeeWritingContinuously(into markerPath: String) throws -> pid_t {
         let script = """
         import os, sys, time
-        marker_path = \(pythonLiteral(markerPath))
+        marker_path = \(ProcessFixtureSupport.pythonLiteral(markerPath))
         r, w = os.pipe()
         pid = os.fork()
         if pid == 0:
@@ -347,11 +347,14 @@ private actor EscapingDescendantTestAdapter: TestAdapter {
             os.setpgid(0, 0)
             os.write(w, b"x")
             os.close(w)
-            deadline = time.time() + 3.0
+            deadline = time.time() + 20.0
             i = 0
             while time.time() < deadline:
-                with open(marker_path, "w") as f:
-                    f.write("ESCAPEE_STILL_WRITING iteration=%d\\n" % i)
+                try:
+                    with open(marker_path, "w") as f:
+                        f.write("ESCAPEE_STILL_WRITING iteration=%d\\n" % i)
+                except OSError:
+                    break  # the workspace was removed: nothing left to escape into
                 i += 1
                 time.sleep(0.02)
             os._exit(0)
@@ -390,19 +393,6 @@ private actor EscapingDescendantTestAdapter: TestAdapter {
         var status: Int32 = 0
         waitpid(pid, &status, 0)
         return pid
-    }
-
-    private static func pythonLiteral(_ value: String) -> String {
-        var escaped = ""
-        for scalar in value.unicodeScalars {
-            switch scalar {
-            case "\\": escaped += "\\\\"
-            case "\"": escaped += "\\\""
-            case "\n": escaped += "\\n"
-            default: escaped.unicodeScalars.append(scalar)
-            }
-        }
-        return "\"\(escaped)\""
     }
 
     private static func result(_ status: TestRunStatus) -> TestRunResult {

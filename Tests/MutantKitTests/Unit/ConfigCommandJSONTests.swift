@@ -137,7 +137,7 @@ struct ConfigCommandJSONTests {
     // MARK: - Helpers
 
     private func makeScratchDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ConfigCommandJSONTests-\(UUID().uuidString)")
+        let url = TestTemp.root.appendingPathComponent("ConfigCommandJSONTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }

@@ -10,12 +10,14 @@ extension MutationConfirmationCoordinator {
     /// Memoized per selection (`BaselineControlSource.observation`), so the
     /// extra cost is one execution per distinct selection, not per kill.
     func baselineControl(
-        for point: MutationPoint, baseline: MutationRunner.BaselineContext, selectedTests: Set<TestIdentifier>?
+        for point: MutationPoint, baseline: MutationRunner.BaselineContext, selectedTests: Set<TestIdentifier>?,
+        timeoutSeconds: Double? = nil
     ) async -> BaselineControlObservation? {
         guard let source = baseline.control else { return nil }
         let selection = (selectedTests ?? []).map(\.onlyTestingArgument).sorted()
-        let timeoutSeconds = baseline.timeouts.mutantLimitSeconds(selectedTests: selectedTests)
-        let key = selection.isEmpty ? "whole-suite" : selection.joined(separator: "\n")
+        let timeoutSeconds = timeoutSeconds ?? baseline.timeouts.mutantLimitSeconds(selectedTests: selectedTests)
+        // The limit is part of the key: a control that timed out under a narrowed limit says nothing under the whole-suite one.
+        let key = (selection.isEmpty ? "whole-suite" : selection.joined(separator: "\n")) + "\n@\(timeoutSeconds)"
         let artifact = source.artifact
         let retained = source.retained
         let workspaces = source.workspaces
@@ -56,7 +58,8 @@ extension MutationConfirmationCoordinator {
                 RunContainmentMonitor.current?.observe(run)
             } else {
                 run = try await runMutantTests(
-                    point, artifact: relocated, in: clone, timeoutSeconds: timeoutSeconds, selectedTests: selectedTests
+                    point, artifact: relocated, in: clone, timeoutSeconds: timeoutSeconds, selectedTests: selectedTests,
+                    narrowedLimitGuard: nil
                 )
             }
         } catch {

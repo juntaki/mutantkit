@@ -19,7 +19,7 @@ struct TaskIDRemovalCompileViabilityAcceptanceTests {
     /// A full compile, not `-typecheck` — matches every other acceptance
     /// suite in this catalog.
     private func compiles(_ source: String) throws -> (succeeded: Bool, output: String) {
-        let file = FileManager.default.temporaryDirectory
+        let file = TestTemp.root
             .appendingPathComponent("task-id-removal-compile-viability-\(UUID().uuidString).swift")
         try Data(source.utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }

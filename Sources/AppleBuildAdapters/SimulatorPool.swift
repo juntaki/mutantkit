@@ -1,5 +1,6 @@
 import Foundation
 import MutationExecution
+import MutationModel
 
 /// One simulator, as `simctl` describes it.
 ///
@@ -147,7 +148,7 @@ public actor SimulatorPool {
 
     public init(
         workingDirectory: URL,
-        timeoutSeconds: Double = 60,
+        timeoutSeconds: Double = ToolBudgets.boundedToolSeconds,
         processRunner: ProcessRunner? = nil,
         cloneLedgerDirectory: URL? = nil
     ) {
@@ -239,9 +240,9 @@ public actor SimulatorPool {
     @discardableResult
     public func prepare(
         udid: String,
-        bootTimeoutSeconds: Double = 90,
+        bootTimeoutSeconds: Double = ToolBudgets.simulatorBootSeconds,
         bootstatusRetries: Int = 2,
-        retryDelaySeconds: Double = 5
+        retryDelaySeconds: Double = ToolBudgets.simulatorBootRetryDelaySeconds
     ) async throws -> BootOutcome {
         try await loadIfNeeded()
         guard let device = devices.first(where: { $0.udid == udid }) else {

@@ -2,6 +2,7 @@
 import Foundation
 import MutationExecution
 import MutationModel
+import SwiftPMToolchain
 import Testing
 
 /// Real, end-to-end coverage for `Configuration.execution.sharedModuleCache`
@@ -87,7 +88,7 @@ struct SharedModuleCacheTests {
     }
 
     private static func makeTempDir(prefix: String) -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+        TestTemp.root.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
     }
 
     /// Named result of `build(id:sourceDir:workspaces:sharedModuleCache:)` —

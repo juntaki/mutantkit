@@ -260,9 +260,9 @@ struct ConfigurationValidationTests {
     /// string-only `..` check catches a literal traversal.
     @Test("a project.derivedDataPath that resolves outside the project root through a symlink is rejected")
     func symlinkEscapingDerivedDataPathIsRejected() throws {
-        let projectRoot = FileManager.default.temporaryDirectory
+        let projectRoot = TestTemp.root
             .appendingPathComponent("MutantKit-ConfigValidationTests-\(UUID().uuidString)")
-        let outsideTarget = FileManager.default.temporaryDirectory
+        let outsideTarget = TestTemp.root
             .appendingPathComponent("MutantKit-ConfigValidationTests-outside-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: projectRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: outsideTarget, withIntermediateDirectories: true)
@@ -298,7 +298,7 @@ struct ConfigurationValidationTests {
     /// same-tree case.
     @Test("a project.derivedDataPath that stays inside the project root is accepted when projectRoot is given")
     func nonEscapingDerivedDataPathIsAcceptedWithProjectRoot() throws {
-        let projectRoot = FileManager.default.temporaryDirectory
+        let projectRoot = TestTemp.root
             .appendingPathComponent("MutantKit-ConfigValidationTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: projectRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: projectRoot) }

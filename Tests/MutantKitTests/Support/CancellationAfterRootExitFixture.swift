@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#else
+    import Glibc
+#endif
 import Foundation
 @testable import MutationExecution
 
@@ -56,8 +60,8 @@ enum CancellationAfterRootExitFixture {
 
         let script = """
         import os, sys, time
-        root_pid_path = \(pythonLiteral(rootPidPath))
-        ready_path = \(pythonLiteral(readyPath))
+        root_pid_path = \(ProcessFixtureSupport.pythonLiteral(rootPidPath))
+        ready_path = \(ProcessFixtureSupport.pythonLiteral(readyPath))
         with open(root_pid_path + ".tmp", "w") as f:
             f.write(str(os.getpid()))
         os.rename(root_pid_path + ".tmp", root_pid_path)
@@ -87,7 +91,7 @@ enum CancellationAfterRootExitFixture {
         let task = CompletionFlag.task(finished) {
             try await ProcessSupervisor.run(
                 executable: "/usr/bin/python3", arguments: ["-c", script],
-                workingDirectory: FileManager.default.temporaryDirectory,
+                workingDirectory: TestTemp.root,
                 timeoutSeconds: timeoutSeconds, terminationGracePeriodSeconds: terminationGracePeriodSeconds
             )
         }
@@ -127,27 +131,13 @@ enum CancellationAfterRootExitFixture {
     /// alongside the supervisor's own repeated peeks of the same pid.
     private static func hasExited(_ pid: pid_t) -> Bool {
         var info = siginfo_t()
-        info.si_pid = 0
         let rc = waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT)
-        return rc == 0 && info.si_pid == pid
+        return rc == 0 && ProcessSupervisor.childPID(of: info) == pid
     }
 
     // MARK: - Support
 
     private static func uniquePath(_ label: String) -> String {
-        FileManager.default.temporaryDirectory.appendingPathComponent("mkit-cancel-after-exit-\(label)-\(UUID().uuidString)").path
-    }
-
-    private static func pythonLiteral(_ value: String) -> String {
-        var escaped = ""
-        for scalar in value.unicodeScalars {
-            switch scalar {
-            case "\\": escaped += "\\\\"
-            case "\"": escaped += "\\\""
-            case "\n": escaped += "\\n"
-            default: escaped.unicodeScalars.append(scalar)
-            }
-        }
-        return "\"\(escaped)\""
+        TestTemp.root.appendingPathComponent("mkit-cancel-after-exit-\(label)-\(UUID().uuidString)").path
     }
 }

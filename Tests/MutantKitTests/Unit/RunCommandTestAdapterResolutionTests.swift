@@ -24,7 +24,7 @@ struct RunCommandTestAdapterResolutionTests {
     }
 
     private var priorityStoreURL: URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("priority-\(UUID().uuidString).json")
+        TestTemp.root.appendingPathComponent("priority-\(UUID().uuidString).json")
     }
 
     @Test("Early abort disabled: the base adapter is returned unwrapped, no priority store")

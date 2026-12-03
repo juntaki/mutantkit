@@ -109,7 +109,7 @@ struct GateCommandJSONTests {
 
     /// `JSONOutput`'s own contract ("every command emits exactly one JSON
     /// document, including on error paths") did not actually hold for
-    /// `gate` before this fix: `decode(reportPath:role:)` threw straight
+    /// `gate` before this fix: its report decode threw straight
     /// out of `run()` before the `--json` branch was ever reached, so a
     /// missing or malformed report produced a prose `Error: ...` line on
     /// stderr and no JSON at all — exactly the failure path an agent
@@ -136,8 +136,8 @@ struct GateCommandJSONTests {
         #expect(json["ok"] as? Bool == false)
         let error = try #require(json["error"] as? [String: Any])
         #expect(error["code"] as? String == "reportUnreadable")
-        #expect((error["message"] as? String)?.contains(missingPath) == true)
-        #expect(error["remedy"] is String)
+        #expect((error["message"] as? String)?.contains("Could not read the report at \"\(missingPath)\"") == true)
+        #expect(error["remedy"] as? String == "Check --report/--baseline point at a real report.json written by `mutantkit run`.")
     }
 
     @Test("gate --json against a malformed (non-JSON) report file emits a valid JSONErrorEnvelope, not prose")
@@ -182,13 +182,13 @@ struct GateCommandJSONTests {
         let json = try #require(JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any], "stdout was not valid JSON: \(output)")
         let error = try #require(json["error"] as? [String: Any])
         #expect(error["code"] as? String == "reportMalformed")
-        #expect((error["message"] as? String)?.contains("baseline") == true)
+        #expect((error["message"] as? String)?.contains("Could not read the baseline report at") == true)
     }
 
     // MARK: - Helpers
 
     private func makeScratchDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("GateCommandJSONTests-\(UUID().uuidString)")
+        let url = TestTemp.root.appendingPathComponent("GateCommandJSONTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }

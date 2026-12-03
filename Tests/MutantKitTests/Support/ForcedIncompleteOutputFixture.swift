@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#else
+    import Glibc
+#endif
 import Foundation
 @testable import MutationExecution
 
@@ -78,11 +82,13 @@ enum ForcedIncompleteOutputFixture {
         // with it rather than letting it run out its sleep.
         holderSleepSeconds: Double = 60
     ) async throws -> ProcessResult {
-        let workDirectory = FileManager.default.temporaryDirectory
+        let workDirectory = TestTemp.root
         let token = UUID().uuidString
-        let socketPath = FileManager.default.temporaryDirectory
-            .appendingPathComponent("mkit-fd-\(token).sock").path
-        let readyPath = FileManager.default.temporaryDirectory
+        // A Unix socket path must fit `sun_path` (104 bytes on macOS, 108 on Linux): TestTemp.root alone is
+        // about 100 with the system temp directory in front of it, so the socket lives in a short path of its
+        // own (removed below); the ready file stays under the root.
+        let socketPath = "/tmp/mkfd-\(token.replacingOccurrences(of: "-", with: "").prefix(16)).sock"
+        let readyPath = TestTemp.root
             .appendingPathComponent("mkit-fd-\(token).ready").path
         defer {
             try? FileManager.default.removeItem(atPath: socketPath)
@@ -127,8 +133,8 @@ enum ForcedIncompleteOutputFixture {
     private static func holderScript(socketPath: String, readyPath: String, sleepSeconds: Double) -> String {
         """
         import array, os, socket, time
-        sock_path = \(pythonLiteral(socketPath))
-        ready_path = \(pythonLiteral(readyPath))
+        sock_path = \(ProcessFixtureSupport.pythonLiteral(socketPath))
+        ready_path = \(ProcessFixtureSupport.pythonLiteral(readyPath))
         try:
             os.unlink(sock_path)
         except FileNotFoundError:
@@ -154,30 +160,12 @@ enum ForcedIncompleteOutputFixture {
     private static func senderScript(socketPath: String, partialOutput: String) -> String {
         """
         import array, socket, sys
-        sock_path = \(pythonLiteral(socketPath))
-        sys.stdout.write(\(pythonLiteral(partialOutput)))
+        sock_path = \(ProcessFixtureSupport.pythonLiteral(socketPath))
+        sys.stdout.write(\(ProcessFixtureSupport.pythonLiteral(partialOutput)))
         sys.stdout.flush()
         client = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         fds = array.array("i", [1])
         client.sendmsg([b"x"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fds.tobytes())], 0, sock_path)
         """
-    }
-
-    /// A Python source literal for `value` — every path/string this fixture
-    /// embeds is one it generated itself (a `UUID`-suffixed temp path, or a
-    /// caller-supplied `partialOutput`), but quoting properly rather than
-    /// interpolating raw keeps this correct even if `partialOutput` ever
-    /// contains a quote or backslash.
-    private static func pythonLiteral(_ value: String) -> String {
-        var escaped = ""
-        for scalar in value.unicodeScalars {
-            switch scalar {
-            case "\\": escaped += "\\\\"
-            case "\"": escaped += "\\\""
-            case "\n": escaped += "\\n"
-            default: escaped.unicodeScalars.append(scalar)
-            }
-        }
-        return "\"\(escaped)\""
     }
 }

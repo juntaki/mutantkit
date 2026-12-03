@@ -8,25 +8,29 @@ import MutationExecution
 /// mutant reports an infrastructure failure, which is how a measurement was once lost. This asks
 /// the same locator a real build uses, so the answer cannot differ from what the build will see.
 enum SchemataRuntimeDiagnosis {
-    private static let platforms: [SchemataRuntimePlatform] = [.macOS, .iOSSimulator]
+    /// What a build on `host` can link: the host's own archive, plus the simulator slice on macOS.
+    static func platforms(host: SchemataRuntimePlatform) -> [SchemataRuntimePlatform] {
+        host == .macOS ? [.macOS, .iOSSimulator] : [host]
+    }
 
     /// - Parameter required: when true (`doctor --require-schemata-runtime`), a runtime that
-    ///   cannot be used for macOS is a failure rather than a warning. It stays a warning by
+    ///   cannot be used for the host platform is a failure rather than a warning. It stays a warning by
     ///   default: isolated execution works without it.
     static func item(
         required: Bool,
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        executableURL: URL? = MutantKitInstallLocation.executableURL()
+        executableURL: URL? = MutantKitInstallLocation.executableURL(),
+        host: SchemataRuntimePlatform = .host
     ) -> DiagnosisItem {
         var lines: [String] = []
-        var macOSUsable = false
+        var hostUsable = false
         var usesOverride = false
-        for platform in platforms {
+        for platform in platforms(host: host) {
             do {
                 let located = try SchemataRuntimeLibraryLocator.locate(
                     for: platform, environment: environment, executableURL: executableURL
                 )
-                if platform == .macOS { macOSUsable = true }
+                if platform == host { hostUsable = true }
                 switch located.provenance {
                 case .bundled:
                     usesOverride = false
@@ -45,8 +49,8 @@ enum SchemataRuntimeDiagnosis {
                 lines.append("\(platform.rawValue): not usable: \(error)")
             }
         }
-        let status: DiagnosisItem.Status = macOSUsable ? (usesOverride ? .warning : .ok) : (required ? .failure : .warning)
-        let remedy: String? = switch (macOSUsable, usesOverride) {
+        let status: DiagnosisItem.Status = hostUsable ? (usesOverride ? .warning : .ok) : (required ? .failure : .warning)
+        let remedy: String? = switch (hostUsable, usesOverride) {
         case (true, false):
             nil
         case (true, true):

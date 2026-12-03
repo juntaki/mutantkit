@@ -27,7 +27,7 @@ struct SchemataRuntimeBundledLocatorArchivePathTests {
     }
 
     private static func makeInstallRoot() -> InstallRoot {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("bundled-locator-archive-path-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("bundled-locator-archive-path-\(UUID().uuidString)")
         return InstallRoot(root: root, executableURL: root.appendingPathComponent("mutantkit"))
     }
 
@@ -177,7 +177,7 @@ struct SchemataRuntimeBundledLocatorArchivePathTests {
         let install = Self.makeInstallRoot()
         try FileManager.default.createDirectory(at: install.schemataDirectory, withIntermediateDirectories: true)
 
-        let outside = FileManager.default.temporaryDirectory.appendingPathComponent("bundled-locator-escape-target-\(UUID().uuidString)")
+        let outside = TestTemp.root.appendingPathComponent("bundled-locator-escape-target-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: outside) }
 
@@ -217,7 +217,7 @@ struct SchemataRuntimeBundledLocatorArchivePathTests {
         let install = Self.makeInstallRoot()
         try FileManager.default.createDirectory(at: install.schemataDirectory, withIntermediateDirectories: true)
 
-        let outside = FileManager.default.temporaryDirectory.appendingPathComponent("bundled-locator-escape-target-\(UUID().uuidString)")
+        let outside = TestTemp.root.appendingPathComponent("bundled-locator-escape-target-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: outside) }
 

@@ -60,7 +60,7 @@ struct SchemataConfirmationAcceptanceTests {
     """
 
     private func stagePackage() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-schemata-confirm-\(UUID().uuidString)")
         let librarySourcesDirectory = directory.appendingPathComponent("Sources/ConfirmationFixtureLib")
         let testSourcesDirectory = directory.appendingPathComponent("Tests/ConfirmationFixtureLibTests")
@@ -107,7 +107,7 @@ struct SchemataConfirmationAcceptanceTests {
     func killIsConfirmedByARealIndependentProcess() async throws {
         let projectDirectory = try stagePackage()
         defer { try? FileManager.default.removeItem(at: projectDirectory) }
-        let scratchRoot = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-schemata-confirm-scratch-\(UUID().uuidString)")
+        let scratchRoot = TestTemp.root.appendingPathComponent("mutantkit-schemata-confirm-scratch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: scratchRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratchRoot) }
 

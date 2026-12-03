@@ -11,8 +11,8 @@ import Testing
 /// failures, and the mutant's tests are never run for a build that failed.
 @Suite("Mutation runner: confirmed compiler crash")
 struct MutationRunnerCompilerCrashTests {
-    private let root = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-ccrash-project-\(UUID().uuidString)")
-    private let scratchRoot = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-ccrash-scratch-\(UUID().uuidString)")
+    private let root = TestTemp.root.appendingPathComponent("mutantkit-ccrash-project-\(UUID().uuidString)")
+    private let scratchRoot = TestTemp.root.appendingPathComponent("mutantkit-ccrash-scratch-\(UUID().uuidString)")
     private let toolchain = ToolchainFingerprint(
         toolVersion: "0.1.0", toolCommitSHA: nil, swiftVersion: "6.3.3", swiftSyntaxVersion: "603.0.2", xcodeVersion: nil
     )

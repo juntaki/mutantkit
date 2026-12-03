@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#else
+    import Glibc
+#endif
 import Foundation
 @testable import MutationExecution
 
@@ -82,12 +86,23 @@ enum UnverifiedCleanupFixture {
         let reader = FaultingTableReader()
         return try await ProcessSupervisor.run(
             executable: "/bin/sh", arguments: ["-c", script],
-            workingDirectory: FileManager.default.temporaryDirectory, environment: ProcessInfo.processInfo.environment,
+            workingDirectory: TestTemp.root, environment: ProcessInfo.processInfo.environment,
             timeoutSeconds: 1.5, terminationGracePeriodSeconds: 0.5,
             lifecycleEventHook: { event in
                 if injectFault, case .groupSignal(_, SIGKILL) = event { reader.arm() }
             },
-            processTableReader: { reader.read() }
+            processTableReader: { reader.read() },
+            // Linux has no process table to fail: the attempt is unverified when its root cannot be confirmed exited.
+            rootExitProbe: { pid in isLinux && injectFault ? false : ProcessSupervisor.hasExited(pid) },
+            postKillVerificationSeconds: isLinux ? 2 : nil
         )
     }
+
+    private static let isLinux: Bool = {
+        #if os(Linux)
+            true
+        #else
+            false
+        #endif
+    }()
 }

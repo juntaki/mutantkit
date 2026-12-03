@@ -77,7 +77,7 @@ struct AgentFormatNDJSONTests {
     }
 
     private func makeScratchDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("AgentFormatNDJSONTests-\(UUID().uuidString)")
+        let url = TestTemp.root.appendingPathComponent("AgentFormatNDJSONTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }

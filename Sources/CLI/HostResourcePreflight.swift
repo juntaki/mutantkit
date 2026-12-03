@@ -1,5 +1,6 @@
 import Foundation
 import MutationExecution
+import MutationModel
 
 /// Turns a `ResourceSnapshot` (and a best-effort simulator-contention count)
 /// into warn-only diagnosis items — never `.failure` on its own.
@@ -162,7 +163,7 @@ enum HostResourcePreflight {
     /// stderr is discarded (nothing here reads it, so there is nothing to
     /// drain), and the process is raced against a timeout that kills it and
     /// returns `nil` rather than hanging.
-    static let simctlTimeoutSeconds: UInt64 = 5
+    static let simctlTimeoutSeconds: UInt64 = ToolBudgets.simctlProbeSeconds
 
     /// A fourth codex review found `terminate()` (`SIGTERM`) alone is not a
     /// guaranteed bound: a `simctl` wedged badly enough to need this timeout
@@ -172,7 +173,7 @@ enum HostResourcePreflight {
     /// is how long `SIGTERM` gets before escalating to `SIGKILL`, which the
     /// kernel cannot ignore — the one thing that actually guarantees the
     /// pipe closes and the read unblocks.
-    static let simctlKillGraceSeconds: UInt64 = 1
+    static let simctlKillGraceSeconds: UInt64 = ToolBudgets.simctlKillGraceSeconds
 
     /// Launches the probe process: `(executable, arguments, workingDirectory, timeoutSeconds, killGraceSeconds)`.
     /// A seam so a test can drive the process-table reader of the real supervisor without a real `simctl`.

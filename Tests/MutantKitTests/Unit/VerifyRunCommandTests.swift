@@ -24,7 +24,7 @@ struct VerifyRunCommandTests {
     }
 
     private func makeFixture() throws -> Fixture {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("verify-run-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("verify-run-\(UUID().uuidString)")
         let file = dir.appendingPathComponent("Sources/Example.swift")
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(Self.sourceText.utf8).write(to: file)

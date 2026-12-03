@@ -1,5 +1,6 @@
 import Foundation
 import MutationModel
+import SwiftPMToolchain
 
 /// Every way `SchemataBuiltImageInspection.inspect` refuses to produce a
 /// result — fail-closed, matching `MachOReceiptExtractor`'s own discipline:
@@ -15,7 +16,7 @@ public enum SchemataBuiltImageInspectionError: Error, CustomStringConvertible, E
         case let .noImagesFound(directory):
             "no test bundle or built binary was found under \(directory)"
         case let .inspectionFailed(path, underlying):
-            "could not inspect the Mach-O image at \(path): \(underlying)"
+            "could not inspect the built image at \(path): \(underlying)"
         }
     }
 }
@@ -63,7 +64,7 @@ public enum SchemataBuiltImageInspection {
     private static let bundleExtensions: Set<String> = ["xctest", "framework", "app", "appex", "bundle"]
 
     public static func inspect(
-        productsDirectory: URL, extractor: any BuiltImageInspecting = MachOReceiptExtractor()
+        productsDirectory: URL, extractor: any BuiltImageInspecting = HostImageInspector()
     ) throws -> [DiscoveredImage] {
         let bundles = discoverBundles(in: productsDirectory)
         guard !bundles.isEmpty else {
@@ -72,7 +73,7 @@ public enum SchemataBuiltImageInspection {
 
         var discovered: [DiscoveredImage] = []
         for bundle in bundles {
-            guard let binary = executableBinary(inBundle: bundle) else { continue }
+            guard let binary = imageBinary(of: bundle) else { continue }
             let inspected: InspectedMachOImage
             do {
                 inspected = try extractor.inspectImage(at: binary)
@@ -110,12 +111,13 @@ public enum SchemataBuiltImageInspection {
     /// run.
     public static func inspectProductImages(
         _ products: [(name: String, kind: SwiftPMDependencyGraph.ProductKind)], in productsDirectory: URL,
-        extractor: any BuiltImageInspecting = MachOReceiptExtractor()
+        platform: HostPlatform = .current, extractor: any BuiltImageInspecting = HostImageInspector()
     ) throws -> [String: DiscoveredImage] {
         let directory = productsDirectory.resolvingSymlinksInPath()
         var found: [String: DiscoveredImage] = [:]
         for product in products {
-            let fileName = product.kind == .dynamicLibrary ? "lib\(product.name).dylib" : product.name
+            let libraryExtension = platform == .linux ? "so" : "dylib"
+            let fileName = product.kind == .dynamicLibrary ? "lib\(product.name).\(libraryExtension)" : product.name
             let binary = directory.appendingPathComponent(fileName)
             var isDirectory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: binary.path, isDirectory: &isDirectory), !isDirectory.boolValue else { continue }
@@ -130,7 +132,7 @@ public enum SchemataBuiltImageInspection {
     /// build system's own metadata, where "search the products directory"
     /// would be a needless reintroduction of ambiguity.
     public static func inspectSingle(
-        at binaryPath: URL, bundleName: String, extractor: any BuiltImageInspecting = MachOReceiptExtractor()
+        at binaryPath: URL, bundleName: String, extractor: any BuiltImageInspecting = HostImageInspector()
     ) throws -> DiscoveredImage {
         let inspected: InspectedMachOImage
         do {
@@ -164,6 +166,16 @@ public enum SchemataBuiltImageInspection {
             enumerator.skipDescendants()
         }
         return found.sorted { $0.path < $1.path }
+    }
+
+    /// A bundle directory's executable, or the file itself: a Linux test product is one ELF file named
+    /// `<name>.xctest`, not a bundle.
+    private static func imageBinary(of bundle: URL) -> URL? {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: bundle.path, isDirectory: &isDirectory) else { return nil }
+        if isDirectory.boolValue { return executableBinary(inBundle: bundle) }
+        // Only the test product is a bare file; a stray file named like another bundle kind is not an image.
+        return bundle.pathExtension == "xctest" ? bundle : nil
     }
 
     private static func executableBinary(inBundle bundle: URL) -> URL? {

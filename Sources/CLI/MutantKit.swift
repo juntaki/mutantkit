@@ -1,6 +1,12 @@
 import ArgumentParser
 import Foundation
+import MutationExecution
 import MutationModel
+
+// Glibc's `stdout` is shared mutable state, which Swift 6 refuses to reference; the C shim sets it.
+#if !canImport(Darwin)
+    import MutantKitPlatformC
+#endif
 
 /// The process entry point, separate from `MutantKit` itself only so stdout's
 /// buffering can be set before ArgumentParser writes anything to it.
@@ -22,7 +28,19 @@ import MutationModel
 @main
 enum MutantKitMain {
     static func main() async {
-        setvbuf(stdout, nil, _IOLBF, 0)
+        #if canImport(Darwin)
+            setvbuf(stdout, nil, _IOLBF, 0)
+        #else
+            _ = mutantkit_stdout_line_buffered()
+        #endif
+        // Before anything is spawned: every supervised attempt holds pipes and (Linux) cgroup and pidfd handles.
+        // `run` reads the effective limit back into its resource snapshot. Spawned tools inherit the raised soft limit;
+        // it is the hard limit the user already granted this user.
+        let raise = FileDescriptorBudget.raiseSoftLimitToHard()
+        if raise.raiseFailed {
+            let inForce = raise.effectiveSoft.map(String.init) ?? "unknown"
+            StderrDiagnostics.warning("could not raise the open-file limit; the soft limit stays at \(inForce)")
+        }
         await MutantKit.main()
     }
 }
@@ -103,6 +121,10 @@ enum MutantKitExit {
     /// report was written; re-running the same command resumes. Never a
     /// success: the plan was not fully measured.
     static let interrupted: Int32 = 7
+    /// `run` finished, but more than `InfrastructureResultPolicy.maximumShare` of its mutants ended as
+    /// infrastructure failures, so the score describes only the few that reached a test. The report is
+    /// written; `gate` refuses it too.
+    static let infrastructureDominated: Int32 = 8
 
     /// Runs `body`, mapping any error it throws — other than one that
     /// already carries its own deliberate exit code (`ExitCode`) — to
@@ -120,7 +142,7 @@ enum MutantKitExit {
         } catch let exitCode as ExitCode {
             throw exitCode
         } catch {
-            FileHandle.standardError.write(Data("Error: \(error)\n".utf8))
+            StderrDiagnostics.error("\(error)")
             throw ExitCode(operationalError)
         }
     }
@@ -186,7 +208,7 @@ struct OverrideOptions: ParsableArguments {
                 // stdout ahead of that branch is exactly the kind of prose
                 // leak fixed elsewhere in this pass (OperatorCatalogCommand,
                 // NextCommand, FixPlanCommand).
-                FileHandle.standardError.write(Data("Unknown execution profile '\(executionProfile)'. Expected: reference, optimized, experimental.\n".utf8))
+                StderrDiagnostics.note("Unknown execution profile '\(executionProfile)'. Expected: reference, optimized, experimental.")
                 throw ExitCode(MutantKitExit.operationalError)
             }
             configuration.execution.profile = parsed
@@ -200,7 +222,7 @@ struct OverrideOptions: ParsableArguments {
                 // should be no different (see the CLI's own exit-code
                 // contract, `MutantKitExit`). Diagnostics go to stderr, not
                 // stdout — see the identical note above.
-                FileHandle.standardError.write(Data("Unknown operator profile '\(profile)'. Expected: default, stronger, all (legacy: conservative, experimental).\n".utf8))
+                StderrDiagnostics.note("Unknown operator profile '\(profile)'. Expected: default, stronger, all (legacy: conservative, experimental).")
                 throw ExitCode(MutantKitExit.operationalError)
             }
             configuration.operators.profile = parsed

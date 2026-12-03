@@ -1,5 +1,6 @@
 import ArgumentParser
 import Foundation
+import MutationExecution
 import MutationModel
 import SwiftFrontend
 
@@ -43,7 +44,9 @@ struct VerifyCommand: AsyncParsableCommand {
         let root = common.resolvedProjectRoot
         let loadedPlan = try Self.decode(planPath: plan, json: json)
 
-        let compatibility = await Self.resolveCompatibility(of: loadedPlan, root: root, configPath: common.configPath)
+        let compatibility = try await JSONOutput.reportingContainmentRefusal(json: json) {
+            try await Self.resolveCompatibility(of: loadedPlan, root: root, configPath: common.configPath)
+        }
         let idViolations = IntegrityChecker.validatePlan(loadedPlan)
         let anchors = Self.checkAnchors(in: loadedPlan, root: root, verbose: verbose && !json)
         let valid = idViolations.isEmpty && anchors.rejected.isEmpty && anchors.unreadable.isEmpty
@@ -194,16 +197,20 @@ struct VerifyCommand: AsyncParsableCommand {
     // hide a real problem, not a nonexistent one.
     private static func resolveCompatibility(
         of loadedPlan: MutationPlan, root: URL, configPath: String?
-    ) async -> VerifyCompatibilityStatus {
+    ) async throws -> VerifyCompatibilityStatus {
         do {
             let configuration = try ConfigurationLoader.load(explicitPath: configPath, projectRoot: root)
-            let toolchainProbe = await ToolchainProbe.fingerprint(workingDirectory: root)
+            let toolchainProbe = try await ToolchainProbe.fingerprint(workingDirectory: root)
             return .resolved(compatibilityOutcome(plan: loadedPlan, configuration: configuration, toolchainProbe: toolchainProbe))
         } catch let error as ConfigurationError {
             if case .notFound = error {
                 return .notApplicable
             }
             return .checkFailed(error.description)
+        } catch let refusal as ProcessSupervisorError {
+            // Not a compatibility finding: nothing could be launched on this host. Propagates with its remedy.
+            if case .linuxContainmentUnavailable = refusal { throw refusal }
+            return .checkFailed("\(refusal)")
         } catch {
             return .checkFailed("\(error)")
         }

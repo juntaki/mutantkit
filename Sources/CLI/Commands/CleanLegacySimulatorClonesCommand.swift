@@ -1,6 +1,6 @@
 import AppleBuildAdapters
 import ArgumentParser
-import Foundation
+import MutationModel
 
 /// Removes simulator clones left by MutantKit versions that predate the clone ownership
 /// ledger. Those clones carry no proof of who created them, so nothing deletes them
@@ -28,7 +28,7 @@ struct CleanLegacySimulatorClonesCommand: AsyncParsableCommand {
         do {
             report = try await pool.cleanLegacyClones(delete: delete)
         } catch {
-            FileHandle.standardError.write(Data("error: \(error)\n".utf8))
+            StderrDiagnostics.error("\(error)")
             throw ExitCode(MutantKitExit.operationalError)
         }
         for clone in report.candidates {
@@ -42,7 +42,7 @@ struct CleanLegacySimulatorClonesCommand: AsyncParsableCommand {
             print("Nothing deleted. Re-run with --delete to remove the \(report.candidates.count) clone(s) above.")
         }
         if !report.failures.isEmpty {
-            FileHandle.standardError.write(Data(("error: could not delete: " + report.failures.joined(separator: "; ") + "\n").utf8))
+            StderrDiagnostics.error("could not delete: " + report.failures.joined(separator: "; "))
             throw ExitCode(MutantKitExit.operationalError)
         }
     }

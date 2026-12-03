@@ -9,7 +9,7 @@ import Testing
 @Suite("Doctor: schemata runtime preflight")
 struct SchemataRuntimeDiagnosisTests {
     private func emptyInstallDirectory() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("doctor-runtime-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("doctor-runtime-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

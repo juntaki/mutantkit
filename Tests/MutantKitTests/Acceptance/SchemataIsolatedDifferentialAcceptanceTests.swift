@@ -64,7 +64,7 @@ struct SchemataIsolatedDifferentialAcceptanceTests {
     """
 
     private func stagePackage() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-differential-\(UUID().uuidString)")
         let librarySourcesDirectory = directory.appendingPathComponent("Sources/DifferentialFixtureLib")
         let testSourcesDirectory = directory.appendingPathComponent("Tests/DifferentialFixtureLibTests")
@@ -151,8 +151,8 @@ struct SchemataIsolatedDifferentialAcceptanceTests {
     }
 
     private func scratchDirectories() throws -> (isolated: URL, schemata: URL) {
-        let isolated = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-differential-isolated-\(UUID().uuidString)")
-        let schemata = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-differential-schemata-\(UUID().uuidString)")
+        let isolated = TestTemp.root.appendingPathComponent("mutantkit-differential-isolated-\(UUID().uuidString)")
+        let schemata = TestTemp.root.appendingPathComponent("mutantkit-differential-schemata-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: isolated, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: schemata, withIntermediateDirectories: true)
         return (isolated, schemata)

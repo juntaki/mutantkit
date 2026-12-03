@@ -29,7 +29,7 @@ struct SchemataRuntimeStalenessGuardTests {
 
     @Test("A nil source directory always reports no stale sources")
     func nilSourceDirectoryReportsNothing() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("staleness-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("staleness-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let archive = root.appendingPathComponent("lib.a")
@@ -40,7 +40,7 @@ struct SchemataRuntimeStalenessGuardTests {
 
     @Test("A .h file newer than the archive is reported stale, not just .c")
     func newerHeaderIsStale() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("staleness-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("staleness-\(UUID().uuidString)")
         let source = root.appendingPathComponent("src")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -57,7 +57,7 @@ struct SchemataRuntimeStalenessGuardTests {
 
     @Test("Files with unrelated extensions never count toward staleness")
     func unrelatedExtensionsIgnored() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("staleness-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("staleness-\(UUID().uuidString)")
         let source = root.appendingPathComponent("src")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -72,7 +72,7 @@ struct SchemataRuntimeStalenessGuardTests {
 
     @Test("Multiple stale files are all reported, sorted by path")
     func multipleStaleFilesReported() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("staleness-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("staleness-\(UUID().uuidString)")
         let source = root.appendingPathComponent("src")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -10,7 +10,7 @@ import Testing
 struct RunHistoryTests {
     @Test("records and reads newest runs first")
     func recordsNewestFirst() throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemp.root
             .appendingPathComponent("MutantKit-RunHistoryTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = RunHistoryStore(root: root)
@@ -32,7 +32,7 @@ struct RunHistoryTests {
     /// in-process); it pins the functional guarantee: skip and continue.
     @Test("A corrupt history file is skipped; every other real record still surfaces")
     func corruptHistoryFileIsSkippedNotFatal() throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemp.root
             .appendingPathComponent("MutantKit-RunHistoryTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = RunHistoryStore(root: root)
@@ -53,7 +53,7 @@ struct RunHistoryTests {
     /// would not even show up as an error, just a shorter list.
     @Test("A history file predating schemaVersion still decodes, defaulting to the current version")
     func preExistingHistoryFileWithoutSchemaVersionStillDecodes() throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemp.root
             .appendingPathComponent("MutantKit-RunHistoryTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -81,7 +81,7 @@ struct RunHistoryTests {
 
     @Test("Sibling shards finishing in the same millisecond each keep their own record, marked partial")
     func siblingShardsDoNotOverwrite() throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemp.root
             .appendingPathComponent("MutantKit-RunHistoryTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = RunHistoryStore(root: root)
@@ -103,7 +103,7 @@ struct RunHistoryTests {
 
     @Test("A repeated run of the same plan appends a second record; a whole plan is scope whole")
     func repeatedRunsAppend() throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemp.root
             .appendingPathComponent("MutantKit-RunHistoryTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = RunHistoryStore(root: root)
@@ -117,7 +117,7 @@ struct RunHistoryTests {
 
     @Test("`history` fails (exit 1), not empty output, when the history directory is unreadable")
     func historyCommandFailsOnUnreadable() throws {
-        let base = FileManager.default.temporaryDirectory
+        let base = TestTemp.root
             .appendingPathComponent("MutantKit-RunHistoryTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: base.appendingPathComponent(".mutantkit"), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: base) }
@@ -167,7 +167,7 @@ struct RunHistoryTests {
 
     @Test("A record from a newer schema or with out-of-range values is rejected, not guessed at")
     func malformedAndUnsupportedRejected() throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemp.root
             .appendingPathComponent("MutantKit-RunHistoryTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -185,7 +185,7 @@ struct RunHistoryTests {
 
     @Test("A missing directory is empty history; an unreadable one is an error, not empty")
     func unreadableIsNotEmpty() throws {
-        let base = FileManager.default.temporaryDirectory
+        let base = TestTemp.root
             .appendingPathComponent("MutantKit-RunHistoryTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: base) }
         #expect(try RunHistoryStore(root: base.appendingPathComponent("none")).load().isEmpty)

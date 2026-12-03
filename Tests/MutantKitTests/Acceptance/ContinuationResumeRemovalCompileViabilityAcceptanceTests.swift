@@ -30,7 +30,7 @@ struct ContinuationResumeRemovalCompileViabilityAcceptanceTests {
     /// but using the stronger check costs nothing and keeps this suite
     /// consistent with its sibling.
     private func compiles(_ source: String) throws -> (succeeded: Bool, output: String) {
-        let file = FileManager.default.temporaryDirectory
+        let file = TestTemp.root
             .appendingPathComponent("continuation-resume-compile-viability-\(UUID().uuidString).swift")
         try Data(source.utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }

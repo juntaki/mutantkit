@@ -19,7 +19,7 @@ extension RunCommand {
             reference = try archive.seal()
         } catch {
             let diagnosis = "evidence archive manifest could not be written: \(error)"
-            FileHandle.standardError.write(Data("warning: \(diagnosis)\n".utf8))
+            StderrDiagnostics.warning("\(diagnosis)")
             issues.append(OperationalIssue(severity: .warning, kind: .evidenceArchiveWriteFailed, mutationID: nil, diagnosis: diagnosis))
         }
         let failures = archive.writeFailureSummary
@@ -60,7 +60,7 @@ extension RunCommand {
         }
         var issues: [OperationalIssue] = []
         for failure in outcome.failures {
-            FileHandle.standardError.write(Data("warning: evidence archive retention: \(failure)\n".utf8))
+            StderrDiagnostics.warning("evidence archive retention: \(failure)")
             issues.append(OperationalIssue(
                 severity: .warning, kind: .evidenceRetentionIncomplete, mutationID: nil,
                 diagnosis: "evidence archive retention: \(failure)"
@@ -70,7 +70,7 @@ extension RunCommand {
             let diagnosis = "\(outcome.legacy.count) legacy evidence archive(s) of unknown age were kept, not pruned by evidence.keep "
                 + "(set evidence.pruneLegacy to remove them): "
                 + outcome.legacy.prefix(5).joined(separator: ", ") + (outcome.legacy.count > 5 ? ", ..." : "")
-            FileHandle.standardError.write(Data("warning: \(diagnosis)\n".utf8))
+            StderrDiagnostics.warning("\(diagnosis)")
             issues.append(OperationalIssue(severity: .warning, kind: .evidenceRetentionIncomplete, mutationID: nil, diagnosis: diagnosis))
         }
         return issues
@@ -91,7 +91,7 @@ extension RunCommand {
             print("Result artifacts: removed \(outcome.removed.count) run(s) older than the newest \(keep) (evidence.keep): \(outcome.removed.joined(separator: ", "))")
         }
         for failure in outcome.failures {
-            FileHandle.standardError.write(Data("warning: result artifact retention: \(failure)\n".utf8))
+            StderrDiagnostics.warning("result artifact retention: \(failure)")
         }
         guard let first = outcome.failures.first else { return report }
         return report.appendingOperationalIssues([OperationalIssue(

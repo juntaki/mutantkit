@@ -248,7 +248,7 @@ struct SimulatorRuntimeCatalogTests {
     func poolLoadsCatalog() async throws {
         func pool(runtimes: String) -> SimulatorPool {
             let devices = SimctlFixtures.devicesJSON([Self.deviceSpecific: [("UDID-272-DUO", "iPhone Duo")]])
-            return SimulatorPool(workingDirectory: FileManager.default.temporaryDirectory, processRunner: { _, arguments, _, _ in
+            return SimulatorPool(workingDirectory: TestTemp.root, processRunner: { _, arguments, _, _ in
                 ProcessResult(
                     exitCode: 0, standardOutput: Data((arguments.contains("runtimes") ? runtimes : devices).utf8), standardError: Data(),
                     durationSeconds: 0.01, timedOut: false, terminatingSignal: nil, outputComplete: true
@@ -271,7 +271,7 @@ struct SimulatorRuntimeCatalogTests {
     @Test("After deleting a clone, availableDevices and runtimeCatalog agree")
     func deletionUpdatesBothViews() async throws {
         let deleted = DeleteFlag()
-        let pool = SimulatorPool(workingDirectory: FileManager.default.temporaryDirectory, processRunner: { _, arguments, _, _ in
+        let pool = SimulatorPool(workingDirectory: TestTemp.root, processRunner: { _, arguments, _, _ in
             let body: String
             if arguments.contains("runtimes") {
                 body = SimctlFixtures.runtimesJSON([.init(Self.generic271, "27.1", "iOS")])

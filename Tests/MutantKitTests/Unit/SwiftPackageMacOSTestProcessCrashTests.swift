@@ -31,7 +31,7 @@ struct SwiftPackageMacOSTestProcessCrashTests {
     }
 
     private func xunit(total: Int, failed: Int) throws -> URL {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("crash-classify-\(UUID().uuidString)")
+        let directory = TestTemp.root.appendingPathComponent("crash-classify-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let cases = (0 ..< total).map { index in
             index < failed

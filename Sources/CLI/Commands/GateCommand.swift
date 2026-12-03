@@ -55,9 +55,14 @@ struct GateCommand: ParsableCommand {
     @Flag(name: .long, help: "Emit the quality-gate result as JSON instead of the text summary below.")
     var json = false
 
+    private static let reportRemedy =
+        "Check --report/--baseline point at a real report.json written by `mutantkit run`."
+
     func run() throws {
-        let runReport = try decode(reportPath: report, role: "report")
-        let baselineReport = try baseline.map { try decode(reportPath: $0, role: "baseline report") }
+        let runReport = try RunReport.load(path: report, json: json, remedy: Self.reportRemedy)
+        let baselineReport = try baseline.map {
+            try RunReport.load(path: $0, json: json, role: "baseline report", remedy: Self.reportRemedy)
+        }
         if let baselineReport { Self.warnIfBaselineReferencesUnknownOperators(baselineReport) }
 
         let thresholds = try resolveThresholds()
@@ -80,32 +85,6 @@ struct GateCommand: ParsableCommand {
         }
     }
 
-    /// Reads and decodes a report from disk, emitting a structured `--json`
-    /// error document instead of throwing prose when the file is missing or
-    /// malformed — `gate --json` must emit exactly one JSON document on
-    /// every path, including this one, which is exactly the failure an
-    /// agent driving `gate` most needs structured output on (a report path
-    /// that does not exist, or one that is not valid MutantKit JSON). The
-    /// text path is unchanged: `MutantKitExit.onFailure` still prints the
-    /// same prose to stderr and maps to `operationalError` it always has.
-    private func decode(reportPath: String, role: String) throws -> RunReport {
-        do {
-            let data = try Data(contentsOf: URL(fileURLWithPath: reportPath))
-            return try RunReport.decode(from: data)
-        } catch {
-            guard json else {
-                return try MutantKitExit.onFailure { throw error }
-            }
-            let code = error is DecodingError ? "reportMalformed" : "reportUnreadable"
-            try JSONOutput.emitError(
-                code: code,
-                message: "Could not read the \(role) at \"\(reportPath)\" as a MutantKit JSON report: \(error)",
-                remedy: "Check --report/--baseline point at a real report.json written by `mutantkit run`."
-            )
-            throw ExitCode(MutantKitExit.operationalError)
-        }
-    }
-
     /// v0.5 Stable Contracts: a baseline referencing a mutation whose
     /// operator ID has since been removed or renamed does not fail loudly —
     /// `newSurvivorViolations` compares by `MutationID` alone, so a survivor
@@ -120,12 +99,12 @@ struct GateCommand: ParsableCommand {
         let known = Set(MutationRegistry().allDescriptors.map(\.id))
         let unknown = Set(baselineReport.results.map(\.point.operatorID)).subtracting(known)
         guard !unknown.isEmpty else { return }
-        FileHandle.standardError.write(Data("""
+        StderrDiagnostics.write("""
         warning: --baseline references operator ID(s) not known to this build's registry: \
         \(unknown.sorted().joined(separator: ", ")). A baseline mutation produced by a since-removed \
         or renamed operator cannot reappear in the current report and will read as "fixed" rather \
         than "not re-verified" by regression/new-survivor checks.\n
-        """.utf8))
+        """)
     }
 
     /// Config thresholds (base) merged with CLI flags (winning), then

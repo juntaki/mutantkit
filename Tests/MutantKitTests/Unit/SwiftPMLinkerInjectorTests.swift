@@ -24,7 +24,7 @@ struct SchemataRuntimeLibraryLocatorTests {
     // runtime next to it) and from whatever this machine's real filesystem happens to hold.
 
     private static func emptyInstallLocation() -> URL {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("locator-install-\(UUID().uuidString)")
+        let directory = TestTemp.root.appendingPathComponent("locator-install-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory.appendingPathComponent("mutantkit")
     }
@@ -52,7 +52,7 @@ struct SchemataRuntimeLibraryLocatorTests {
 
     @Test("A .macOS override pointing at a directory with no library file throws libraryNotFound, exactly as before")
     func missingLibraryFileThrows() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("locator-test-\(UUID().uuidString)")
+        let directory = TestTemp.root.appendingPathComponent("locator-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -67,7 +67,7 @@ struct SchemataRuntimeLibraryLocatorTests {
 
     @Test("A .macOS override pointing at a directory that genuinely has the library file resolves successfully")
     func validOverrideResolves() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("locator-test-\(UUID().uuidString)")
+        let directory = TestTemp.root.appendingPathComponent("locator-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let libraryPath = directory.appendingPathComponent(SchemataRuntimeLibraryLocator.libraryFileName)
@@ -83,7 +83,7 @@ struct SchemataRuntimeLibraryLocatorTests {
 
     @Test("An .iOSSimulator override resolves the iphonesimulator/ subdirectory, not the flat layout")
     func iOSSimulatorResolvesSubdirectory() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("locator-test-\(UUID().uuidString)")
+        let directory = TestTemp.root.appendingPathComponent("locator-test-\(UUID().uuidString)")
         let simulatorDirectory = directory.appendingPathComponent(SchemataRuntimePlatform.iOSSimulator.rawValue)
         try FileManager.default.createDirectory(at: simulatorDirectory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -106,7 +106,7 @@ struct SchemataRuntimeLibraryLocatorTests {
         """
     )
     func iOSSimulatorRefusesFlatMacOSLayout() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("locator-test-\(UUID().uuidString)")
+        let directory = TestTemp.root.appendingPathComponent("locator-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         // Only the flat, macOS-shaped file — no `iphonesimulator/` subdirectory at all.
@@ -135,7 +135,7 @@ struct SchemataRuntimeLibraryLocatorTests {
 
     @Test("A source directory with a .c file newer than the archive throws staleArchive, not a silent stale link")
     func staleArchiveThrows() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("locator-test-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("locator-test-\(UUID().uuidString)")
         let libraryDirectory = root.appendingPathComponent("lib")
         let sourceDirectory = root.appendingPathComponent("src")
         try FileManager.default.createDirectory(at: libraryDirectory, withIntermediateDirectories: true)
@@ -167,7 +167,7 @@ struct SchemataRuntimeLibraryLocatorTests {
 
     @Test("A source directory entirely older than the archive resolves successfully — no false positive")
     func freshArchiveResolves() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("locator-test-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("locator-test-\(UUID().uuidString)")
         let libraryDirectory = root.appendingPathComponent("lib")
         let sourceDirectory = root.appendingPathComponent("src")
         try FileManager.default.createDirectory(at: libraryDirectory, withIntermediateDirectories: true)
@@ -192,7 +192,7 @@ struct SchemataRuntimeLibraryLocatorTests {
 
     @Test("A nil source directory (no checkout found) skips the staleness check entirely, matching V1's unprotected behavior")
     func nilSourceDirectorySkipsStalenessCheck() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("locator-test-\(UUID().uuidString)")
+        let directory = TestTemp.root.appendingPathComponent("locator-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("fake archive".utf8).write(to: directory.appendingPathComponent(SchemataRuntimeLibraryLocator.libraryFileName))

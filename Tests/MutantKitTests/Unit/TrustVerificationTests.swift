@@ -195,7 +195,7 @@ struct TrustVerificationTests {
     @Test("trust exits 0 on a clean report with --plan, and with the integrity code on a tampered score")
     func commandExitCodes() throws {
         let fixture = try cleanFixture()
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("trust-verify-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("trust-verify-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let planPath = dir.appendingPathComponent("plan.json")

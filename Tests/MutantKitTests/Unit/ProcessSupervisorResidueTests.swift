@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#else
+    import Glibc
+#endif
 import Foundation
 @testable import MutationExecution
 import Testing
@@ -82,8 +86,19 @@ struct ProcessSupervisorResidueTests {
     /// ceiling on a genuine pass.
     private static let promptExitTimeoutSeconds: Double = 60
 
+    /// How often the escaped-child scenario may be repeated before it counts as a failure. macOS still
+    /// depends on observing the fork in time (the documented boundary above), so it retries. Linux
+    /// finds an escaped child by the attempt's cgroup at close-out, so it is not a race there: one attempt.
+    private static let escapedChildAttempts: Int = {
+        #if canImport(Darwin)
+            6
+        #else
+            1
+        #endif
+    }()
+
     private func markerPath(_ label: String) -> String {
-        FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-residue-\(label)-\(UUID().uuidString)").path
+        TestTemp.root.appendingPathComponent("mutantkit-residue-\(label)-\(UUID().uuidString)").path
     }
 
     /// A python3 script that writes `marker`, forks a `tail -f marker`
@@ -147,6 +162,9 @@ struct ProcessSupervisorResidueTests {
         // near this long, so a generous bound only ever fires on a genuine
         // Foundation-internal miss.
         Self.waitBoundedly(process)
+        // Linux Foundation keeps the pipe descriptors of a child it has not been told to finish
+        // with until they are closed; a polling loop that never did exhausted the process's table.
+        for handle in [outputPipe.fileHandleForReading, errorPipe.fileHandleForReading] { try? handle.close() }
         return String(decoding: data, as: UTF8.self)
             .split(separator: "\n").map(String.init).filter { !$0.contains("pgrep") }
     }
@@ -344,7 +362,7 @@ struct ProcessSupervisorResidueTests {
         }
 
         let result = try await ProcessSupervisor.run(
-            executable: "/bin/echo", arguments: ["hello"], workingDirectory: FileManager.default.temporaryDirectory, timeoutSeconds: 5
+            executable: "/bin/echo", arguments: ["hello"], workingDirectory: TestTemp.root, timeoutSeconds: 5
         )
         #expect(result.succeeded)
         #expect(bystander.isRunning, "an unrelated sibling process must never be affected by supervising an unrelated child")
@@ -355,7 +373,7 @@ struct ProcessSupervisorResidueTests {
     @Test("An ordinary non-zero exit with no descendants reports the failure correctly and reaps nothing")
     func ordinaryFailureWithNoDescendantsIsANoOp() async throws {
         let result = try await ProcessSupervisor.run(
-            executable: "/bin/sh", arguments: ["-c", "exit 3"], workingDirectory: FileManager.default.temporaryDirectory, timeoutSeconds: 5
+            executable: "/bin/sh", arguments: ["-c", "exit 3"], workingDirectory: TestTemp.root, timeoutSeconds: 5
         )
         #expect(result.exitCode == 3)
         #expect(!result.timedOut)
@@ -378,7 +396,7 @@ struct ProcessSupervisorResidueTests {
         let marker = markerPath("same-group-child")
         let result = try await ProcessSupervisor.run(
             executable: "/usr/bin/python3", arguments: ["-c", backgroundingScript(marker: marker)],
-            workingDirectory: FileManager.default.temporaryDirectory, timeoutSeconds: Self.promptExitTimeoutSeconds
+            workingDirectory: TestTemp.root, timeoutSeconds: Self.promptExitTimeoutSeconds
         )
         #expect(result.exitCode == 1)
         #expect(!result.timedOut)
@@ -389,6 +407,9 @@ struct ProcessSupervisorResidueTests {
 
     // MARK: - Item 5: a child that escapes into its own process group, on a prompt exit
 
+    /// macOS: the documented observation-window boundary above. Linux: the escapee is in the attempt's cgroup
+    /// and `cgroup.kill` stops it whether or not anything saw it fork; a
+    /// single attempt must pass (`ProcessSupervisorLinuxContainmentTests` repeats it under load).
     @Test("A promptly-exiting process whose child escaped into its own process group is still reaped, by provenance not by group")
     func promptExitReapsAChildThatEscapedItsProcessGroup() async throws {
         // python3's `start_new_session=True` calls `setsid()` before exec —
@@ -409,7 +430,7 @@ struct ProcessSupervisorResidueTests {
         // session/group escapes further absent real, observed necessity in
         // this codebase's own spawned toolchains (none was found), so this
         // is a deliberate, documented boundary, not an unresolved bug.
-        let survivors = try await retryingKnownForkRaceWindow {
+        let survivors = try await retryingKnownForkRaceWindow(maxAttempts: Self.escapedChildAttempts) {
             let marker = markerPath("escaped-group-child")
             let script = """
             open('\(marker)', 'w').close()
@@ -418,7 +439,7 @@ struct ProcessSupervisorResidueTests {
             raise SystemExit(1)
             """
             let result = try await ProcessSupervisor.run(
-                executable: "/usr/bin/python3", arguments: ["-c", script], workingDirectory: FileManager.default.temporaryDirectory,
+                executable: "/usr/bin/python3", arguments: ["-c", script], workingDirectory: TestTemp.root,
                 timeoutSeconds: Self.promptExitTimeoutSeconds
             )
             #expect(result.exitCode == 1)
@@ -458,7 +479,7 @@ struct ProcessSupervisorResidueTests {
         let ownMarker = markerPath("own")
         _ = try await ProcessSupervisor.run(
             executable: "/usr/bin/python3", arguments: ["-c", backgroundingScript(marker: ownMarker)],
-            workingDirectory: FileManager.default.temporaryDirectory, timeoutSeconds: Self.promptExitTimeoutSeconds
+            workingDirectory: TestTemp.root, timeoutSeconds: Self.promptExitTimeoutSeconds
         )
         defer { killByMarker(ownMarker); try? FileManager.default.removeItem(atPath: ownMarker) }
         let ownSurvivors = await eventuallyNoSurvivors(referencing: ownMarker)
@@ -476,7 +497,7 @@ struct ProcessSupervisorResidueTests {
         let markerA = markerPath("run-a")
         let resultA = try await ProcessSupervisor.run(
             executable: "/usr/bin/python3", arguments: ["-c", backgroundingScript(marker: markerA)],
-            workingDirectory: FileManager.default.temporaryDirectory, timeoutSeconds: Self.promptExitTimeoutSeconds
+            workingDirectory: TestTemp.root, timeoutSeconds: Self.promptExitTimeoutSeconds
         )
         #expect(resultA.exitCode == 1)
         let survivorsA: [String]
@@ -489,7 +510,7 @@ struct ProcessSupervisorResidueTests {
         let markerB = markerPath("run-b")
         let resultB = try await ProcessSupervisor.run(
             executable: "/usr/bin/python3", arguments: ["-c", backgroundingScript(marker: markerB)],
-            workingDirectory: FileManager.default.temporaryDirectory, timeoutSeconds: Self.promptExitTimeoutSeconds
+            workingDirectory: TestTemp.root, timeoutSeconds: Self.promptExitTimeoutSeconds
         )
         #expect(resultB.exitCode == 1)
         let survivorsB: [String]

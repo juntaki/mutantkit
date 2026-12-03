@@ -32,7 +32,7 @@ struct MutationRunnerIncrementalBatchTestingTests {
     )
 
     private static func makeTempDir(prefix: String) -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+        TestTemp.root.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
     }
 
     /// Same shape as `MutationRunnerBatchTestingTests`'s fixture: three
@@ -352,7 +352,8 @@ private actor SpyIncrementalBatchAdapter: TestSelecting, BatchTestable {
     }
 
     func measurePerTestCoverage(
-        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double
+        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double,
+        scope: Set<String>?, baselineTestDurations: [String: Double]?
     ) async -> PerTestCoverageMap? {
         perTestCoverage
     }

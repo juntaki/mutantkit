@@ -42,7 +42,7 @@ import Testing
 )
 struct DependencyResolutionPreflightAcceptanceTests {
     private func stagePristinePackageWithRealDependency() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-dep-resolve-preflight-\(UUID().uuidString)")
         let sourcesDirectory = directory.appendingPathComponent("Sources/DepResolvePreflightFixture")
         try FileManager.default.createDirectory(at: sourcesDirectory, withIntermediateDirectories: true)

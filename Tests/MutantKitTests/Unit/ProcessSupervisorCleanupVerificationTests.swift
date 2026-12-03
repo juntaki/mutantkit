@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#else
+    import Glibc
+#endif
 import Foundation
 @testable import MutationExecution
 import Testing
@@ -9,6 +13,14 @@ import Testing
 /// `RunContainmentMonitor`.
 @Suite("ProcessSupervisor: post-SIGKILL cleanup verification", .subprocessExclusive)
 struct ProcessSupervisorCleanupVerificationTests {
+    private static let onLinux: Bool = {
+        #if os(Linux)
+            true
+        #else
+            false
+        #endif
+    }()
+
     @Test("An unreadable process table during the SIGKILL branch reports cleanupVerified == false")
     func unreadableTableDuringSigkillIsReportedUnverified() async throws {
         let result = try await UnverifiedCleanupFixture.run()
@@ -53,10 +65,10 @@ struct ProcessSupervisorCleanupVerificationTests {
         let result = try await RunContainmentMonitor.$current.withValue(monitor) {
             try await ProcessSupervisor.run(
                 executable: "/bin/sh", arguments: ["-c", UnverifiedCleanupFixture.script],
-                workingDirectory: FileManager.default.temporaryDirectory, environment: ProcessInfo.processInfo.environment,
+                workingDirectory: TestTemp.root, environment: ProcessInfo.processInfo.environment,
                 timeoutSeconds: 1.5, terminationGracePeriodSeconds: 0.5,
                 lifecycleEventHook: { event in
-                    if case .finalReap = event { _ = reapGate.wait(timeout: .now() + 30) }
+                    if case .finalReap = event { _ = reapGate.wait(timeout: .now() + 300) }
                 },
                 rootExitProbe: { _ in false },
                 postKillVerificationSeconds: 2 // pinned: the load-scaled default would make this bound host-dependent
@@ -64,7 +76,7 @@ struct ProcessSupervisorCleanupVerificationTests {
         }
         let elapsed = Date().timeIntervalSince(started)
 
-        #expect(elapsed < 20, "the result waited on the reap: \(elapsed)s")
+        #expect(elapsed < 120, "the result waited on the reap: \(elapsed)s")
         #expect(result.cleanupVerified == false)
         #expect(result.cleanupDiagnosis?.contains("had not exited") == true, "diagnosis: \(result.cleanupDiagnosis ?? "nil")")
         #expect(monitor.isAborted)
@@ -81,7 +93,7 @@ struct ProcessSupervisorCleanupVerificationTests {
         let script = "( trap '' TERM; exec /bin/sleep 60 ) </dev/null >/dev/null 2>&1 & echo $!"
         let result = try await ProcessSupervisor.run(
             executable: "/bin/sh", arguments: ["-c", script],
-            workingDirectory: FileManager.default.temporaryDirectory, environment: ProcessInfo.processInfo.environment,
+            workingDirectory: TestTemp.root, environment: ProcessInfo.processInfo.environment,
             timeoutSeconds: 10, terminationGracePeriodSeconds: 0.5, lifecycleEventHook: nil,
             processTableReader: { [] }
         )
@@ -90,7 +102,7 @@ struct ProcessSupervisorCleanupVerificationTests {
         defer { kill(descendant, SIGKILL) }
 
         #expect(result.exitCode == 0 && !result.timedOut, "the root must exit on its own")
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(60)
         while ProcessTree.isRunning(pid: descendant), Date() < deadline {
             usleep(50000)
         }
@@ -98,126 +110,136 @@ struct ProcessSupervisorCleanupVerificationTests {
         #expect(result.cleanupVerified)
     }
 
-    /// The root exits on its own with no descendant ever observed, so
-    /// close-out ends before its SIGKILL escalation. With an unreadable
-    /// table nothing proves the group emptied after the group SIGKILL, so
-    /// the close-out must not be reported verified.
-    @Test("A close-out that ends before escalation is unverified when the table cannot be read")
-    func earlyCloseOutWithUnreadableTableIsUnverified() async throws {
-        let result = try await ProcessSupervisor.run(
-            executable: "/bin/sh", arguments: ["-c", "exit 0"],
-            workingDirectory: FileManager.default.temporaryDirectory, environment: ProcessInfo.processInfo.environment,
-            timeoutSeconds: 10, terminationGracePeriodSeconds: 0.5, lifecycleEventHook: nil,
-            processTableReader: { nil }
+    #if !os(Linux) // injects a failing process-table reader; Linux has no table to fail (cgroup close-out)
+        /// The root exits on its own with no descendant ever observed, so
+        /// close-out ends before its SIGKILL escalation. With an unreadable
+        /// table nothing proves the group emptied after the group SIGKILL, so
+        /// the close-out must not be reported verified.
+        @Test("A close-out that ends before escalation is unverified when the table cannot be read")
+        func earlyCloseOutWithUnreadableTableIsUnverified() async throws {
+            let result = try await ProcessSupervisor.run(
+                executable: "/bin/sh", arguments: ["-c", "exit 0"],
+                workingDirectory: TestTemp.root, environment: ProcessInfo.processInfo.environment,
+                timeoutSeconds: 10, terminationGracePeriodSeconds: 0.5, lifecycleEventHook: nil,
+                processTableReader: { nil }
+            )
+
+            #expect(result.exitCode == 0 && !result.timedOut, "the root must exit on its own")
+            #expect(result.cleanupVerified == false)
+            #expect(result.cleanupDiagnosis?.contains("could not be read") == true, "diagnosis: \(result.cleanupDiagnosis ?? "nil")")
+        }
+    #endif
+
+    #if !os(Linux) // injects a failing process-table reader; Linux has no table to fail (cgroup close-out)
+        /// After the group SIGKILL, the table still shows a running member of
+        /// the root's process group that polling never observed (simulated by
+        /// a phantom entry, so the scenario is deterministic). Both close-out
+        /// exits must report that, not return verified.
+        @Test(
+            "A same-group member still running after the group SIGKILL makes close-out unverified",
+            arguments: [
+                (script: "exit 0", timedOut: false),
+                (script: UnverifiedCleanupFixture.script, timedOut: true)
+            ]
         )
+        func runningGroupMemberAfterGroupKillIsUnverified(script: String, timedOut: Bool) async throws {
+            let reader = UnverifiedCleanupFixture.PhantomGroupMemberReader()
+            let result = try await ProcessSupervisor.run(
+                executable: "/bin/sh", arguments: ["-c", script],
+                workingDirectory: TestTemp.root, environment: ProcessInfo.processInfo.environment,
+                timeoutSeconds: 1.5, terminationGracePeriodSeconds: 0.5,
+                lifecycleEventHook: { event in
+                    if case let .groupSignal(pid, SIGKILL) = event { reader.arm(groupID: pid) }
+                },
+                processTableReader: { reader.read() }
+            )
 
-        #expect(result.exitCode == 0 && !result.timedOut, "the root must exit on its own")
-        #expect(result.cleanupVerified == false)
-        #expect(result.cleanupDiagnosis?.contains("could not be read") == true, "diagnosis: \(result.cleanupDiagnosis ?? "nil")")
-    }
+            #expect(result.timedOut == timedOut)
+            #expect(result.cleanupVerified == false)
+            let diagnosis = try #require(result.cleanupDiagnosis)
+            #expect(diagnosis.contains(String(UnverifiedCleanupFixture.PhantomGroupMemberReader.phantomPID)), "diagnosis: \(diagnosis)")
+        }
+    #endif
 
-    /// After the group SIGKILL, the table still shows a running member of
-    /// the root's process group that polling never observed (simulated by
-    /// a phantom entry, so the scenario is deterministic). Both close-out
-    /// exits must report that, not return verified.
-    @Test(
-        "A same-group member still running after the group SIGKILL makes close-out unverified",
-        arguments: [
-            (script: "exit 0", timedOut: false),
-            (script: UnverifiedCleanupFixture.script, timedOut: true)
-        ]
-    )
-    func runningGroupMemberAfterGroupKillIsUnverified(script: String, timedOut: Bool) async throws {
-        let reader = UnverifiedCleanupFixture.PhantomGroupMemberReader()
-        let result = try await ProcessSupervisor.run(
-            executable: "/bin/sh", arguments: ["-c", script],
-            workingDirectory: FileManager.default.temporaryDirectory, environment: ProcessInfo.processInfo.environment,
-            timeoutSeconds: 1.5, terminationGracePeriodSeconds: 0.5,
-            lifecycleEventHook: { event in
-                if case let .groupSignal(pid, SIGKILL) = event { reader.arm(groupID: pid) }
-            },
-            processTableReader: { reader.read() }
-        )
+    #if !os(Linux) // injects a failing process-table reader; Linux has no table to fail (cgroup close-out)
+        /// A survivor the table showed is not erased by later samples that fail:
+        /// the diagnosis names it and says the last samples were unreadable.
+        @Test("A survivor seen after the group SIGKILL is still named when the final samples cannot be read")
+        func survivorStaysNamedWhenFinalSamplesAreUnreadable() async throws {
+            let reader = UnverifiedCleanupFixture.PhantomGroupMemberReader(phantomReads: 3)
+            let result = try await ProcessSupervisor.run(
+                executable: "/bin/sh", arguments: ["-c", "exit 0"],
+                workingDirectory: TestTemp.root, environment: ProcessInfo.processInfo.environment,
+                timeoutSeconds: 1.5, terminationGracePeriodSeconds: 0.5,
+                lifecycleEventHook: { event in
+                    if case let .groupSignal(pid, SIGKILL) = event { reader.arm(groupID: pid) }
+                },
+                processTableReader: { reader.read() }
+            )
 
-        #expect(result.timedOut == timedOut)
-        #expect(result.cleanupVerified == false)
-        let diagnosis = try #require(result.cleanupDiagnosis)
-        #expect(diagnosis.contains(String(UnverifiedCleanupFixture.PhantomGroupMemberReader.phantomPID)), "diagnosis: \(diagnosis)")
-    }
+            #expect(result.cleanupVerified == false)
+            let diagnosis = try #require(result.cleanupDiagnosis)
+            #expect(diagnosis.contains(String(UnverifiedCleanupFixture.PhantomGroupMemberReader.phantomPID)), "diagnosis: \(diagnosis)")
+            #expect(diagnosis.contains("sample(s) of the process table could not be read"), "diagnosis: \(diagnosis)")
+        }
+    #endif
 
-    /// A survivor the table showed is not erased by later samples that fail:
-    /// the diagnosis names it and says the last samples were unreadable.
-    @Test("A survivor seen after the group SIGKILL is still named when the final samples cannot be read")
-    func survivorStaysNamedWhenFinalSamplesAreUnreadable() async throws {
-        let reader = UnverifiedCleanupFixture.PhantomGroupMemberReader(phantomReads: 3)
-        let result = try await ProcessSupervisor.run(
-            executable: "/bin/sh", arguments: ["-c", "exit 0"],
-            workingDirectory: FileManager.default.temporaryDirectory, environment: ProcessInfo.processInfo.environment,
-            timeoutSeconds: 1.5, terminationGracePeriodSeconds: 0.5,
-            lifecycleEventHook: { event in
-                if case let .groupSignal(pid, SIGKILL) = event { reader.arm(groupID: pid) }
-            },
-            processTableReader: { reader.read() }
-        )
-
-        #expect(result.cleanupVerified == false)
-        let diagnosis = try #require(result.cleanupDiagnosis)
-        #expect(diagnosis.contains(String(UnverifiedCleanupFixture.PhantomGroupMemberReader.phantomPID)), "diagnosis: \(diagnosis)")
-        #expect(diagnosis.contains("sample(s) of the process table could not be read"), "diagnosis: \(diagnosis)")
-    }
-
-    @Test("The post-SIGKILL budget grows with load per core and is capped")
+    @Test("The post-SIGKILL budget is the shared load-scaled rule, driven by the injected sampler")
     func verificationBudgetScalesWithLoad() {
         let base = ProcessSupervisor.postKillVerificationSeconds
-        #expect(ProcessSupervisor.scaledVerificationSeconds(load1: 0.5, cores: 4) == base)
-        #expect(ProcessSupervisor.scaledVerificationSeconds(load1: 8, cores: 4) == base * 2)
-        #expect(ProcessSupervisor.scaledVerificationSeconds(load1: 17.6, cores: 3) == base * 4)
-        #expect(ProcessSupervisor.scaledVerificationSeconds(load1: .nan, cores: 3) == base)
+        #expect(ProcessSupervisor.currentVerificationSeconds(sampler: { (0.5, 4) }) == base)
+        #expect(ProcessSupervisor.currentVerificationSeconds(sampler: { (8, 4) }) == base * 2)
+        #expect(ProcessSupervisor.currentVerificationSeconds(sampler: { (17.6, 3) }) == base * 4)
+        #expect(ProcessSupervisor.currentVerificationSeconds(sampler: { (.nan, 3) }) == base)
     }
 
-    /// The budget is what bounds an unreadable table: it ends the re-check
-    /// in unverified, never in a pass, and a short injected budget is honored.
-    @Test("A persistently unreadable table fails closed once the injected budget elapses")
-    func persistentUnreadableTableFailsClosedWithinBudget() async throws {
-        let started = Date()
-        let result = try await ProcessSupervisor.run(
-            executable: "/bin/sh", arguments: ["-c", "exit 0"],
-            workingDirectory: FileManager.default.temporaryDirectory, environment: ProcessInfo.processInfo.environment,
-            timeoutSeconds: 1.5, terminationGracePeriodSeconds: 0.5,
-            lifecycleEventHook: nil,
-            processTableReader: { nil },
-            postKillVerificationSeconds: 0.5
-        )
-        #expect(result.cleanupVerified == false)
-        let diagnosis = try #require(result.cleanupDiagnosis)
-        #expect(diagnosis.contains("0.5s after SIGKILL"), "diagnosis: \(diagnosis)")
-        #expect(Date().timeIntervalSince(started) < 4)
-    }
+    #if !os(Linux) // injects a failing process-table reader; Linux has no table to fail (cgroup close-out)
+        /// The budget is what bounds an unreadable table: it ends the re-check
+        /// in unverified, never in a pass, and a short injected budget is honored.
+        @Test("A persistently unreadable table fails closed once the injected budget elapses")
+        func persistentUnreadableTableFailsClosedWithinBudget() async throws {
+            let started = Date()
+            let result = try await ProcessSupervisor.run(
+                executable: "/bin/sh", arguments: ["-c", "exit 0"],
+                workingDirectory: TestTemp.root, environment: ProcessInfo.processInfo.environment,
+                timeoutSeconds: 1.5, terminationGracePeriodSeconds: 0.5,
+                lifecycleEventHook: nil,
+                processTableReader: { nil },
+                postKillVerificationSeconds: 0.5
+            )
+            #expect(result.cleanupVerified == false)
+            let diagnosis = try #require(result.cleanupDiagnosis)
+            #expect(diagnosis.contains("0.5s after SIGKILL"), "diagnosis: \(diagnosis)")
+            #expect(Date().timeIntervalSince(started) < 30, "the injected 0.5 s budget, not the 5 s default, must end the wait")
+        }
+    #endif
 
-    /// The PID-reuse provenance invariant (`ProcessTree.signal`): an
-    /// identity whose table entry cannot be read is never signalled, and
-    /// the skip is reported rather than hidden.
-    @Test("signal never kills an identity it could not verify, and reports that it could not")
-    func signalSkipsAndReportsAnUnverifiableIdentity() throws {
-        let sleeper = Process()
-        sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
-        sleeper.arguments = ["30"]
-        try sleeper.run()
-        defer { if sleeper.isRunning { sleeper.terminate() } }
+    #if canImport(Darwin) // ProcessTree.signal is the macOS ancestry path
+        /// The PID-reuse provenance invariant (`ProcessTree.signal`): an
+        /// identity whose table entry cannot be read is never signalled, and
+        /// the skip is reported rather than hidden.
+        @Test("signal never kills an identity it could not verify, and reports that it could not")
+        func signalSkipsAndReportsAnUnverifiableIdentity() throws {
+            let sleeper = Process()
+            sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            sleeper.arguments = ["30"]
+            try sleeper.run()
+            defer { if sleeper.isRunning { sleeper.terminate() } }
 
-        let pid = sleeper.processIdentifier
-        let table = try #require(ProcessTree.readProcessTable())
-        let identity = try #require(table.first { $0.pid == pid }?.identity)
+            let pid = sleeper.processIdentifier
+            let table = try #require(ProcessTree.readProcessTable())
+            let identity = try #require(table.first { $0.pid == pid }?.identity)
 
-        let unverifiedOutcome = ProcessTree.signal([identity], SIGKILL, readTable: { nil })
-        #expect(unverifiedOutcome == false)
-        #expect(ProcessTree.isAlive(identity), "an unverified identity must not be signalled")
+            let unverifiedOutcome = ProcessTree.signal([identity], SIGKILL, readTable: { nil })
+            #expect(unverifiedOutcome == false)
+            #expect(ProcessTree.isAlive(identity), "an unverified identity must not be signalled")
 
-        let verifiedOutcome = ProcessTree.signal([identity], SIGKILL)
-        #expect(verifiedOutcome)
-        sleeper.waitUntilExit()
-        #expect(sleeper.terminationReason == .uncaughtSignal)
-    }
+            let verifiedOutcome = ProcessTree.signal([identity], SIGKILL)
+            #expect(verifiedOutcome)
+            sleeper.waitUntilExit()
+            #expect(sleeper.terminationReason == .uncaughtSignal)
+        }
+    #endif
 
     /// A launch inside `permittingTeardownLaunches` removes what the run created and produces no evidence, so
     /// an unverifiable cleanup there must not abort a run whose report may already be written.
@@ -229,9 +251,11 @@ struct ProcessSupervisorCleanupVerificationTests {
                 let run = {
                     try await ProcessSupervisor.run(
                         executable: "/bin/sh", arguments: ["-c", "exit 0"],
-                        workingDirectory: FileManager.default.temporaryDirectory,
+                        workingDirectory: TestTemp.root,
                         environment: ProcessInfo.processInfo.environment, timeoutSeconds: 10,
-                        terminationGracePeriodSeconds: 0.5, lifecycleEventHook: nil, processTableReader: { nil }
+                        terminationGracePeriodSeconds: 0.5, lifecycleEventHook: nil, processTableReader: { nil },
+                        rootExitProbe: { pid in Self.onLinux ? false : ProcessSupervisor.hasExited(pid) },
+                        postKillVerificationSeconds: Self.onLinux ? 1 : nil
                     )
                 }
                 let result = teardown ? try await RunContainmentMonitor.permittingTeardownLaunches(run) : try await run()

@@ -87,9 +87,7 @@ extension RunCommand {
             print("Simulator pool: cleaned up \(recovery.deleted.count) clone(s) left by a previous interrupted run.")
         }
         if !recovery.failures.isEmpty {
-            FileHandle.standardError.write(Data(
-                "warning: could not recover abandoned simulator clone(s): \(recovery.failures.joined(separator: "; "))\n".utf8
-            ))
+            StderrDiagnostics.warning("could not recover abandoned simulator clone(s): \(recovery.failures.joined(separator: "; "))")
         }
 
         let devices: [SimulatorDevice]
@@ -130,9 +128,7 @@ extension RunCommand {
                 let failures = await provisioningPool.releaseWorkerPool(devices, base: baseDevice)
                 await provisioningPool.endCloneSession()
                 if !failures.isEmpty {
-                    FileHandle.standardError.write(Data(
-                        "warning: could not delete simulator clone(s): \(failures.joined(separator: ", "))\n".utf8
-                    ))
+                    StderrDiagnostics.warning("could not delete simulator clone(s): \(failures.joined(separator: ", "))")
                 }
             }
         )
@@ -160,9 +156,9 @@ extension RunCommand {
     func prepareRunExecutionContext(
         settings: RunConfiguration, loadedPlan: MutationPlan,
         resolution: AppleAdapterFactory.Resolution, inputClosure: SandboxInputClosure, runDirectory: URL, noResume: Bool
-    ) async -> RunExecutionContext {
+    ) async throws -> RunExecutionContext {
         let root = resolution.context.projectRoot
-        let toolchainProbe = await ToolchainProbe.fingerprint(
+        let toolchainProbe = try await ToolchainProbe.fingerprint(
             workingDirectory: root, resolvedDestination: (resolution.adapter as? XcodeBuildProjectAdapter)?.resolvedDestination
         )
         let toolchain = toolchainProbe.fingerprint
@@ -298,7 +294,7 @@ extension RunCommand {
                 ]
             )
         } catch {
-            FileHandle.standardError.write(Data("The sandbox inputs cannot be captured: \(error)\n".utf8))
+            StderrDiagnostics.note("The sandbox inputs cannot be captured: \(error)")
             throw ExitCode(MutantKitExit.operationalError)
         }
     }
@@ -427,7 +423,28 @@ extension RunCommand {
             toolchain: context.toolchain,
             configurationHash: try context.settings.configurationHash,
             resourceSnapshot: context.resourceSnapshot,
-            simulatorPreparation: context.simulatorPreparation
+            simulatorPreparation: context.simulatorPreparation,
+            jobBudget: JobBudget(execution: context.settings.execution)
         ).write(to: url)
+    }
+}
+
+extension RunCommand {
+    /// The run's configuration: loaded, overridden from the command line, and worker-budgeted. Parallel workers
+    /// share one descriptor table (pipes, plus cgroup and pidfd handles on Linux), so they are sized to the limit
+    /// this run has before anything copies the configuration (the adapter keeps its own copy, and coverage slots
+    /// read `coverageWorkers` from it; simulator provisioning comes later too).
+    func loadedSettings(projectRoot root: URL) throws -> Configuration {
+        var settings = try ConfigurationLoader.load(explicitPath: common.configPath, projectRoot: root)
+        try overrides.apply(to: &settings)
+        Self.budgetWorkers(&settings, softLimit: FileDescriptorBudget.Host.live.read()?.soft)
+        return settings
+    }
+
+    /// Caps the run's parallelism to the open-file limit, saying so on stderr when it had to.
+    static func budgetWorkers(_ settings: inout Configuration, softLimit: UInt64?) {
+        if let note = FileDescriptorBudget.applyBudget(to: &settings.execution, softLimit: softLimit) {
+            StderrDiagnostics.note(note)
+        }
     }
 }

@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#else
+    import Glibc
+#endif
 import Foundation
 import MutationModel
 
@@ -117,7 +121,7 @@ public final class RunIsolationLock: @unchecked Sendable {
         // O_CLOEXEC: spawned xcodebuild/simctl children must not inherit the
         // descriptor, or they would keep the lock alive after this process dies.
         let fd = url.path.withCString { path in
-            Darwin.open(path, O_RDWR | O_CREAT | O_CLOEXEC, S_IRUSR | S_IWUSR)
+            PlatformLibc.open(path, O_RDWR | O_CREAT | O_CLOEXEC, S_IRUSR | S_IWUSR)
         }
         guard fd >= 0 else {
             throw RunIsolationLockError.cannotCreate(path: url.path, detail: String(cString: strerror(errno)))
@@ -131,10 +135,10 @@ public final class RunIsolationLock: @unchecked Sendable {
             if flock(fd, LOCK_EX | LOCK_NB) == 0 { lastErrno = 0; break }
             lastErrno = errno
             guard lastErrno == EWOULDBLOCK else { break }
-            if attempt < 2 { usleep(50000) }
+            if attempt < 2 { usleep(ToolBudgets.isolationLockRetryMicroseconds) }
         }
         if lastErrno != 0 {
-            defer { Darwin.close(fd) }
+            defer { PlatformLibc.close(fd) }
             guard lastErrno == EWOULDBLOCK else {
                 throw RunIsolationLockError.cannotCreate(path: url.path, detail: String(cString: strerror(lastErrno)))
             }
@@ -158,7 +162,7 @@ public final class RunIsolationLock: @unchecked Sendable {
                 throw RunIsolationLockError.cannotCreate(path: url.path, detail: String(cString: strerror(errno)))
             }
             let written = data.withUnsafeBytes { bytes in
-                Darwin.pwrite(fd, bytes.baseAddress, bytes.count, 0)
+                PlatformLibc.pwrite(fd, bytes.baseAddress, bytes.count, 0)
             }
             guard written == data.count else {
                 throw RunIsolationLockError.cannotCreate(
@@ -167,7 +171,7 @@ public final class RunIsolationLock: @unchecked Sendable {
                 )
             }
         } catch {
-            Darwin.close(fd)
+            PlatformLibc.close(fd)
             throw error
         }
         return RunIsolationLock(url: url, fd: fd)
@@ -180,7 +184,7 @@ public final class RunIsolationLock: @unchecked Sendable {
         defer { state.unlock() }
         guard fd >= 0 else { return }
         _ = ftruncate(fd, 0)
-        Darwin.close(fd) // closing the descriptor drops the flock
+        PlatformLibc.close(fd) // closing the descriptor drops the flock
         fd = -1
     }
 
@@ -189,9 +193,9 @@ public final class RunIsolationLock: @unchecked Sendable {
     public static func heldLockCount(in lockRoot: URL) -> Int {
         let files = (try? FileManager.default.contentsOfDirectory(at: lockRoot, includingPropertiesForKeys: nil)) ?? []
         return files.filter { $0.pathExtension == "lock" }.count { file in
-            let probe = file.path.withCString { Darwin.open($0, O_RDONLY | O_CLOEXEC) }
+            let probe = file.path.withCString { PlatformLibc.open($0, O_RDONLY | O_CLOEXEC) }
             guard probe >= 0 else { return false }
-            defer { Darwin.close(probe) }
+            defer { PlatformLibc.close(probe) }
             if flock(probe, LOCK_SH | LOCK_NB) == 0 { return false }
             return errno == EWOULDBLOCK
         }

@@ -13,9 +13,13 @@ extension SchemataMutationRunner {
     func runChunkTracked(
         _ program: SchemataProgram, context: ChunkRunContext
     ) async -> ChunkTaskOutcome {
+        var chunkContext = context
+        let chunkProgress = ChunkProgress(reporter: progress, expected: program.entries.filter(\.isEmbedded).count)
+        chunkContext.chunkProgress = chunkProgress
         let chunkResult = await runChunk(
-            program, context: context
+            program, context: chunkContext
         )
+        await chunkProgress.topUp()
         // Deduped by `MutationID`, not one increment per outcome: a chunk
         // whose own hang-budget overflow retroactively flags an earlier,
         // already-`.verified` entry in the *same* chunk (§4(b)) returns two
@@ -43,6 +47,11 @@ extension SchemataMutationRunner {
             outcomes: chunkResult.outcomes, buildFailureEvents: chunkResult.buildFailureEvents,
             infrastructureFallbackEvents: chunkResult.infrastructureFallbackEvents
         )
+    }
+
+    /// The total `progress` counts toward: every embedded entry across `programs`.
+    public static func embeddedEntryCount(programs: [SchemataProgram]) -> Int {
+        programs.reduce(0) { $0 + $1.entries.filter(\.isEmbedded).count }
     }
 
     /// How many of `programs`' own (embedded) entries exist for each

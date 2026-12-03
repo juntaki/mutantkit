@@ -155,7 +155,7 @@ struct GoldenPathOnboardingAcceptanceTests {
         // rather than the full absolute path: `setup` resolves a relative
         // `--config` through the process's real (symlink-resolved) cwd,
         // e.g. `/private/var/...`, while `dir` here is built from
-        // `FileManager.default.temporaryDirectory`'s un-resolved `/var/...`
+        // `TestTemp.root`'s un-resolved `/var/...`
         // spelling — the same macOS `/private` aliasing `standardizedFileURL`
         // elsewhere collapses back, and orthogonal to what this test checks.
         let setup = try Acceptance.run(["setup", "--config", configName], in: dir)

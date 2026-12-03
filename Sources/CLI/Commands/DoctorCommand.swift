@@ -42,7 +42,9 @@ struct DoctorCommand: AsyncParsableCommand {
 
     func run() async throws {
         let root = common.resolvedProjectRoot
-        let outcome = await ReadinessCheck.run(root: root, configPath: common.configPath, skipBuild: skipBuild)
+        let outcome = try await JSONOutput.reportingContainmentRefusal(json: json) {
+            try await ReadinessCheck.run(root: root, configPath: common.configPath, skipBuild: skipBuild)
+        }
 
         // Appended here, in `DoctorCommand` itself, rather than inside
         // `ReadinessCheck.diagnose` where every other item above is
@@ -84,7 +86,7 @@ struct DoctorCommand: AsyncParsableCommand {
         guard diagnosis.canProceed else {
             if !json {
                 // v0.5 Stable Contracts: diagnostics go to stderr, not stdout.
-                FileHandle.standardError.write(Data("\nNot ready. Fix the failures above, then run `mutantkit doctor` again.\n".utf8))
+                StderrDiagnostics.note("\nNot ready. Fix the failures above, then run `mutantkit doctor` again.")
             }
             throw ExitCode(MutantKitExit.operationalError)
         }

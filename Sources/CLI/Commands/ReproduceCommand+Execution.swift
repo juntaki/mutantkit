@@ -64,7 +64,7 @@ extension ReproduceCommand {
         do {
             return try workspaces.resolveSourceURL(in: sandbox, relativePath: point.file)
         } catch let error as WorkspaceError {
-            FileHandle.standardError.write(Data("Could not locate \(point.file) in the sandbox: \(error.description)\n".utf8))
+            StderrDiagnostics.note("Could not locate \(point.file) in the sandbox: \(error.description)")
             throw ExitCode(MutantKitExit.integrityFailure)
         }
     }

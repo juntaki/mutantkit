@@ -236,7 +236,7 @@ struct WorkflowErrexitCaptureTests {
     /// happens, so the premise the whole file rests on is demonstrated
     /// here rather than cited from documentation.
     private func runUnderGitHubShell(_ script: String) throws -> (output: String, status: Int32) {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+        let url = TestTemp.root
             .appendingPathComponent("errexit-\(UUID().uuidString).sh")
         try script.write(to: url, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: url) }

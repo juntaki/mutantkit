@@ -14,7 +14,7 @@ struct SwiftPMCoverageExporterTests {
 
     @Test("The scratch directory is created even when its parent does not exist yet")
     func scratchDirectoryIsCreatedWithItsParents() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-exporter-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("mutantkit-exporter-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let profile = root.appendingPathComponent("run.profraw")
@@ -23,7 +23,7 @@ struct SwiftPMCoverageExporterTests {
 
         let result = await SwiftPMCoverageExporter.export(
             profileURL: profile,
-            testBundleBinary: root.appendingPathComponent("Bundle"),
+            binaries: [root.appendingPathComponent("Bundle")],
             scratchDirectory: scratch,
             processRunner: { [success] _, _, _, _ in success("{}") }
         )
@@ -33,13 +33,21 @@ struct SwiftPMCoverageExporterTests {
         #expect(FileManager.default.fileExists(atPath: scratch.path, isDirectory: &isDirectory) && isDirectory.boolValue)
     }
 
+    @Test("A llvm-cov export recorded on Linux is read by the same coverage reader as the macOS ones")
+    func linuxRecordedExportIsReadable() throws {
+        let resources = try #require(Bundle.module.resourceURL)
+        let data = try Data(contentsOf: resources.appendingPathComponent("Fixtures/LinuxToolchain/llvm-cov-export.json"))
+        let lines = try #require(SourceCoverageReader.parse(data, projectRoot: URL(fileURLWithPath: "/pkg")))
+        #expect(lines["Sources/main.swift"]?.isEmpty == false)
+    }
+
     @Test("A missing profile is unavailable and runs nothing")
     func missingProfileIsUnavailable() async {
         let ran = LockedFlag()
         let result = await SwiftPMCoverageExporter.export(
             profileURL: URL(fileURLWithPath: "/nonexistent/run.profraw"),
-            testBundleBinary: URL(fileURLWithPath: "/nonexistent/Bundle"),
-            scratchDirectory: FileManager.default.temporaryDirectory,
+            binaries: [URL(fileURLWithPath: "/nonexistent/Bundle")],
+            scratchDirectory: TestTemp.root,
             processRunner: { _, _, _, _ in
                 ran.set()
                 throw CancellationError()

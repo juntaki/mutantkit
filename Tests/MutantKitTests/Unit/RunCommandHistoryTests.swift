@@ -22,7 +22,7 @@ import Testing
 @Suite("RunCommand: history write surfacing")
 struct RunCommandHistoryTests {
     private func tempPath() -> URL {
-        FileManager.default.temporaryDirectory
+        TestTemp.root
             .appendingPathComponent("MutantKit-RunCommandHistoryTests-\(UUID().uuidString)")
     }
 

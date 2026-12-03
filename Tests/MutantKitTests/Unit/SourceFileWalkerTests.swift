@@ -18,7 +18,7 @@ struct SourceFileWalkerTests {
     private let root: URL = Self.makeRoot()
 
     private static func makeRoot() -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemp.root
             .appendingPathComponent("mutantkit-walker-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
@@ -157,7 +157,7 @@ struct SourceFileWalkerTests {
     /// run continue against zero files.
     @Test("A missing root is an error, not an empty walk")
     func missingRootIsAnError() {
-        let missing = FileManager.default.temporaryDirectory
+        let missing = TestTemp.root
             .appendingPathComponent("mutantkit-missing-\(UUID().uuidString)")
 
         #expect(throws: PlannerError.self) {

@@ -95,6 +95,9 @@ public struct QualityGateViolation: Codable, Sendable, Hashable, CustomStringCon
         case reportInconsistent
         /// As `reportInconsistent`, for the `--baseline` report.
         case baselineInconsistent
+        /// More than `InfrastructureResultPolicy.maximumShare` of the attempted mutants ended as
+        /// infrastructure failures: the score describes only the few that reached a test.
+        case infrastructureResults
     }
 
     public let kind: Kind
@@ -161,7 +164,8 @@ public enum QualityGate {
             )
         }
 
-        var violations = absoluteViolations(score: score, thresholds: thresholds)
+        var violations = infrastructureViolations(report)
+        violations += absoluteViolations(score: score, thresholds: thresholds)
 
         // The baseline is consulted only when a configured threshold actually
         // needs one, so a run using absolute thresholds alone never has to
@@ -188,6 +192,15 @@ public enum QualityGate {
         ReportReverifier.reportOnlyChecks(report)
             .filter { $0.status == .fail }
             .map { QualityGateViolation(kind: kind, detail: "The \(role) is inconsistent (\($0.name)): \($0.detail)") }
+    }
+
+    // MARK: Infrastructure results
+
+    /// Not a configurable threshold: a report `run` refused to call healthy never passes the gate.
+    private static func infrastructureViolations(_ report: RunReport) -> [QualityGateViolation] {
+        let policy = InfrastructureResultPolicy(report: report)
+        guard policy.exceedsThreshold, let headline = policy.headline else { return [] }
+        return [QualityGateViolation(kind: .infrastructureResults, detail: headline)]
     }
 
     // MARK: Absolute thresholds

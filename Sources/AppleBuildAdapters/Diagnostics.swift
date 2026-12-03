@@ -41,7 +41,7 @@ enum Diagnostics {
             executable: ToolPaths.xcodebuild,
             arguments: ["-version"],
             workingDirectory: workingDirectory,
-            timeoutSeconds: 60
+            timeoutSeconds: ToolBudgets.boundedToolSeconds
         ), result.succeededWithCompleteOutput else {
             return DiagnosisItem(
                 name: "Xcode",
@@ -62,10 +62,10 @@ enum Diagnostics {
 
     static func swiftVersion(workingDirectory: URL) async -> DiagnosisItem {
         guard let result = try? await ProcessSupervisor.run(
-            executable: ToolPaths.xcrun,
-            arguments: ["swift", "--version"],
+            executable: ToolPaths.swift.executable,
+            arguments: ToolPaths.swift.arguments(["--version"]),
             workingDirectory: workingDirectory,
-            timeoutSeconds: 60
+            timeoutSeconds: ToolBudgets.boundedToolSeconds
         ), result.succeededWithCompleteOutput else {
             return DiagnosisItem(
                 name: "Swift toolchain",

@@ -20,7 +20,7 @@ enum ConfigurationPreflight {
         // warning-only (still succeeds) and error (throws below) paths, so a
         // caller parsing stdout (e.g. `--json`) must never see this prose
         // either way.
-        for issue in issues { FileHandle.standardError.write(Data("\(issue.description)\n".utf8)) }
+        for issue in issues { StderrDiagnostics.note("\(issue.description)") }
         guard !issues.contains(where: { $0.severity == .error }) else {
             throw ExitCode(MutantKitExit.operationalError)
         }

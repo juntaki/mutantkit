@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#else
+    import Glibc
+#endif
 import Foundation
 @testable import MutationExecution
 import Testing
@@ -35,7 +39,7 @@ struct ProcessSupervisorZeroBaseReviewFindingsTests {
     @Test("Reparenting to launchd is already complete by the time root has been reaped, every time")
     func reparentingToLaunchdIsAlreadyCompleteTheInstantRootExits() throws {
         for _ in 0 ..< 5 {
-            let resultsPath = FileManager.default.temporaryDirectory
+            let resultsPath = TestTemp.root
                 .appendingPathComponent("mkit-zbr-f1-reparent-\(UUID().uuidString)").path
             defer { try? FileManager.default.removeItem(atPath: resultsPath) }
 
@@ -46,9 +50,9 @@ struct ProcessSupervisorZeroBaseReviewFindingsTests {
             if pid == 0:
                 os.close(r)
                 os.setpgid(0, 0)
-                with open(\(pythonLiteral(resultsPath)) + ".tmp", "w") as f:
+                with open(\(ProcessFixtureSupport.pythonLiteral(resultsPath)) + ".tmp", "w") as f:
                     f.write(str(os.getpid()))
-                os.rename(\(pythonLiteral(resultsPath)) + ".tmp", \(pythonLiteral(resultsPath)))
+                os.rename(\(ProcessFixtureSupport.pythonLiteral(resultsPath)) + ".tmp", \(ProcessFixtureSupport.pythonLiteral(resultsPath)))
                 os.write(w, b"x")
                 os.close(w)
                 time.sleep(1.0)
@@ -60,29 +64,46 @@ struct ProcessSupervisorZeroBaseReviewFindingsTests {
                 os.read(r, 1)
                 os._exit(0)
             """
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            process.arguments = ["-c", script]
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            try process.run()
-            process.waitUntilExit()
+            #if canImport(Darwin)
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+                process.arguments = ["-c", script]
+                process.standardOutput = FileHandle.nullDevice
+                process.standardError = FileHandle.nullDevice
+                try process.run()
+                process.waitUntilExit()
+                let rootPID = process.processIdentifier
+            #else
+                // Foundation's Process.waitUntilExit on Linux does not return at root's exit while
+                // a descendant still runs, so root is spawned and reaped directly.
+                let rootPID = try Self.spawnAndReap(script)
+            #endif
 
             let childPID = try ReadinessHandshake.readPID(at: resultsPath)
             defer { if ProcessTree.isAlive(childPID) { kill(childPID, SIGKILL) } }
 
-            var info = kinfo_proc()
-            var size = MemoryLayout<kinfo_proc>.stride
-            var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, childPID]
-            let rc = sysctl(&name, UInt32(name.count), &info, &size, nil, 0)
-            #expect(rc == 0, "could not read the child's own process-table entry")
-            #expect(
-                info.kp_eproc.e_ppid == 1,
-                """
-                the escaped child's ppid must already be launchd (1), confirming reparenting happens at root's exit, \
-                not at root's later reaping
-                """
-            )
+            #if canImport(Darwin)
+                var info = kinfo_proc()
+                var size = MemoryLayout<kinfo_proc>.stride
+                var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, childPID]
+                let rc = sysctl(&name, UInt32(name.count), &info, &size, nil, 0)
+                #expect(rc == 0, "could not read the child's own process-table entry")
+                #expect(
+                    info.kp_eproc.e_ppid == 1,
+                    """
+                    the escaped child's ppid must already be launchd (1), confirming reparenting happens at root's exit, \
+                    not at root's later reaping
+                    """
+                )
+            #else
+                // Linux reparents to init or the nearest subreaper, not necessarily pid 1.
+                let table = try #require(ProcessTree.readProcessTable(), "could not read the process table")
+                let entry = try #require(table.first { $0.pid == childPID }, "could not find the child's own process-table entry")
+                #expect(
+                    entry.ppid != rootPID,
+                    "the escaped child must already be reparented away from the exited root, not at root's later reaping"
+                )
+            #endif
         }
     }
 
@@ -280,45 +301,51 @@ struct ProcessSupervisorZeroBaseReviewFindingsTests {
     /// once `run` has returned.
     @Test("The supervised root process itself is always fully reaped by the time run(...) returns")
     func rootProcessIsAlwaysFullyReapedWhenRunReturns() async throws {
-        let rootPidPath = FileManager.default.temporaryDirectory
+        let rootPidPath = TestTemp.root
             .appendingPathComponent("mkit-zbr-root-reaped-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: rootPidPath) }
 
         let script = """
         import os
-        with open(\(pythonLiteral(rootPidPath)) + ".tmp", "w") as f:
+        with open(\(ProcessFixtureSupport.pythonLiteral(rootPidPath)) + ".tmp", "w") as f:
             f.write(str(os.getpid()))
-        os.rename(\(pythonLiteral(rootPidPath)) + ".tmp", \(pythonLiteral(rootPidPath)))
+        os.rename(\(ProcessFixtureSupport.pythonLiteral(rootPidPath)) + ".tmp", \(ProcessFixtureSupport.pythonLiteral(rootPidPath)))
         """
         let result = try await ProcessSupervisor.run(
             executable: "/usr/bin/python3", arguments: ["-c", script],
-            workingDirectory: FileManager.default.temporaryDirectory, timeoutSeconds: 10
+            workingDirectory: TestTemp.root, timeoutSeconds: 10
         )
         #expect(result.succeeded)
 
         // root wrote the file before exiting, and run(...) returned only after root exited
         let rootPID = try ReadinessHandshake.readPID(at: rootPidPath)
         var info = siginfo_t()
-        info.si_pid = 0
         let rc = waitid(P_PID, id_t(rootPID), &info, WEXITED | WNOHANG | WNOWAIT)
         #expect(
-            !(rc == 0 && info.si_pid == rootPID),
+            !(rc == 0 && ProcessSupervisor.childPID(of: info) == rootPID),
             "root's own pid (\(rootPID)) still refers to a live-or-zombie process after run(...) returned -- it was not fully reaped"
         )
     }
 
-    // MARK: - Support
-
-    private func pythonLiteral(_ value: String) -> String {
-        var escaped = ""
-        for scalar in value.unicodeScalars {
-            switch scalar {
-            case "\\": escaped += "\\\\"
-            case "\"": escaped += "\\\""
-            case "\n": escaped += "\\n"
-            default: escaped.unicodeScalars.append(scalar)
+    #if !canImport(Darwin)
+        /// Runs `python3 -c script` with no stdio and returns its pid once it has exited and been reaped.
+        private static func spawnAndReap(_ script: String) throws -> pid_t {
+            var actions = posix_spawn_file_actions_t()
+            posix_spawn_file_actions_init(&actions)
+            defer { posix_spawn_file_actions_destroy(&actions) }
+            for descriptor in [STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO] {
+                posix_spawn_file_actions_addopen(&actions, descriptor, "/dev/null", O_RDWR, 0)
             }
+            var pid: pid_t = 0
+            let argv: [UnsafeMutablePointer<CChar>?] = ["python3", "-c", script].map { strdup($0) } + [nil]
+            defer { argv.forEach { free($0) } }
+            let rc = posix_spawn(&pid, "/usr/bin/python3", &actions, nil, argv, environ)
+            try #require(rc == 0, "posix_spawn failed: \(rc)")
+            var status: Int32 = 0
+            while waitpid(pid, &status, 0) < 0, errno == EINTR {}
+            return pid
         }
-        return "\"\(escaped)\""
-    }
+    #endif
+
+    // MARK: - Support
 }

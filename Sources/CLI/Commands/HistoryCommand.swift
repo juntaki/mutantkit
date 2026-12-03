@@ -1,5 +1,6 @@
 import ArgumentParser
 import Foundation
+import MutationModel
 import Reporting
 
 struct HistoryCommand: ParsableCommand {
@@ -34,7 +35,7 @@ struct HistoryCommand: ParsableCommand {
                     remedy: "Check that .mutantkit/history is a readable directory."
                 )
             } else {
-                FileHandle.standardError.write(Data("error: \(error)\n".utf8))
+                StderrDiagnostics.error("\(error)")
             }
             throw ExitCode(MutantKitExit.operationalError)
         }

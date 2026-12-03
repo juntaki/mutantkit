@@ -142,6 +142,15 @@ public struct TestRunResult: Codable, Sendable {
     public let cleanupVerified: Bool
     /// Why `cleanupVerified` is `false`; `nil` when it is `true`.
     public let cleanupDiagnosis: String?
+    /// How long each test of a passing run took (`classname/name` -> seconds, as the framework measured
+    /// the test body), when the runner records it. Only a baseline run's is used, to bound a narrowed
+    /// run; it is not part of the record (`CodingKeys`) and a result rebuilt through `init` does not carry it.
+    public var testDurations: [String: Double]?
+
+    private enum CodingKeys: String, CodingKey {
+        case status, summary, command, resultArtifactPath, diagnosis, timeoutOrigin, timeoutLimitSeconds
+        case witnessTest, precedingAttempts, crashProvenance, cleanupVerified, cleanupDiagnosis
+    }
 
     /// `cleanupVerified` has no default on purpose: every construction must
     /// say where its value came from, so an adapter or wrapper that forgets
@@ -162,8 +171,10 @@ public struct TestRunResult: Codable, Sendable {
         precedingAttempts: [TestAttemptEvidence]? = nil,
         crashProvenance: CrashProvenance? = nil,
         cleanupVerified: Bool,
-        cleanupDiagnosis: String? = nil
+        cleanupDiagnosis: String? = nil,
+        testDurations: [String: Double]? = nil
     ) {
+        self.testDurations = testDurations
         self.cleanupVerified = cleanupVerified
         self.cleanupDiagnosis = cleanupDiagnosis
         self.crashProvenance = crashProvenance

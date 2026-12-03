@@ -15,15 +15,15 @@ struct TimeoutOriginTests {
     private static let provenIsolated = ActivationEvidence.buildProductDiffersFromBaseline(mutantHash: "h1", baselineHash: "h0")
 
     private func budgetExhaustedRun() async throws -> TestRunResult {
-        let store = TestPriorityStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("p-\(UUID().uuidString).json"))
+        let store = TestPriorityStore(url: TestTemp.root.appendingPathComponent("p-\(UUID().uuidString).json"))
         let adapter = PrioritizingTestAdapter(base: SlowPassingAdapter(), priorityStore: store)
         return try await adapter.runMutant(
             try makeAnchoredPoint(),
             artifact: BuildArtifact(
-                productsDirectory: FileManager.default.temporaryDirectory, productHash: "h1", xctestrunPath: nil,
+                productsDirectory: TestTemp.root, productHash: "h1", xctestrunPath: nil,
                 command: CommandRecord(executable: "swift", arguments: ["build"], workingDirectory: "/t")
             ),
-            in: FileManager.default.temporaryDirectory, timeoutSeconds: 0.25, selectedTests: Self.tests
+            in: TestTemp.root, timeoutSeconds: 0.25, selectedTests: Self.tests
         )
     }
 
@@ -97,15 +97,15 @@ struct TimeoutOriginTests {
     private func runSelected(_ base: SlowPassingAdapter) async throws -> (TestRunResult, [Double]) {
         let adapter = PrioritizingTestAdapter(
             base: base,
-            priorityStore: TestPriorityStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("p-\(UUID().uuidString).json"))
+            priorityStore: TestPriorityStore(url: TestTemp.root.appendingPathComponent("p-\(UUID().uuidString).json"))
         )
         let run = try await adapter.runMutant(
             try makeAnchoredPoint(),
             artifact: BuildArtifact(
-                productsDirectory: FileManager.default.temporaryDirectory, productHash: "h1", xctestrunPath: nil,
+                productsDirectory: TestTemp.root, productHash: "h1", xctestrunPath: nil,
                 command: CommandRecord(executable: "swift", arguments: ["build"], workingDirectory: "/t")
             ),
-            in: FileManager.default.temporaryDirectory, timeoutSeconds: 30, selectedTests: Self.tests
+            in: TestTemp.root, timeoutSeconds: 30, selectedTests: Self.tests
         )
         return (run, base.recordedTimeouts())
     }
@@ -113,16 +113,16 @@ struct TimeoutOriginTests {
     @Test("The wrapper never writes the priority history; it names the failing test as the witness")
     func wrapperOnlyNamesTheWitness() async throws {
         for status in [TestRunStatus.timedOut, .failed] {
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("p-\(UUID().uuidString).json")
+            let url = TestTemp.root.appendingPathComponent("p-\(UUID().uuidString).json")
             let adapter = PrioritizingTestAdapter(base: SlowPassingAdapter(finalStatus: status), priorityStore: TestPriorityStore(url: url))
             let only = Self.tests.first!
             let run = try await adapter.runMutant(
                 try makeAnchoredPoint(),
                 artifact: BuildArtifact(
-                    productsDirectory: FileManager.default.temporaryDirectory, productHash: "h1", xctestrunPath: nil,
+                    productsDirectory: TestTemp.root, productHash: "h1", xctestrunPath: nil,
                     command: CommandRecord(executable: "swift", arguments: ["build"], workingDirectory: "/t")
                 ),
-                in: FileManager.default.temporaryDirectory, timeoutSeconds: 30, selectedTests: [only]
+                in: TestTemp.root, timeoutSeconds: 30, selectedTests: [only]
             )
             #expect(!FileManager.default.fileExists(atPath: url.path), "status \(status)")
             #expect(run.witnessTest == only.onlyTestingArgument, "status \(status)")
@@ -135,15 +135,15 @@ struct TimeoutOriginTests {
             let only = Self.tests.first!
             let adapter = PrioritizingTestAdapter(
                 base: SlowPassingAdapter(finalStatus: status),
-                priorityStore: TestPriorityStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("p-\(UUID().uuidString).json"))
+                priorityStore: TestPriorityStore(url: TestTemp.root.appendingPathComponent("p-\(UUID().uuidString).json"))
             )
             let run = try await adapter.runMutant(
                 try makeAnchoredPoint(),
                 artifact: BuildArtifact(
-                    productsDirectory: FileManager.default.temporaryDirectory, productHash: "h1", xctestrunPath: nil,
+                    productsDirectory: TestTemp.root, productHash: "h1", xctestrunPath: nil,
                     command: CommandRecord(executable: "swift", arguments: ["build"], workingDirectory: "/t")
                 ),
-                in: FileManager.default.temporaryDirectory, timeoutSeconds: 0, selectedTests: [only]
+                in: TestTemp.root, timeoutSeconds: 0, selectedTests: [only]
             )
             #expect(run.status == status)
             #expect(run.witnessTest == (expectsWitness ? only.onlyTestingArgument : nil), "status \(status)")
@@ -320,7 +320,9 @@ private struct SlowPassingAdapter: TestSelecting {
         result(.passed)
     }
 
-    func measurePerTestCoverage(artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double) async -> PerTestCoverageMap? { nil }
+    func measurePerTestCoverage(
+        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double, scope: Set<String>?, baselineTestDurations: [String: Double]?
+    ) async -> PerTestCoverageMap? { nil }
 
     func runMutant(
         _ point: MutationPoint, artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double

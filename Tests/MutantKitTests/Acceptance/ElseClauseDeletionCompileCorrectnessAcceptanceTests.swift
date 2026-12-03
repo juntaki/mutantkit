@@ -31,7 +31,7 @@ import Testing
 @Suite("Acceptance: else-clause-deletion compile correctness", .enabled(if: Acceptance.isEnabled))
 struct ElseClauseDeletionCompileCorrectnessAcceptanceTests {
     private func compiles(_ source: String) throws -> Bool {
-        let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("else-compile-\(UUID().uuidString)")
+        let workDir = TestTemp.root.appendingPathComponent("else-compile-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDir) }
 

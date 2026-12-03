@@ -152,7 +152,7 @@ struct HostResourcePreflightTests {
         ))
         #expect(memory.freeBytes < HostResourcePreflight.lowAvailableMemoryBytes)
         let items = HostResourcePreflight.diagnoseHost(
-            snapshot: ResourceSnapshot.capture(lockRoot: FileManager.default.temporaryDirectory, memory: memory),
+            snapshot: ResourceSnapshot.capture(lockRoot: TestTemp.root, memory: memory),
             activeProcessorCount: 8
         )
         let memoryItem = try #require(items.first { $0.name == "Available memory" })
@@ -169,10 +169,29 @@ struct HostResourcePreflightTests {
         #expect(memory.availableBytes == 35 * 4096)
     }
 
+    @Test("Linux /proc/meminfo: MemFree is free, MemAvailable beyond it is the reclaimable part, in page counts")
+    func meminfoFigures() throws {
+        let text = "MemTotal:       32000000 kB\nMemFree:         1048576 kB\nMemAvailable:    4194304 kB\nBuffers: 1 kB\n"
+        let statistics = try #require(HostMemory.parseMeminfo(text, pageSize: 4096))
+        let memory = HostMemory(statistics: statistics)
+        #expect(memory.freeBytes == 1_048_576 * 1024)
+        #expect(memory.availableBytes == 4_194_304 * 1024)
+    }
+
+    @Test("Linux /proc/meminfo that is missing a figure, has another unit, is garbled or has no page size gives nothing, not zero")
+    func meminfoRefusals() {
+        #expect(HostMemory.parseMeminfo("MemFree: 10 kB\n", pageSize: 4096) == nil)
+        #expect(HostMemory.parseMeminfo("MemAvailable: 10 kB\n", pageSize: 4096) == nil)
+        #expect(HostMemory.parseMeminfo("MemFree: 10 MB\nMemAvailable: 20 kB\n", pageSize: 4096) == nil)
+        #expect(HostMemory.parseMeminfo("MemFree: ten kB\nMemAvailable: 20 kB\n", pageSize: 4096) == nil)
+        #expect(HostMemory.parseMeminfo("MemFree: 10 kB\nMemAvailable: 20 kB\n", pageSize: 0) == nil)
+        #expect(HostMemory.parseMeminfo("MemFree: 18446744073709551615 kB\nMemAvailable: 20 kB\n", pageSize: 4096) == nil)
+    }
+
     @Test("A failed statistics read yields no memory, and a snapshot records nil for both figures")
     func failedStatisticsReadIsNilNotZero() {
         #expect(HostMemory.current(read: { nil }) == nil)
-        let snapshot = ResourceSnapshot.capture(lockRoot: FileManager.default.temporaryDirectory, memory: nil)
+        let snapshot = ResourceSnapshot.capture(lockRoot: TestTemp.root, memory: nil)
         #expect(snapshot.freeMemoryBytes == nil)
         #expect(snapshot.availableMemoryBytes == nil)
     }
@@ -180,7 +199,7 @@ struct HostResourcePreflightTests {
     @Test("A snapshot carries both figures from the same probe")
     func snapshotCarriesBothFigures() {
         let memory = HostMemory(statistics: .init(freeCount: 1, inactiveCount: 2, purgeableCount: 3, pageSize: 100))
-        let snapshot = ResourceSnapshot.capture(lockRoot: FileManager.default.temporaryDirectory, memory: memory)
+        let snapshot = ResourceSnapshot.capture(lockRoot: TestTemp.root, memory: memory)
         #expect(snapshot.freeMemoryBytes == 100)
         #expect(snapshot.availableMemoryBytes == 600)
     }

@@ -8,7 +8,7 @@ struct SandboxCopyWalkTests {
     /// directory is `/var/...`, whose canonical form is `/private/var/...`,
     /// the spelling `CanonicalPath.resolve` returns.
     private func makeTree() throws -> URL {
-        let created = FileManager.default.temporaryDirectory
+        let created = TestTemp.root
             .appendingPathComponent("mutantkit-copywalk-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: created, withIntermediateDirectories: true)
         return URL(fileURLWithPath: try #require(CanonicalPath.resolve(created.path)), isDirectory: true)

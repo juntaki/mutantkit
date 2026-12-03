@@ -43,7 +43,7 @@ enum LocalPackageLayout {
                 manifestDumps: manifestDumps
             )
         } catch {
-            FileHandle.standardError.write(Data("The sandbox cannot be laid out: \(error)\n".utf8))
+            StderrDiagnostics.note("The sandbox cannot be laid out: \(error)")
             throw ExitCode(MutantKitExit.operationalError)
         }
     }
@@ -54,7 +54,7 @@ enum LocalPackageLayout {
         do {
             return try await workspaces.createSandbox(id: id)
         } catch let WorkspaceError.containment(refusal) {
-            FileHandle.standardError.write(Data("The sandbox cannot be built in: \(refusal)\n".utf8))
+            StderrDiagnostics.note("The sandbox cannot be built in: \(refusal)")
             throw ExitCode(MutantKitExit.operationalError)
         }
     }

@@ -12,7 +12,7 @@ import Testing
 struct ToolchainCacheFingerprintProbeTests {
     @Test("Every field resolves to a real, non-\"unknown\" value on this machine — not fabricated or hardcoded")
     func resolvesRealValues() async throws {
-        let workingDirectory = FileManager.default.temporaryDirectory
+        let workingDirectory = TestTemp.root
         let fingerprint = await ToolchainCacheFingerprintProbe.shared.fingerprint(workingDirectory: workingDirectory)
 
         #expect(fingerprint.swiftVersion != "unknown")
@@ -26,7 +26,7 @@ struct ToolchainCacheFingerprintProbeTests {
 
     @Test("Memoized: two calls in the same process return the identical value")
     func memoizesAcrossCalls() async throws {
-        let workingDirectory = FileManager.default.temporaryDirectory
+        let workingDirectory = TestTemp.root
         let first = await ToolchainCacheFingerprintProbe.shared.fingerprint(workingDirectory: workingDirectory)
         let second = await ToolchainCacheFingerprintProbe.shared.fingerprint(workingDirectory: workingDirectory)
         #expect(first == second)

@@ -1,4 +1,3 @@
-import Foundation
 import MutationModel
 
 /// The per-test coverage pass's shared machinery: the loop that turns one
@@ -43,6 +42,7 @@ public enum PerTestCoverageAttribution {
         source: String,
         attempts: Int = 2,
         progress: MutationModel.ProgressReporter? = nil,
+        scopeRestricted: Bool = false,
         attempt: (TestIdentifier, Int) async -> CoverageMap?
     ) async -> PerTestCoverageMap? {
         var coveringTests: [String: [Int: Set<TestIdentifier>]] = [:]
@@ -50,11 +50,9 @@ public enum PerTestCoverageAttribution {
         var mappedLines: [String: Set<Int>] = [:]
 
         for test in tests {
-            var measured: CoverageMap?
-            for attemptNumber in 1 ... attempts {
-                measured = await attempt(test, attemptNumber)
-                if measured != nil { break }
-            }
+            let measured = await measureWithRetries(test, attempts: attempts, attempt: attempt)
+            // A cancelled run (the user's signal) is not a failed measurement to move on from.
+            if Task.isCancelled { return nil }
             if let measured {
                 for (file, lines) in measured.mappedLines { mappedLines[file, default: []].formUnion(lines) }
                 for (file, lines) in measured.executedLines {
@@ -74,10 +72,63 @@ public enum PerTestCoverageAttribution {
             await progress?.recordCompletion()
         }
 
-        guard coveringTests.values.contains(where: { !$0.isEmpty }) else { return nil }
+        guard hasAttribution(coveringTests, mappedLines: mappedLines, scopeRestricted: scopeRestricted) else { return nil }
         return PerTestCoverageMap(
             coveringTests: coveringTests, source: source, unattributedTests: unattributedTests, mappedLines: mappedLines
         )
+    }
+
+    /// `test`'s measurement, tried up to `attempts` times; no further try once the run is cancelled.
+    private static func measureWithRetries(
+        _ test: TestIdentifier, attempts: Int, attempt: (TestIdentifier, Int) async -> CoverageMap?
+    ) async -> CoverageMap? {
+        for attemptNumber in 1 ... attempts where !Task.isCancelled {
+            if let measured = await attempt(test, attemptNumber) { return measured }
+        }
+        return nil
+    }
+
+    /// Whether a pass attributed anything. Normally that means some test reached some line. When the
+    /// measurement is restricted to the files of one run (`scopeRestricted`), reaching none of them is an
+    /// answer: the export still maps their lines, so a pass with a mapped line and no test reaching one
+    /// states that the files are never reached.
+    private static func hasAttribution(
+        _ coveringTests: [String: [Int: Set<TestIdentifier>]], mappedLines: [String: Set<Int>], scopeRestricted: Bool
+    ) -> Bool {
+        if coveringTests.values.contains(where: { !$0.isEmpty }) { return true }
+        return scopeRestricted && !coveringTests.isEmpty && mappedLines.values.contains(where: { !$0.isEmpty })
+    }
+
+    /// The attribution of `tests` for a run that mutates only `scope`, measured in two stages that
+    /// answer what measuring every test alone would, for those files (a line a suite reaches that no
+    /// test of it reaches alone keeps the suite's credit, and a test that reaches a line only alone,
+    /// in a suite no stage-one run reached it in, is not seen).
+    ///
+    /// Stage one measures whole suites (`measure(tests, .suite)`: every test credited with its
+    /// suite's lines). A suite that executed no line of a scope file has no test that did, so its
+    /// tests need no run of their own. Stage two measures one by one (`measure(_, .test)`) only the
+    /// tests of the suites that did reach one, and a test stage two cannot prove is unattributed,
+    /// as in a pass over every test. A suite stage one could not measure has unattributed tests,
+    /// which count as reaching a scope file, so it is measured test by test as well.
+    ///
+    /// - Parameters:
+    ///   - suiteKey: the suite stage one measures `test` as part of, or `nil` for a test measured alone
+    ///     in stage one (it has nothing left to refine).
+    ///   - measure: one pass over the given tests at the given granularity; `nil` for no attribution.
+    /// - Returns: `nil` when stage one attributes nothing, which every caller treats as no
+    ///   per-test coverage. Otherwise a map answering only for `scope`.
+    public static func attributeScoped(
+        tests: [TestIdentifier],
+        scope: Set<String>,
+        suiteKey: (TestIdentifier) -> String?,
+        measure: ([TestIdentifier], CoverageGranularity) async -> PerTestCoverageMap?
+    ) async -> PerTestCoverageMap? {
+        guard let coarse = await measure(tests, .suite), !Task.isCancelled else { return nil }
+        let refined = coarse.testsCovering(anyOf: scope).filter { suiteKey($0) != nil }
+        guard !refined.isEmpty else { return coarse.restricted(to: scope) }
+        let detail = await measure(tests.filter(refined.contains), .test)
+        if Task.isCancelled { return nil }
+        return coarse.refined(replacing: refined, suiteKey: suiteKey, with: detail).restricted(to: scope)
     }
 
     /// `attribute`, with up to `workers` tests being measured at once.
@@ -101,17 +152,20 @@ public enum PerTestCoverageAttribution {
         attempts: Int = 2,
         workers: Int,
         progress: MutationModel.ProgressReporter? = nil,
+        scopeRestricted: Bool = false,
+        baselineTestDurations: [String: Double]? = nil,
         groupKey: @Sendable (TestIdentifier) -> String,
         prepareSlot: @Sendable (Int) async -> Bool,
         attempt: @Sendable @escaping (TestIdentifier, Int, Int) async -> CoverageMap?
     ) async -> PerTestCoverageMap? {
-        let groups = grouped(tests, by: groupKey)
+        let groups = dispatchOrder(grouped(tests, by: groupKey), baselineTestDurations: baselineTestDurations)
 
         let measure: @Sendable ([TestIdentifier], Int) async -> [(TestIdentifier, CoverageMap?)] = { group, slot in
             var results: [(TestIdentifier, CoverageMap?)] = []
             for test in group {
                 var measured: CoverageMap?
                 for attemptNumber in 1 ... attempts {
+                    if Task.isCancelled { return results }
                     measured = await attempt(test, attemptNumber, slot)
                     if measured != nil { break }
                 }
@@ -149,7 +203,30 @@ public enum PerTestCoverageAttribution {
             }
         }
 
-        return merge(results, source: source)
+        return merge(results, source: source, scopeRestricted: scopeRestricted)
+    }
+
+    /// The order groups are handed to the workers: longest first, so the last groups to start are the short
+    /// ones and the workers finish together (alphabetical order left the longest suites for the end, and
+    /// 23% of the worker time idle). A group's length is its tests' baseline durations (the wall-share
+    /// durations of `XUnitParser.Report.testDurations`; a test without one adds nothing); a group none of
+    /// whose tests has one cannot be ranked and goes after every ranked group, in its given order, as do
+    /// ties. The group measured first runs alone and builds what every later one reuses, so it is the
+    /// shortest ranked group, not the longest. Order only: the merged map is order-independent.
+    static func dispatchOrder(_ groups: [[TestIdentifier]], baselineTestDurations: [String: Double]?) -> [[TestIdentifier]] {
+        guard let durations = baselineTestDurations, groups.count > 1 else { return groups }
+        let seconds: [Double?] = groups.map { group in
+            let known = group.compactMap { TimeoutController.baselineSeconds(of: $0, in: durations) }
+            // A group that took no measurable time (skipped tests) says nothing about its length, and must not
+            // be the one measured first: it may never build what the other slots wait for.
+            let total = known.reduce(0, +)
+            return total.isFinite && total > 0 ? total : nil
+        }
+        let ranked = groups.indices.filter { seconds[$0] != nil }
+        guard let warmUp = ranked.min(by: { (seconds[$0] ?? 0, $0) < (seconds[$1] ?? 0, $1) }) else { return groups }
+        let longestFirst = ranked.filter { $0 != warmUp }.sorted { (seconds[$1] ?? 0, $0) < (seconds[$0] ?? 0, $1) }
+        let unranked = groups.indices.filter { seconds[$0] == nil }
+        return ([warmUp] + longestFirst + unranked).map { groups[$0] }
     }
 
     /// `tests` split into groups by `key`, in order of first appearance.
@@ -170,7 +247,11 @@ public enum PerTestCoverageAttribution {
 
     /// Inverts what each test's measurement reported into `file -> line -> tests`, carrying a test
     /// that could not be measured as unattributed. Order-independent.
-    private static func merge(_ results: [(TestIdentifier, CoverageMap?)], source: String) -> PerTestCoverageMap? {
+    private static func merge(
+        _ results: [(TestIdentifier, CoverageMap?)], source: String, scopeRestricted: Bool
+    ) -> PerTestCoverageMap? {
+        // A cancelled pass has measured only part of the suite: no map, never a partial one.
+        guard !Task.isCancelled else { return nil }
         var coveringTests: [String: [Int: Set<TestIdentifier>]] = [:]
         var unattributedTests: Set<TestIdentifier> = []
         var mappedLines: [String: Set<Int>] = [:]
@@ -189,7 +270,7 @@ public enum PerTestCoverageAttribution {
             }
         }
 
-        guard coveringTests.values.contains(where: { !$0.isEmpty }) else { return nil }
+        guard hasAttribution(coveringTests, mappedLines: mappedLines, scopeRestricted: scopeRestricted) else { return nil }
         return PerTestCoverageMap(
             coveringTests: coveringTests, source: source, unattributedTests: unattributedTests, mappedLines: mappedLines
         )
@@ -241,7 +322,7 @@ public enum PerTestCoverageAttribution {
         \(named.prefix(unprovenTestsNamed).joined(separator: ", "))\
         \(named.count > unprovenTestsNamed ? " (+\(named.count - unprovenTestsNamed) more)" : "").
         """
-        FileHandle.standardError.write(Data("warning: \(diagnosis)\n".utf8))
+        StderrDiagnostics.warning("\(diagnosis)")
         await log?.append(
             OperationalIssue(severity: .warning, kind: .perTestCoverageIncomplete, mutationID: nil, diagnosis: diagnosis)
         )

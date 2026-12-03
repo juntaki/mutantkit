@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#else
+    import Glibc
+#endif
 import Foundation
 @testable import MutationExecution
 
@@ -21,13 +25,13 @@ enum DescendantSentinelAfterRootExitFixture {
     static let sentinel = "AFTER_ROOT_EXIT"
 
     static func run(timeoutSeconds: Double = 30) async throws -> ProcessResult {
-        let readyPath = FileManager.default.temporaryDirectory
+        let readyPath = TestTemp.root
             .appendingPathComponent("mkit-sentinel-ready-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: readyPath) }
 
         let script = """
         import os, sys, time
-        ready_path = \(pythonLiteral(readyPath))
+        ready_path = \(ProcessFixtureSupport.pythonLiteral(readyPath))
         root_pid = os.getpid()
         r, w = os.pipe()
         pid = os.fork()
@@ -44,7 +48,7 @@ enum DescendantSentinelAfterRootExitFixture {
             deadline = time.time() + 10
             while os.getppid() == root_pid and time.time() < deadline:
                 time.sleep(0.001)
-            sys.stdout.write(\(pythonLiteral(sentinel + "\n")))
+            sys.stdout.write(\(ProcessFixtureSupport.pythonLiteral(sentinel + "\n")))
             sys.stdout.flush()
             os.close(1)
             os._exit(0)
@@ -57,24 +61,11 @@ enum DescendantSentinelAfterRootExitFixture {
 
         let result = try await ProcessSupervisor.run(
             executable: "/usr/bin/python3", arguments: ["-c", script],
-            workingDirectory: FileManager.default.temporaryDirectory, timeoutSeconds: timeoutSeconds
+            workingDirectory: TestTemp.root, timeoutSeconds: timeoutSeconds
         )
         guard result.exitCode == 0, !result.timedOut else {
             throw SetupFailure(description: "root did not exit promptly and successfully: \(result)")
         }
         return result
-    }
-
-    private static func pythonLiteral(_ value: String) -> String {
-        var escaped = ""
-        for scalar in value.unicodeScalars {
-            switch scalar {
-            case "\\": escaped += "\\\\"
-            case "\"": escaped += "\\\""
-            case "\n": escaped += "\\n"
-            default: escaped.unicodeScalars.append(scalar)
-            }
-        }
-        return "\"\(escaped)\""
     }
 }

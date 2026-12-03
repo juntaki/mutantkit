@@ -18,7 +18,7 @@ struct SchemeSourceReportingTests {
     }
 
     private func tempURL() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("run-manifest-\(UUID().uuidString).json")
+        TestTemp.root.appendingPathComponent("run-manifest-\(UUID().uuidString).json")
     }
 
     @Test("Doctor says an auto-resolved scheme was auto-resolved, not configured")

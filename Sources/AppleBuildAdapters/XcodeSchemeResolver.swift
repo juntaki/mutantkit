@@ -34,7 +34,7 @@ struct XcodeSchemeResolver: Sendable {
     /// rather than inlined so the diagnosis for a run killed at its deadline
     /// quotes the budget the run was actually held to (`SchemeDiscoveryResult
     /// .budgetSeconds`), not a second copy of this number.
-    static let schemeListTimeoutSeconds: Double = 120
+    static let schemeListTimeoutSeconds: Double = ToolBudgets.readOnlyToolSeconds
 
     /// A discovery attempt's raw last `ProcessResult`, alongside the
     /// resolved scheme list — `resolve`'s own thrown `BuildFailure` needs the
@@ -227,7 +227,7 @@ struct XcodeSchemeResolver: Sendable {
                 return SchemeDiscoveryResult(schemes: [], lastResult: result, answered: true, budgetSeconds: budget.seconds)
             }
             observe(.emptyRetrying, attempt: attempt, result: result, schemeCount: 0)
-            try? await Task.sleep(nanoseconds: 500_000_000)
+            try? await Task.sleep(nanoseconds: ToolBudgets.emptySchemeRetryNanoseconds)
         }
         return SchemeDiscoveryResult(schemes: [], lastResult: nil, answered: false, budgetSeconds: budget.seconds)
     }

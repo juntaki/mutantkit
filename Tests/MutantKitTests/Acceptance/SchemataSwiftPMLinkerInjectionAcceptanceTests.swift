@@ -58,7 +58,7 @@ struct SchemataSwiftPMLinkerInjectionAcceptanceTests {
         let entry = try #require(program.entries.first)
         let token = try #require(entry.selectorToken)
 
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-linker-injection-spike-\(UUID().uuidString)")
         let sourcesDirectory = directory.appendingPathComponent("Sources/LinkerInjectionSpike")
         try FileManager.default.createDirectory(at: sourcesDirectory, withIntermediateDirectories: true)
@@ -161,7 +161,7 @@ struct SchemataSwiftPMLinkerInjectionAcceptanceTests {
         #expect(unmutated.output.contains("ORIGINAL"), "no requested token must behave exactly like the original program")
         #expect(!unmutated.output.contains("MUTATED"))
 
-        let transcriptPath = FileManager.default.temporaryDirectory.appendingPathComponent("transcript-\(UUID().uuidString).bin")
+        let transcriptPath = TestTemp.root.appendingPathComponent("transcript-\(UUID().uuidString).bin")
         defer { try? FileManager.default.removeItem(at: transcriptPath) }
 
         let mutated = try runSpikeExecutable(at: directory, environment: [
@@ -231,7 +231,7 @@ struct SchemataSwiftPMLinkerInjectionAcceptanceTests {
         let entry = try #require(program.entries.first)
         let token = try #require(entry.selectorToken)
 
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-linker-injection-lib-spike-\(UUID().uuidString)")
         let librarySourcesDirectory = directory.appendingPathComponent("Sources/LinkerInjectionLib")
         let testSourcesDirectory = directory.appendingPathComponent("Tests/LinkerInjectionLibTests")
@@ -318,7 +318,7 @@ struct SchemataSwiftPMLinkerInjectionAcceptanceTests {
         let unmutated = try runTestBundle(at: directory, environment: [:])
         #expect(unmutated.testsPassed, "no requested token must behave exactly like the original program:\n\(unmutated.output)")
 
-        let transcriptPath = FileManager.default.temporaryDirectory.appendingPathComponent("transcript-\(UUID().uuidString).bin")
+        let transcriptPath = TestTemp.root.appendingPathComponent("transcript-\(UUID().uuidString).bin")
         defer { try? FileManager.default.removeItem(at: transcriptPath) }
         let runID = RunID()
 

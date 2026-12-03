@@ -108,7 +108,7 @@ struct RORSchemataIsolatedDifferentialAcceptanceTests {
     """
 
     private func stagePackage() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-relational-differential-\(UUID().uuidString)")
         let librarySourcesDirectory = directory.appendingPathComponent("Sources/RelationalDifferentialFixtureLib")
         let testSourcesDirectory = directory.appendingPathComponent("Tests/RelationalDifferentialFixtureLibTests")
@@ -228,9 +228,9 @@ struct RORSchemataIsolatedDifferentialAcceptanceTests {
     }
 
     private func scratchDirectories() throws -> (isolated: URL, schemata: URL) {
-        let isolated = FileManager.default.temporaryDirectory
+        let isolated = TestTemp.root
             .appendingPathComponent("mutantkit-relational-differential-isolated-\(UUID().uuidString)")
-        let schemata = FileManager.default.temporaryDirectory
+        let schemata = TestTemp.root
             .appendingPathComponent("mutantkit-relational-differential-schemata-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: isolated, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: schemata, withIntermediateDirectories: true)

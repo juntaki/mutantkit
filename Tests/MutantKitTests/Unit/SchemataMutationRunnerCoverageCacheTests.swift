@@ -64,7 +64,7 @@ struct SchemataMutationRunnerCoverageCacheTests {
     }
 
     private static func makeTempDir(prefix: String) -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+        let url = TestTemp.root.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
@@ -102,7 +102,9 @@ struct SchemataMutationRunnerCoverageCacheTests {
 
         let cache = cache ?? CoverageProfileCache(root: Self.makeTempDir(prefix: "mutantkit-schemata-coverage-cache-unused"))
         if prepopulate, let key {
-            await cache.store(coverage(attributing: Self.cachedTest, at: mutationPoint), for: key)
+            await cache.store(
+                coverage(attributing: Self.cachedTest, at: mutationPoint), for: key.scoped(to: [mutationPoint.file])
+            )
         }
 
         let runner = SchemataMutationRunner(
@@ -154,8 +156,11 @@ struct SchemataMutationRunnerCoverageCacheTests {
         #expect(result.adapter.measurePerTestCoverageCallCount == 1)
         #expect(result.adapter.selectedTestsSeen == [[Self.measuredTest]])
 
-        let stored = try #require(await result.cache.load(Self.key), "a miss must leave the measured attribution behind")
         let mutationPoint = try point()
+        let stored = try #require(
+            await result.cache.load(Self.key.scoped(to: [mutationPoint.file])),
+            "a miss must leave the measured attribution behind, under the key of the files the run mutates"
+        )
         #expect(stored.testsCovering(file: mutationPoint.file, line: mutationPoint.line) == [Self.measuredTest])
     }
 

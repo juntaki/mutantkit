@@ -31,7 +31,7 @@ struct RunCommandDependencyResolutionPreflightTests {
     }
 
     private var root: URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("preflight-root-\(UUID().uuidString)")
+        TestTemp.root.appendingPathComponent("preflight-root-\(UUID().uuidString)")
     }
 
     private func context(_ projectRoot: URL, projectPath: String? = nil) -> ResolvedInvocationContext {
@@ -87,7 +87,7 @@ struct RunCommandDependencyResolutionPreflightTests {
         let projectRoot = root
         let wrapped = PrioritizingTestAdapter(
             base: FakeManifestConfirmationAdapter(log: log),
-            priorityStore: TestPriorityStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("priority-\(UUID().uuidString).json"))
+            priorityStore: TestPriorityStore(url: TestTemp.root.appendingPathComponent("priority-\(UUID().uuidString).json"))
         )
         try await RunCommand.resolveDependenciesForConfirmationRetestIfNeeded(
             configuration(retestKilledMutants: true), testAdapter: wrapped, context: context(projectRoot)

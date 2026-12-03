@@ -1,6 +1,7 @@
 @testable import AppleBuildAdapters
 import Foundation
 import MutationExecution
+import SwiftPMToolchain
 import Testing
 
 /// Real-toolchain proof that the fast-profiler substrate
@@ -62,7 +63,7 @@ struct SwiftPMDirectCoverageRunnerAcceptanceTests {
     """
 
     private func stagePackage() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-direct-coverage-\(UUID().uuidString)")
         let sourcesDirectory = directory.appendingPathComponent("Sources/Widgets")
         let testsDirectory = directory.appendingPathComponent("Tests/WidgetsTests")
@@ -120,14 +121,15 @@ struct SwiftPMDirectCoverageRunnerAcceptanceTests {
         let scratch = workspace.appendingPathComponent(".mutantkit-scratch", isDirectory: true)
 
         guard case let .succeeded(outcome) = await SwiftPMDirectCoverageRunner.run(
-            testBundleBinary: binary, test: test, workingDirectory: workspace, scratchDirectory: scratch, timeoutSeconds: 60
+            testBundleBinary: binary, filter: test.swiftTestFilterArgument, expectedTestCount: 1,
+            workingDirectory: workspace, scratchDirectory: scratch, timeoutSeconds: 60
         ) else {
             Issue.record("expected the isolated run of \(test) to succeed")
             return
         }
 
         guard case let .exported(json) = await SwiftPMCoverageExporter.export(
-            profileURL: outcome.profileURL, testBundleBinary: binary, scratchDirectory: scratch
+            profileURL: outcome.profileURL, binaries: [binary], scratchDirectory: scratch
         ) else {
             Issue.record("expected coverage export to succeed")
             return
@@ -152,18 +154,20 @@ struct SwiftPMDirectCoverageRunnerAcceptanceTests {
         let testB = TestIdentifier(target: "WidgetsTests", qualifiedName: "WidgetsTests/widgetBPasses()")
 
         guard case let .succeeded(outcomeA) = await SwiftPMDirectCoverageRunner.run(
-            testBundleBinary: binary, test: testA, workingDirectory: workspace, scratchDirectory: scratch, timeoutSeconds: 60
+            testBundleBinary: binary, filter: testA.swiftTestFilterArgument, expectedTestCount: 1,
+            workingDirectory: workspace, scratchDirectory: scratch, timeoutSeconds: 60
         ), case let .succeeded(outcomeB) = await SwiftPMDirectCoverageRunner.run(
-            testBundleBinary: binary, test: testB, workingDirectory: workspace, scratchDirectory: scratch, timeoutSeconds: 60
+            testBundleBinary: binary, filter: testB.swiftTestFilterArgument, expectedTestCount: 1,
+            workingDirectory: workspace, scratchDirectory: scratch, timeoutSeconds: 60
         ) else {
             Issue.record("expected both isolated runs to succeed")
             return
         }
 
         guard case let .exported(jsonA) = await SwiftPMCoverageExporter.export(
-            profileURL: outcomeA.profileURL, testBundleBinary: binary, scratchDirectory: scratch
+            profileURL: outcomeA.profileURL, binaries: [binary], scratchDirectory: scratch
         ), case let .exported(jsonB) = await SwiftPMCoverageExporter.export(
-            profileURL: outcomeB.profileURL, testBundleBinary: binary, scratchDirectory: scratch
+            profileURL: outcomeB.profileURL, binaries: [binary], scratchDirectory: scratch
         ) else {
             Issue.record("expected both coverage exports to succeed")
             return
@@ -196,7 +200,8 @@ struct SwiftPMDirectCoverageRunnerAcceptanceTests {
         let nonexistent = TestIdentifier(target: "WidgetsTests", qualifiedName: "WidgetsTests/thisTestDoesNotExist()")
 
         let result = await SwiftPMDirectCoverageRunner.run(
-            testBundleBinary: binary, test: nonexistent, workingDirectory: workspace, scratchDirectory: scratch, timeoutSeconds: 60
+            testBundleBinary: binary, filter: nonexistent.swiftTestFilterArgument, expectedTestCount: 1,
+            workingDirectory: workspace, scratchDirectory: scratch, timeoutSeconds: 60
         )
         guard case .unavailable = result else {
             Issue.record("expected .unavailable for a test that does not exist, got \(result)")
@@ -213,7 +218,8 @@ struct SwiftPMDirectCoverageRunnerAcceptanceTests {
         let testC = TestIdentifier(target: "WidgetsTests", qualifiedName: "WidgetsTests/widgetCAlwaysFails()")
 
         let result = await SwiftPMDirectCoverageRunner.run(
-            testBundleBinary: binary, test: testC, workingDirectory: workspace, scratchDirectory: scratch, timeoutSeconds: 60
+            testBundleBinary: binary, filter: testC.swiftTestFilterArgument, expectedTestCount: 1,
+            workingDirectory: workspace, scratchDirectory: scratch, timeoutSeconds: 60
         )
         guard case .unavailable = result else {
             Issue.record("expected .unavailable for a test that fails in isolation, got \(result)")
@@ -230,7 +236,8 @@ struct SwiftPMDirectCoverageRunnerAcceptanceTests {
         let testD = TestIdentifier(target: "WidgetsTests", qualifiedName: "WidgetsTests/widgetDSkipped()")
 
         let result = await SwiftPMDirectCoverageRunner.run(
-            testBundleBinary: binary, test: testD, workingDirectory: workspace, scratchDirectory: scratch, timeoutSeconds: 60
+            testBundleBinary: binary, filter: testD.swiftTestFilterArgument, expectedTestCount: 1,
+            workingDirectory: workspace, scratchDirectory: scratch, timeoutSeconds: 60
         )
         guard case .unavailable = result else {
             Issue.record("expected .unavailable for a disabled test, got \(result)")

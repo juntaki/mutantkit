@@ -238,10 +238,14 @@ extension SchemataMutationRunner {
         let tokenSpanStart = GateTimingRecorder.shared.now()
         let run: TestRunResult
         do {
-            run = try await runSchemataToken(
+            guard let standing = try await runSchemataTokenStandingAsEvidence(
                 state.artifact, in: state.sandbox, invocation: dispatch.invocation,
                 timeoutSeconds: dispatch.resolvedTimeoutSeconds, selectedTests: dispatch.selectedTests
-            )
+            ) else {
+                try? FileManager.default.removeItem(at: dispatch.evidenceDirectory)
+                return .settled(.isolatedFallback(mutationID: entry.mutationID, reason: .narrowedLimitRetired), primaryTimedOut: true)
+            }
+            run = standing
         } catch {
             await GateTimingRecorder.shared.record(
                 "token.total.failed", chunkID: state.chunkLabel, mutationID: entry.mutationID.rawValue, start: tokenSpanStart
@@ -466,9 +470,10 @@ extension SchemataMutationRunner {
             return BatchedPrimaries()
         }
 
-        // Every eligible entry resolves to the identical limit today
-        // (`TimeoutController.mutantLimitSeconds(selectedTests:)` no longer
-        // varies by selection width — see its own doc comment); asserted
+        // Every eligible entry resolves to the identical limit today (batching
+        // is Xcode-only, and an adapter that records no per-test baseline
+        // durations gets the whole-suite limit for every selection —
+        // `TimeoutController.mutantLimitSeconds(selectedTests:)`); asserted
         // here, not assumed, so a future divergence fails this batch
         // attempt closed (falls through to the unbatched path for
         // everything) rather than silently mis-timing one entry against
@@ -483,7 +488,7 @@ extension SchemataMutationRunner {
         // An empirically-validated floor — the only value ever actually
         // exercised against a real hang — mirroring
         // `MutationRunner.testOneBatch`/`testWaveChunk`'s identical guard.
-        let nativeTimeoutAllowanceSeconds = sharedAllowance >= 60 ? sharedAllowance : nil
+        let nativeTimeoutAllowanceSeconds = sharedAllowance >= ToolBudgets.nativeTimeoutAllowanceFloorSeconds ? sharedAllowance : nil
 
         let entriesByMutationID = Dictionary(uniqueKeysWithValues: embeddedEntries.map { ($0.mutationID, $0) })
         let dispatchGroups = dispatchesByMutationID.map { ($0.key, $0.value) }

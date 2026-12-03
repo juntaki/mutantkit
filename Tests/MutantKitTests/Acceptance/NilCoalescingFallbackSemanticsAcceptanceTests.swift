@@ -19,7 +19,7 @@ struct NilCoalescingFallbackSemanticsAcceptanceTests {
     /// Compiles and runs `source` (expected to `print` exactly one line) and
     /// returns what it printed.
     private func runAndCapture(_ source: String) throws -> String {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("nil-coalescing-semantics-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }

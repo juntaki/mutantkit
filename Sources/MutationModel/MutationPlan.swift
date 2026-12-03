@@ -171,6 +171,11 @@ public struct OperatorBudgetSummary: Codable, Sendable, Hashable {
 /// source file. Execution reads it and works only from what it says. Because the
 /// plan is plain JSON with content-derived IDs, it shards, resumes and
 /// reproduces without any live process state.
+public extension MutationPlan {
+    /// The repository-relative files the plan mutates: everything a coverage attribution is asked about.
+    var mutatedFiles: Set<String> { Set(mutations.map(\.file)) }
+}
+
 public struct MutationPlan: Codable, Sendable {
     public let schemaVersion: Int
     public let planID: String

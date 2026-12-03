@@ -9,7 +9,7 @@ import Testing
 @Suite("Consumers of the resolved invocation context")
 struct InvocationContextConsumersTests {
     private func makeRoot() throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ctx-consumers-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("ctx-consumers-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root
     }

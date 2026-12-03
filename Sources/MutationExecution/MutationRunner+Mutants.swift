@@ -115,7 +115,7 @@ extension MutationRunner {
                     artifact: prepared.artifact,
                     in: sandbox.workspaceRoot,
                     timeoutSeconds: baseline.timeouts.mutantLimitSeconds(selectedTests: prepared.selectedTests),
-                    selectedTests: prepared.selectedTests
+                    selectedTests: prepared.selectedTests, narrowedLimitGuard: baseline
                 )
             } catch {
                 return await evidenceAssembler.infrastructureFailureResult(
@@ -401,7 +401,7 @@ extension MutationRunner {
         same shape of contradiction issue #3 exposed in MachOCodeHash, and is worth investigating as a possible \
         false "identical to baseline" claim rather than assumed harmless.
         """
-        FileHandle.standardError.write(Data("warning: \(diagnosis)\n".utf8))
+        StderrDiagnostics.warning("\(diagnosis)")
         await operationalIssues.append(
             OperationalIssue(severity: .warning, kind: .noOpCanaryUnexpectedOutcome, mutationID: point.id, diagnosis: diagnosis)
         )

@@ -43,7 +43,7 @@ struct XcodeBuildAdapterUninstallSmokeTests {
     private static let bundleID = "com.example.definitely.not.installed.app"
 
     private func makeXCTestRun() throws -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemp.root
             .appendingPathComponent("XcodeBuildAdapterUninstallSmokeTests-\(UUID().uuidString).xctestrun")
         let plist: [String: Any] = [
             "SomeTarget": ["TestHostBundleIdentifier": Self.bundleID]
@@ -58,7 +58,7 @@ struct XcodeBuildAdapterUninstallSmokeTests {
         let xctestrun = try makeXCTestRun()
         defer { try? FileManager.default.removeItem(at: xctestrun) }
 
-        let workingDirectory = FileManager.default.temporaryDirectory
+        let workingDirectory = TestTemp.root
 
         // Observe what the real tool actually does *first*, so the assertion
         // below is a genuine implication and not a guess about the

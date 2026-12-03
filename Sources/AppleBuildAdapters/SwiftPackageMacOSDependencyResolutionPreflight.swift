@@ -14,11 +14,11 @@ public extension SwiftPackageMacOSAdapter {
     /// directory needs no extra `--package-path`, the same shape every other
     /// unscoped command in `SwiftPackageMacOSAdapter.swift` already uses.
     func resolveDependenciesForConfirmationRetest(packageRoot: URL, timeoutSeconds: Double) async throws {
-        let arguments = ["swift", "package", "resolve"]
+        let arguments = ToolPaths.swift.arguments(["package", "resolve"])
         let result: ProcessResult
         do {
             result = try await ProcessSupervisor.run(
-                executable: ToolPaths.xcrun,
+                executable: ToolPaths.swift.executable,
                 arguments: arguments,
                 workingDirectory: packageRoot,
                 timeoutSeconds: timeoutSeconds,
@@ -29,14 +29,14 @@ public extension SwiftPackageMacOSAdapter {
                 kind: .infrastructure,
                 diagnosis: "Could not launch the Swift toolchain to resolve package dependencies: \(error)",
                 command: CommandRecording.record(
-                    executable: ToolPaths.xcrun, arguments: arguments, workingDirectory: packageRoot, result: nil
+                    executable: ToolPaths.swift.executable, arguments: arguments, workingDirectory: packageRoot, result: nil
                 ),
                 output: ""
             )
         }
 
         let command = CommandRecording.record(
-            executable: ToolPaths.xcrun, arguments: arguments, workingDirectory: packageRoot, result: result
+            executable: ToolPaths.swift.executable, arguments: arguments, workingDirectory: packageRoot, result: result
         )
         guard result.succeeded else {
             throw BuildClassifier.failure(from: result, command: command)

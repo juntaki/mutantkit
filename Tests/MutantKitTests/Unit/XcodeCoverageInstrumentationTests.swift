@@ -21,7 +21,7 @@ struct XcodeCoverageInstrumentationTests {
     """
 
     private func makeWorkspace(files: [String: String]) throws -> URL {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemp.root
             .appendingPathComponent("XcodeCoverageInstrumentationTests-\(UUID().uuidString)", isDirectory: true)
         for (path, text) in files {
             let url = root.appendingPathComponent(path)

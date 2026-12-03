@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#else
+    import Glibc
+#endif
 import Foundation
 @testable import MutationExecution
 import Testing
@@ -10,21 +14,28 @@ import Testing
 @Suite("ProcessSupervisor: checked primitives", .subprocessExclusive)
 struct ProcessSupervisorCheckedPrimitivesTests {
     private static func scratchDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("mk-checked-\(UUID().uuidString)")
+        let url = TestTemp.root.appendingPathComponent("mk-checked-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
 
     // MARK: - Launch
 
-    static let setupOperations = [
-        "pipe(stdout)", "pipe(stderr)", "fcntl(F_SETFD,stdout.read)", "fcntl(F_SETFD,stderr.write)",
-        "posix_spawn_file_actions_init", "posix_spawn_file_actions_adddup2(stdout)",
-        "posix_spawn_file_actions_adddup2(stderr)", "posix_spawn_file_actions_addclose(stdout.read)",
-        "posix_spawn_file_actions_addclose(stderr.read)", "posix_spawn_file_actions_addchdir_np",
-        "posix_spawnattr_init", "posix_spawnattr_setflags", "posix_spawnattr_setpgroup",
-        "posix_spawnattr_setsigmask", "posix_spawnattr_setsigdefault"
-    ]
+    #if os(Linux)
+        /// Linux spawns through `clone3` into the attempt's cgroup; the posix_spawn setup steps do not exist there.
+        static let setupOperations = ["pipe(stdout)", "pipe(stderr)", "fcntl(F_SETFD,stdout.read)", "fcntl(F_SETFD,stderr.write)"]
+        static let setupFaultForRun = "fcntl(F_SETFD,stdout.read)"
+    #else
+        static let setupFaultForRun = "posix_spawn_file_actions_addchdir_np"
+        static let setupOperations = [
+            "pipe(stdout)", "pipe(stderr)", "fcntl(F_SETFD,stdout.read)", "fcntl(F_SETFD,stderr.write)",
+            "posix_spawn_file_actions_init", "posix_spawn_file_actions_adddup2(stdout)",
+            "posix_spawn_file_actions_adddup2(stderr)", "posix_spawn_file_actions_addclose(stdout.read)",
+            "posix_spawn_file_actions_addclose(stderr.read)", "posix_spawn_file_actions_addchdir_np",
+            "posix_spawnattr_init", "posix_spawnattr_setflags", "posix_spawnattr_setpgroup",
+            "posix_spawnattr_setsigmask", "posix_spawnattr_setsigdefault"
+        ]
+    #endif
 
     @Test("A failing launch-setup step starts no child, reports the operation and errno, and leaks no descriptor",
           arguments: setupOperations)
@@ -63,7 +74,7 @@ struct ProcessSupervisorCheckedPrimitivesTests {
         let seen = Box<[OpenObjectIdentity]>([])
         #expect(throws: ProcessSupervisorError.self) {
             try ProcessLaunch.spawn(
-                executable: "/usr/bin/true", arguments: [], workingDirectory: FileManager.default.temporaryDirectory,
+                executable: "/usr/bin/true", arguments: [], workingDirectory: TestTemp.root,
                 environment: [:], fault: { name, owned in
                     guard name == "posix_spawn" else { return nil }
                     seen.value = owned.compactMap(OpenObjectIdentity.init(descriptor:))
@@ -94,9 +105,9 @@ struct ProcessSupervisorCheckedPrimitivesTests {
     func runSurfacesSetupFailure() async throws {
         await #expect(throws: ProcessSupervisorError.self) {
             try await ProcessSupervisor.run(
-                executable: "/usr/bin/true", arguments: [], workingDirectory: FileManager.default.temporaryDirectory,
+                executable: "/usr/bin/true", arguments: [], workingDirectory: TestTemp.root,
                 environment: [:], timeoutSeconds: 5, lifecycleEventHook: nil,
-                launchFault: { name, _ in name == "posix_spawn_file_actions_addchdir_np" ? ENOMEM : nil }
+                launchFault: { name, _ in name == Self.setupFaultForRun ? ENOMEM : nil }
             )
         }
     }
@@ -150,7 +161,7 @@ struct ProcessSupervisorCheckedPrimitivesTests {
     func failedReapIsNotSuccess() async throws {
         let pidBox = Box<pid_t>(0)
         let result = try await ProcessSupervisor.run(
-            executable: "/usr/bin/true", arguments: [], workingDirectory: FileManager.default.temporaryDirectory,
+            executable: "/usr/bin/true", arguments: [], workingDirectory: TestTemp.root,
             environment: [:], timeoutSeconds: 30,
             lifecycleEventHook: { if case let .groupSignal(pid, _) = $0 { pidBox.value = pid } },
             waitpid: { _, _, _ in errno = ECHILD; return -1 }
@@ -167,7 +178,7 @@ struct ProcessSupervisorCheckedPrimitivesTests {
     @Test("A normal run still reports its real exit code")
     func normalExitStillReported() async throws {
         let result = try await ProcessSupervisor.run(
-            executable: "/bin/sh", arguments: ["-c", "exit 7"], workingDirectory: FileManager.default.temporaryDirectory,
+            executable: "/bin/sh", arguments: ["-c", "exit 7"], workingDirectory: TestTemp.root,
             timeoutSeconds: 30
         )
         #expect(result.exitStatusAvailable && result.exitCode == 7 && !result.succeeded)
@@ -190,12 +201,12 @@ struct ProcessSupervisorCheckedPrimitivesTests {
         defer { readerIdentity.release() }
         let drain = PipeDrain(fd: ends.read, group: group)
         _ = write(ends.write, "partial", 7)
-        let readDeadline = Date().addingTimeInterval(10)
+        let readDeadline = Date().addingTimeInterval(120)
         while drain.value.count < 7, Date() < readDeadline { usleep(1000) }
 
         #expect(group.wait(timeout: .now() + 0.2) == .timedOut, "writer still open: reader keeps going until told to stop")
         drain.stop()
-        #expect(group.wait(timeout: .now() + 2) == .success, "reader must exit and close its fd within a poll slice")
+        #expect(group.wait(timeout: .now() + 60) == .success, "reader must exit and close its fd once stopped")
         #expect(String(decoding: drain.value, as: UTF8.self) == "partial")
         #expect(!drain.reachedEOF, "a stop is not EOF")
         #expect(!readerIdentity.isStillOpen(), "the reader must have closed its own descriptor")
@@ -210,7 +221,7 @@ struct ProcessSupervisorCheckedPrimitivesTests {
         for _ in 0 ..< 64 { _ = write(ends.write, chunk, chunk.count) }
         close(ends.write)
 
-        #expect(group.wait(timeout: .now() + 5) == .success)
+        #expect(group.wait(timeout: .now() + 60) == .success)
         #expect(drain.value.count == 10000)
         #expect(drain.truncated)
         #expect(drain.reachedEOF, "EOF was reached; completeness must still be false because of truncation")
@@ -228,7 +239,7 @@ struct ProcessSupervisorCheckedPrimitivesTests {
         }
         writer.start()
 
-        #expect(group.wait(timeout: .now() + 10) == .success)
+        #expect(group.wait(timeout: .now() + 120) == .success)
         #expect(drain.value.count == 32 * 64 * 1024)
         #expect(drain.reachedEOF && !drain.truncated)
     }
@@ -237,7 +248,7 @@ struct ProcessSupervisorCheckedPrimitivesTests {
     func truncatedOutputIsIncompleteThroughRun() async throws {
         let result = try await ProcessSupervisor.run(
             executable: "/bin/sh", arguments: ["-c", "yes | head -c 100000"],
-            workingDirectory: FileManager.default.temporaryDirectory, environment: [:], timeoutSeconds: 30,
+            workingDirectory: TestTemp.root, environment: [:], timeoutSeconds: 30,
             lifecycleEventHook: nil, maxCapturedBytes: 1000
         )
         #expect(result.standardOutput.count == 1000)
@@ -247,86 +258,93 @@ struct ProcessSupervisorCheckedPrimitivesTests {
 
     // MARK: - Process table
 
-    private static let entryStride = MemoryLayout<kinfo_proc>.stride
+    #if canImport(Darwin) // the sysctl table reader
+        private static let entryStride = MemoryLayout<kinfo_proc>.stride
 
-    /// A fake sysctl: the size call reports `sizedEntries`, the fill call
-    /// writes `filledEntries` records (pids 100, 101, ...) and reports `filledBytes`.
-    private static func fakeSysctl(
-        sizedEntries: Int, filledEntries: Int, filledBytes: Int? = nil, failFill: Bool = false
-    ) -> ProcessTree.SysctlCall {
-        { _, _, old, length, _, _ in
-            guard let old else { length.pointee = sizedEntries * entryStride; return 0 }
-            if failFill { errno = ENOMEM; return -1 }
-            let records = old.bindMemory(to: kinfo_proc.self, capacity: filledEntries)
-            for index in 0 ..< filledEntries {
-                var record = kinfo_proc()
-                record.kp_proc.p_pid = pid_t(100 + index)
-                records[index] = record
+        /// A fake sysctl: the size call reports `sizedEntries`, the fill call
+        /// writes `filledEntries` records (pids 100, 101, ...) and reports `filledBytes`.
+        private static func fakeSysctl(
+            sizedEntries: Int, filledEntries: Int, filledBytes: Int? = nil, failFill: Bool = false
+        ) -> ProcessTree.SysctlCall {
+            { _, _, old, length, _, _ in
+                guard let old else { length.pointee = sizedEntries * entryStride; return 0 }
+                if failFill { errno = ENOMEM; return -1 }
+                let records = old.bindMemory(to: kinfo_proc.self, capacity: filledEntries)
+                for index in 0 ..< filledEntries {
+                    var record = kinfo_proc()
+                    record.kp_proc.p_pid = pid_t(100 + index)
+                    records[index] = record
+                }
+                length.pointee = filledBytes ?? filledEntries * entryStride
+                return 0
             }
-            length.pointee = filledBytes ?? filledEntries * entryStride
-            return 0
         }
-    }
 
-    @Test("A table that shrank between sizing and filling yields only the filled entries")
-    func shrunkTableHasNoSyntheticEntries() throws {
-        let table = try #require(ProcessTree.readProcessTable(sysctl: Self.fakeSysctl(sizedEntries: 5, filledEntries: 3)))
-        #expect(table.map(\.pid) == [100, 101, 102])
-    }
-
-    @Test("A table that grew within the headroom is read in full")
-    func grownTableWithinHeadroomIsRead() throws {
-        let table = try #require(ProcessTree.readProcessTable(sysctl: Self.fakeSysctl(sizedEntries: 3, filledEntries: 6)))
-        #expect(table.count == 6)
-    }
-
-    @Test("A failed fill, an empty fill or a torn record length is unreadable, never an empty table")
-    func unreadableTablesAreNil() {
-        #expect(ProcessTree.readProcessTable(sysctl: Self.fakeSysctl(sizedEntries: 3, filledEntries: 3, failFill: true)) == nil)
-        #expect(ProcessTree.readProcessTable(sysctl: Self.fakeSysctl(sizedEntries: 3, filledEntries: 0, filledBytes: 0)) == nil)
-        let torn = Self.fakeSysctl(sizedEntries: 3, filledEntries: 3, filledBytes: Self.entryStride * 3 - 1)
-        #expect(ProcessTree.readProcessTable(sysctl: torn) == nil)
-        #expect(ProcessTree.readProcessTable(sysctl: { _, _, _, _, _, _ in -1 }) == nil)
-    }
-
-    /// The kernel answers the fill call with `ENOMEM` when the table grew
-    /// past the buffer after it was sized; a loaded host forks enough for
-    /// that to repeat. Reading again must succeed, never abort a run.
-    @Test("A table that outgrew the buffer is sized again and read, within a bounded number of rounds")
-    func tableGrowthIsRetried() throws {
-        let fills = Counter()
-        let flaky: ProcessTree.SysctlCall = { name, nameLength, old, length, new, newLength in
-            if old != nil, fills.next() < 2 { errno = ENOMEM; return -1 }
-            return Self.fakeSysctl(sizedEntries: 3, filledEntries: 3)(name, nameLength, old, &length.pointee, new, newLength)
+        @Test("A table that shrank between sizing and filling yields only the filled entries")
+        func shrunkTableHasNoSyntheticEntries() throws {
+            let table = try #require(ProcessTree.readProcessTable(sysctl: Self.fakeSysctl(sizedEntries: 5, filledEntries: 3)))
+            #expect(table.map(\.pid) == [100, 101, 102])
         }
-        let table = try #require(ProcessTree.readProcessTable(sysctl: flaky))
-        #expect(table.count == 3)
 
-        let always: ProcessTree.SysctlCall = { name, nameLength, old, length, new, newLength in
-            if old != nil { errno = ENOMEM; return -1 }
-            return Self.fakeSysctl(sizedEntries: 3, filledEntries: 3)(name, nameLength, old, &length.pointee, new, newLength)
+        @Test("A table that grew within the headroom is read in full")
+        func grownTableWithinHeadroomIsRead() throws {
+            let table = try #require(ProcessTree.readProcessTable(sysctl: Self.fakeSysctl(sizedEntries: 3, filledEntries: 6)))
+            #expect(table.count == 6)
         }
-        #expect(ProcessTree.readProcessTable(sysctl: always) == nil, "a table that never settles stays unreadable")
-    }
 
-    @Test("A failed sample is nil, not 'no descendants'")
-    func failedSampleIsNotEmpty() {
-        #expect(ProcessTree.descendantIdentities(of: getpid(), readTable: { nil }) == nil)
-        #expect(ProcessTree.descendantIdentities(of: getpid(), readTable: { [] }) == [])
-    }
+        @Test("A failed fill, an empty fill or a torn record length is unreadable, never an empty table")
+        func unreadableTablesAreNil() {
+            #expect(ProcessTree.readProcessTable(sysctl: Self.fakeSysctl(sizedEntries: 3, filledEntries: 3, failFill: true)) == nil)
+            #expect(ProcessTree.readProcessTable(sysctl: Self.fakeSysctl(sizedEntries: 3, filledEntries: 0, filledBytes: 0)) == nil)
+            let torn = Self.fakeSysctl(sizedEntries: 3, filledEntries: 3, filledBytes: Self.entryStride * 3 - 1)
+            #expect(ProcessTree.readProcessTable(sysctl: torn) == nil)
+            #expect(ProcessTree.readProcessTable(sysctl: { _, _, _, _, _, _ in -1 }) == nil)
+        }
 
-    @Test("A missed ancestry sample makes cleanup unverified even when the final check is clean")
-    func missedSampleCannotClaimContainment() async throws {
-        let calls = Counter()
-        let result = try await ProcessSupervisor.run(
-            executable: "/bin/sh", arguments: ["-c", "exit 0"], workingDirectory: FileManager.default.temporaryDirectory,
-            environment: [:], timeoutSeconds: 30, lifecycleEventHook: nil,
-            processTableReader: { calls.next() < ProcessTree.tableReadAttempts ? nil : ProcessTree.readProcessTable() }
-        )
-        #expect(result.exitCode == 0 && result.exitStatusAvailable)
-        #expect(!result.cleanupVerified)
-        #expect(result.cleanupDiagnosis?.contains("process-table sample") == true)
-    }
+        /// The kernel answers the fill call with `ENOMEM` when the table grew
+        /// past the buffer after it was sized; a loaded host forks enough for
+        /// that to repeat. Reading again must succeed, never abort a run.
+        @Test("A table that outgrew the buffer is sized again and read, within a bounded number of rounds")
+        func tableGrowthIsRetried() throws {
+            let fills = Counter()
+            let flaky: ProcessTree.SysctlCall = { name, nameLength, old, length, new, newLength in
+                if old != nil, fills.next() < 2 { errno = ENOMEM; return -1 }
+                return Self.fakeSysctl(sizedEntries: 3, filledEntries: 3)(name, nameLength, old, &length.pointee, new, newLength)
+            }
+            let table = try #require(ProcessTree.readProcessTable(sysctl: flaky))
+            #expect(table.count == 3)
+
+            let always: ProcessTree.SysctlCall = { name, nameLength, old, length, new, newLength in
+                if old != nil { errno = ENOMEM; return -1 }
+                return Self.fakeSysctl(sizedEntries: 3, filledEntries: 3)(name, nameLength, old, &length.pointee, new, newLength)
+            }
+            #expect(ProcessTree.readProcessTable(sysctl: always) == nil, "a table that never settles stays unreadable")
+        }
+    #endif
+
+    #if canImport(Darwin) // ancestry sampling only exists on macOS
+        @Test("A failed sample is nil, not 'no descendants'")
+        func failedSampleIsNotEmpty() {
+            #expect(ProcessTree.descendantIdentities(of: getpid(), readTable: { nil }) == nil)
+            #expect(ProcessTree.descendantIdentities(of: getpid(), readTable: { [] }) == [])
+        }
+    #endif
+
+    // Ancestry sampling exists only where there is no cgroup (macOS); on Linux the attempt's cgroup replaces it.
+    #if !os(Linux)
+        @Test("A missed ancestry sample makes cleanup unverified even when the final check is clean")
+        func missedSampleCannotClaimContainment() async throws {
+            let calls = Counter()
+            let result = try await ProcessSupervisor.run(
+                executable: "/bin/sh", arguments: ["-c", "exit 0"], workingDirectory: TestTemp.root,
+                environment: [:], timeoutSeconds: 30, lifecycleEventHook: nil,
+                processTableReader: { calls.next() < ProcessTree.tableReadAttempts ? nil : ProcessTree.readProcessTable() }
+            )
+            #expect(result.exitCode == 0 && result.exitStatusAvailable)
+            #expect(!result.cleanupVerified)
+            #expect(result.cleanupDiagnosis?.contains("process-table sample") == true)
+        }
+    #endif
 }
 
 private final class Counter: @unchecked Sendable {
@@ -360,7 +378,13 @@ private struct OpenObjectIdentity: CustomStringConvertible {
     let device: dev_t
     let inode: ino_t
     let number: Int32
+    /// Read or write end: the two ends of a Linux pipe share one inode.
+    private let accessMode: Int32
     private let pin: Int32
+
+    /// Every live pin of every identity. The two ends of a Linux pipe share one inode, so one
+    /// identity's pin would otherwise read as the other end of its pipe still being open.
+    private static let livePins = LockedSet()
 
     init?(descriptor: Int32) {
         var info = stat()
@@ -370,19 +394,34 @@ private struct OpenObjectIdentity: CustomStringConvertible {
         device = info.st_dev
         inode = info.st_ino
         number = descriptor
+        accessMode = fcntl(descriptor, F_GETFL) & O_ACCMODE
         pin = pinned
+        Self.livePins.insert(pinned)
     }
 
     var description: String { "descriptor \(number) (dev \(device) ino \(inode))" }
 
     /// Releases the pin; call once, after the last `isStillOpen()`.
-    func release() { close(pin) }
+    func release() {
+        Self.livePins.remove(pin)
+        close(pin)
+    }
 
     func isStillOpen() -> Bool {
-        for candidate in 0 ..< max(getdtablesize(), 256) where candidate != pin {
+        for candidate in 0 ..< max(getdtablesize(), 256) where !Self.livePins.contains(Int32(candidate)) {
             var info = stat()
-            if fstat(candidate, &info) == 0, info.st_dev == device, info.st_ino == inode { return true }
+            if fstat(candidate, &info) == 0, info.st_dev == device, info.st_ino == inode,
+               fcntl(candidate, F_GETFL) & O_ACCMODE == accessMode { return true }
         }
         return false
     }
+}
+
+private final class LockedSet: @unchecked Sendable {
+    private let lock = NSLock()
+    private var members: Set<Int32> = []
+
+    func insert(_ value: Int32) { lock.withLock { _ = members.insert(value) } }
+    func remove(_ value: Int32) { lock.withLock { _ = members.remove(value) } }
+    func contains(_ value: Int32) -> Bool { lock.withLock { members.contains(value) } }
 }

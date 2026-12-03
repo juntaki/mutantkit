@@ -19,7 +19,7 @@ struct MutationPlannerEndToEndTests {
     )
 
     private static func makeRoot() -> URL {
-        FileManager.default.temporaryDirectory
+        TestTemp.root
             .appendingPathComponent("mutantkit-planner-\(UUID().uuidString)")
     }
 

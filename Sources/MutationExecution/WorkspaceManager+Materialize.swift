@@ -1,4 +1,5 @@
 import Foundation
+import MutationModel
 
 // Materializing a sandbox from a `SandboxInputClosure`; see `WorkspaceManager`.
 
@@ -144,6 +145,52 @@ extension WorkspaceManager {
         }
     }
 
+    /// The excluded names that hold what tests write rather than what a build reuses.
+    static let testOutputExcludes = ["*.xcresult", "*.log", "logs"]
+
+    /// Digest of everything every sandbox of this manager is built from (Package.swift, Package.resolved, every
+    /// manifest and source file, external roots included). Fixed for the manager's life.
+    func inputClosureDigest() throws -> String {
+        let closure = try capturedClosure()
+        var text = ""
+        for root in closure.roots {
+            text += "root \(root.containerRelativePath)\n"
+            for entry in root.entries {
+                text += "\(entry.relativePath)\t\(entry.kind)\t\(entry.identity ?? "")\t\(entry.linkTarget ?? "")\n"
+            }
+        }
+        return ContentHash.of(text)
+    }
+
+    /// Makes a reused sandbox (`createSandbox(id:)` of a slot that was built in before) safe for another chunk: the
+    /// logs and result bundles (`testOutputExcludes`) a previous run wrote are removed; build state and
+    /// `retainedOnReuse` stay.
+    public func discardRunResidue(in sandbox: Sandbox) throws {
+        try pruneRunResidue(sandbox.workspaceRoot, root: capturedClosure().project, relativePath: "")
+    }
+
+    /// Removes the test output (`testOutputExcludes`: logs, result bundles) a previous run left in a reused sandbox.
+    /// `pruneStale` leaves every excluded name alone, as the walk never carried them; build state must stay for the
+    /// next build, but a log or result bundle is output a later run's tests must not see.
+    func pruneRunResidue(_ directory: URL, root: SandboxInputClosure.Root, relativePath: String) throws {
+        let names: [String]
+        do {
+            names = try fileManager.contentsOfDirectory(atPath: directory.path)
+        } catch {
+            throw WorkspaceError.unreadable(path: directory.path, underlying: error.localizedDescription)
+        }
+        for name in names {
+            let relative = relativePath.isEmpty ? name : relativePath + "/" + name
+            let url = directory.appendingPathComponent(name)
+            if let entry = root.entry(at: relative) {
+                guard entry.kind == .directory, try existingType(at: url) == .typeDirectory else { continue }
+                try pruneRunResidue(url, root: root, relativePath: relative)
+            } else if Self.isExcluded(name: name, relativePath: relative, excludes: Self.testOutputExcludes) {
+                try removeIfPresent(url)
+            }
+        }
+    }
+
     func existingType(at url: URL) throws -> FileAttributeType? {
         guard (try? fileManager.destinationOfSymbolicLink(atPath: url.path)) == nil else { return .typeSymbolicLink }
         return (try? fileManager.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType
@@ -162,8 +209,11 @@ extension WorkspaceManager {
     /// bytes recorded in `entry`. An existing destination is removed first
     /// (a failed removal throws), and a copy is always made: there is no
     /// reuse of what is already there on the strength of size and mtime.
+    ///
+    /// The copy keeps `source`'s modification time, as a clone does: a restored file must not take a fresh time that
+    /// can share its second with the mutant it replaces (`SourceRewrite`), or an incremental build keeps the mutant.
     func materialize(_ source: URL, at destination: URL, entry: SandboxInputClosure.Entry, proving: Bool) throws {
-        guard (try? fileManager.attributesOfItem(atPath: source.path)) != nil else {
+        guard let sourceAttributes = try? fileManager.attributesOfItem(atPath: source.path) else {
             throw proving
                 ? SandboxInputClosureError.contentChanged(path: entry.relativePath)
                 : SandboxInputClosureError.stagingCorrupted(path: source.path)
@@ -173,11 +223,29 @@ extension WorkspaceManager {
         if !(supportsAPFSClone() && Self.clone(source, to: destination)) {
             do {
                 try fileManager.copyItem(at: source, to: destination)
+                if let modified = sourceAttributes[.modificationDate] {
+                    try fileManager.setAttributes([.modificationDate: modified], ofItemAtPath: destination.path)
+                }
             } catch {
                 throw WorkspaceError.unwritable(path: destination.path, underlying: error.localizedDescription)
             }
         }
         if proving { try verify(destination, against: entry) }
+    }
+
+    /// Copies the tree at `source` to `destination` and gives every regular file the modification time of its
+    /// counterpart under `source`, as a clone would (see `materialize`).
+    func copyKeepingModificationDates(from source: URL, to destination: URL) throws {
+        try fileManager.copyItem(at: source, to: destination)
+        guard let walker = fileManager.enumerator(atPath: source.path) else { return }
+        for case let relativePath as String in walker {
+            let attributes = try fileManager.attributesOfItem(atPath: source.appendingPathComponent(relativePath).path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular, let modified = attributes[.modificationDate]
+            else { continue }
+            try fileManager.setAttributes(
+                [.modificationDate: modified], ofItemAtPath: destination.appendingPathComponent(relativePath).path
+            )
+        }
     }
 
     func verifyClonedDescendant(_ entry: SandboxInputClosure.Entry, at target: URL) throws {

@@ -28,7 +28,7 @@ import Testing
 @Suite("ConfigurationLoader: execution.strategy default (Gate 3 Phase H18)")
 struct ConfigurationLoaderExecutionStrategyDefaultTests {
     private func makeTempDir() -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-strategy-default-\(UUID().uuidString)")
+        let url = TestTemp.root.appendingPathComponent("mutantkit-strategy-default-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }

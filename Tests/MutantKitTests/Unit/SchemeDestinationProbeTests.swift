@@ -53,7 +53,7 @@ struct SchemeDestinationProbeTests {
     )
 
     private static func logPath() -> String {
-        FileManager.default.temporaryDirectory.appendingPathComponent("scheme-log-\(UUID().uuidString).jsonl").path
+        TestTemp.root.appendingPathComponent("scheme-log-\(UUID().uuidString).jsonl").path
     }
 
     private static func logRows(_ path: String) -> Int {

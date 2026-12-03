@@ -23,7 +23,7 @@ MutantKitはコードに小さな変更（mutant）を加え、それをテス�
 
 * macOS 14以降
 * Apple Silicon Mac
-* Swift 6.0以降
+* Swift 6.2以降
 * SwiftPMプロジェクト、またはXcode project / workspace
 * 実行可能なテスト
 
@@ -229,7 +229,7 @@ tar xzf mutantkit-macos-arm64.tar.gz
 
 ### ソースからビルドする
 
-Swift 6.0以降が必要です。
+Swift 6.2以降が必要です。
 
 ```bash
 git clone https://github.com/juntaki/mutantkit.git

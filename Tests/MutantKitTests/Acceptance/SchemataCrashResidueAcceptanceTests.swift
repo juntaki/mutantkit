@@ -129,7 +129,7 @@ struct SchemataCrashResidueAcceptanceTests {
     }
 
     private func stageFixture(markerPath: String) throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-crash-residue-\(UUID().uuidString)")
         let librarySourcesDirectory = directory.appendingPathComponent("Sources/CrashResidueFixtureLib")
         let testSourcesDirectory = directory.appendingPathComponent("Tests/CrashResidueFixtureLibTests")
@@ -204,13 +204,13 @@ struct SchemataCrashResidueAcceptanceTests {
 
     @Test("A prompt crash (not a timeout) that already left a background child and a marker file: gathers real residue evidence")
     func promptCrashResidueEvidence() async throws {
-        let markerPath = FileManager.default.temporaryDirectory
+        let markerPath = TestTemp.root
             .appendingPathComponent("mutantkit-crash-residue-marker-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: markerPath) }
 
         let projectDirectory = try stageFixture(markerPath: markerPath)
         defer { try? FileManager.default.removeItem(at: projectDirectory) }
-        let scratchRoot = FileManager.default.temporaryDirectory
+        let scratchRoot = TestTemp.root
             .appendingPathComponent("mutantkit-crash-residue-scratch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: scratchRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratchRoot) }

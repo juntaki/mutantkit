@@ -152,7 +152,7 @@ struct InspectReportBindingTests {
 
     @Test("Loading: absent default report is no report; explicit missing and malformed reports are typed errors")
     func loadingDistinguishesAbsentFromInvalid() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("inspect-binding-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("inspect-binding-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let missing = dir.appendingPathComponent("missing.json")
@@ -175,7 +175,7 @@ struct InspectReportBindingTests {
         let fixture = try makeFixture()
         let report = InspectCommand.agentEvidenceReport(
             point: fixture.point, descriptor: nil, result: nil, toolchain: nil,
-            projectRoot: FileManager.default.temporaryDirectory, notVerifiable: true
+            projectRoot: TestTemp.root, notVerifiable: true
         )
         #expect(report.verdict == nil)
         #expect(report.verdictUnavailableReason == "notVerifiable")
@@ -183,7 +183,7 @@ struct InspectReportBindingTests {
 
     /// Runs `body` with stdout redirected to a file and returns what it printed.
     private func capturedStdout(_ body: () async -> Void) async throws -> String {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("inspect-stdout-\(UUID().uuidString)")
+        let url = TestTemp.root.appendingPathComponent("inspect-stdout-\(UUID().uuidString)")
         FileManager.default.createFile(atPath: url.path, contents: nil)
         defer { try? FileManager.default.removeItem(at: url) }
         let handle = try FileHandle(forWritingTo: url)
@@ -202,7 +202,7 @@ struct InspectReportBindingTests {
     /// reason ("No mutation"). The error document must name the report failure, not a missing mutation.
     @Test("An unknown ID with an invalid explicit --report reports the report failure, not 'No mutation'")
     func unknownIDReportsTheReportFailure() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("inspect-unknown-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("inspect-unknown-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let fixture = try makeFixture()
@@ -243,7 +243,7 @@ struct InspectReportBindingTests {
     /// unknown ID must not let a missing, malformed or foreign report pass silently.
     @Test("An invalid explicit --report is an error for planned, skipped and unknown mutation IDs")
     func explicitReportIsValidatedForEveryPlanningState() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("inspect-explicit-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("inspect-explicit-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let fixture = try makeFixture()

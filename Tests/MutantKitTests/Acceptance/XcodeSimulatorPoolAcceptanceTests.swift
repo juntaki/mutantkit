@@ -193,7 +193,7 @@ struct XcodeSimulatorPoolAcceptanceTests {
         try Self.simctl(["shutdown", baseUDID])
 
         let baseDevice = SimctlFixtures.device("base", udid: baseUDID, identifier: "unused").device
-        let ledgerDirectory = FileManager.default.temporaryDirectory
+        let ledgerDirectory = TestTemp.root
             .appendingPathComponent("mk-accept-ledger-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: ledgerDirectory) }
 

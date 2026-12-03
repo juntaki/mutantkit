@@ -20,7 +20,7 @@ struct TrustFailClosedTests {
     }
 
     private func makeFixture(writePlan: Bool, tamperedIntegrity: Bool = false) throws -> Fixture {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("trust-closed-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("trust-closed-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let point = try makeAnchoredPoint()
         let plan = makePlan(mutations: [point])

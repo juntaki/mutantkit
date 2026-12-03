@@ -159,7 +159,7 @@ struct MuterConfigImporterDecodingTests {
 
     @Test("locateConfiguration prefers the YAML config over the legacy JSON one when both exist")
     func locateConfigurationPrefersYAMLOverJSON() throws {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-locate-config-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -174,7 +174,7 @@ struct MuterConfigImporterDecodingTests {
 
     @Test("locateConfiguration falls back to the legacy JSON config when no YAML config exists")
     func locateConfigurationFallsBackToJSON() throws {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-locate-config-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -187,7 +187,7 @@ struct MuterConfigImporterDecodingTests {
 
     @Test("locateConfiguration returns nil when no configuration exists in the directory")
     func locateConfigurationReturnsNilWhenAbsent() throws {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-locate-config-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -197,7 +197,7 @@ struct MuterConfigImporterDecodingTests {
 
     @Test("importConfiguration(from: URL) reads the file and imports it")
     func importConfigurationFromURLReadsRealFile() throws {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-import-from-url-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -219,7 +219,7 @@ struct MuterConfigImporterDecodingTests {
 
     @Test("importConfiguration(from: URL) throws unreadableFile for a file that does not exist")
     func importConfigurationFromMissingURLThrowsUnreadable() throws {
-        let missing = FileManager.default.temporaryDirectory
+        let missing = TestTemp.root
             .appendingPathComponent("mutantkit-does-not-exist-\(UUID().uuidString).yml")
 
         #expect(throws: MuterImportError.self) {

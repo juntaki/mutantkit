@@ -9,7 +9,7 @@ import Testing
 @Suite("Configuration preflight project root")
 struct ConfigurationPreflightRootTests {
     private func makeDirectory(_ name: String) throws -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemp.root
             .appendingPathComponent("MutantKit-PreflightRoot-\(name)-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

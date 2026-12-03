@@ -20,9 +20,9 @@ enum ReadinessCheck {
         let diagnosis: BuildDiagnosis
     }
 
-    static func run(root: URL, configPath: String?, skipBuild: Bool) async -> Outcome {
+    static func run(root: URL, configPath: String?, skipBuild: Bool) async throws -> Outcome {
         let (configuration, configStatus) = loadConfiguration(configPath: configPath, root: root)
-        return await diagnose(configuration: configuration, configStatus: configStatus, root: root, skipBuild: skipBuild)
+        return try await diagnose(configuration: configuration, configStatus: configStatus, root: root, skipBuild: skipBuild)
     }
 
     /// Diagnoses an already-resolved `Configuration` directly, instead of
@@ -38,9 +38,9 @@ enum ReadinessCheck {
     /// answering "is what's already here ready" instead of "would writing
     /// this leave the project ready", which is the only question a preview
     /// exists to answer.
-    static func run(root: URL, configuration: Configuration, skipBuild: Bool) async -> Outcome {
+    static func run(root: URL, configuration: Configuration, skipBuild: Bool) async throws -> Outcome {
         let configStatus = validationFailure(for: configuration, root: root)
-        return await diagnose(configuration: configuration, configStatus: configStatus, root: root, skipBuild: skipBuild)
+        return try await diagnose(configuration: configuration, configStatus: configStatus, root: root, skipBuild: skipBuild)
     }
 
     private static func diagnose(
@@ -48,8 +48,8 @@ enum ReadinessCheck {
         configStatus: DiagnosisItem?,
         root: URL,
         skipBuild: Bool
-    ) async -> Outcome {
-        let toolchain = await ToolchainProbe.fingerprint(workingDirectory: root).fingerprint
+    ) async throws -> Outcome {
+        let toolchain = try await ToolchainProbe.fingerprint(workingDirectory: root).fingerprint
         var items: [DiagnosisItem] = []
         if let configStatus {
             items.append(configStatus)
@@ -280,9 +280,7 @@ enum ReadinessCheck {
     /// Isolated mode makes a full source copy per concurrent mutant, so running
     /// out of disk mid-run is a realistic failure rather than a theoretical one.
     private static func diskSpaceItem(for root: URL) -> DiagnosisItem {
-        guard let values = try? root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
-              let available = values.volumeAvailableCapacityForImportantUsage
-        else {
+        guard let available = availableDiskSpace(at: root) else {
             return DiagnosisItem(name: "Disk space", status: .warning, code: .diskSpace, detail: "could not be determined")
         }
 

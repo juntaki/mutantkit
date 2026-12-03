@@ -47,7 +47,7 @@ extension RunCommand {
             )
         } catch {
             // v0.5 Stable Contracts: diagnostics go to stderr, not stdout.
-            FileHandle.standardError.write(Data("Dependency resolution failed: \(error)\n".utf8))
+            StderrDiagnostics.note("Dependency resolution failed: \(error)")
             throw ExitCode(MutantKitExit.operationalError)
         }
     }

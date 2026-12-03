@@ -80,7 +80,7 @@ struct PrioritizingWrapperConfirmationRetestRegressionTests {
     }
 
     private func stagePackage() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-confirm-regression-wrapper-\(UUID().uuidString)")
         let librarySourcesDirectory = directory.appendingPathComponent("Sources/ConfirmRegressionWrapperFixtureLib")
         let testSourcesDirectory = directory.appendingPathComponent("Tests/ConfirmRegressionWrapperFixtureLibTests")
@@ -112,7 +112,7 @@ struct PrioritizingWrapperConfirmationRetestRegressionTests {
         let projectDirectory = try stagePackage()
         defer { try? FileManager.default.removeItem(at: projectDirectory) }
 
-        let scratchRoot = FileManager.default.temporaryDirectory
+        let scratchRoot = TestTemp.root
             .appendingPathComponent("mutantkit-confirm-regression-wrapper-scratch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: scratchRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratchRoot) }
@@ -138,7 +138,7 @@ struct PrioritizingWrapperConfirmationRetestRegressionTests {
         // The real production dispatch, not a hand-built wrapper: this is
         // exactly what `RunCommand.runAfterSimulatorPoolProvisioned` calls
         // before constructing `MutationRunner` for a real `mutantkit run`.
-        let priorityStoreURL = FileManager.default.temporaryDirectory
+        let priorityStoreURL = TestTemp.root
             .appendingPathComponent("priority-\(UUID().uuidString).json")
         let (testAdapter, _) = RunCommand.resolveTestAdapter(
             configuration, base: adapter, priorityStoreURL: priorityStoreURL

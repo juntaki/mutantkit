@@ -40,9 +40,9 @@ import Testing
     .subprocessExclusive
 )
 struct CrossFileResultCacheInvalidationTests {
-    private let scratchRoot: URL = FileManager.default.temporaryDirectory
+    private let scratchRoot: URL = TestTemp.root
         .appendingPathComponent("mutantkit-crossfile-scratch-\(UUID().uuidString)")
-    private let cacheRoot: URL = FileManager.default.temporaryDirectory
+    private let cacheRoot: URL = TestTemp.root
         .appendingPathComponent("mutantkit-crossfile-cache-\(UUID().uuidString)")
     private let toolchain = makeToolchain()
 

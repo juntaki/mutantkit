@@ -34,6 +34,16 @@ public actor CoverageProfileCache {
             self.contextDigest = contextDigest
         }
 
+        /// The key of a measurement restricted to `scope` (see `TestSelecting.measurePerTestCoverage`).
+        /// A scoped map answers only for its own files, and this cache is otherwise shared by plans
+        /// that mutate different files, so the scope is part of what an entry is for. `nil` is the
+        /// unscoped key.
+        public func scoped(to scope: Set<String>?) -> Key {
+            guard let scope else { return self }
+            let files = ContentHash.shortDigest(of: scope.sorted().joined(separator: "\n"), length: 32)
+            return Key(contextDigest: "\(contextDigest)|coverage-scope:\(files)")
+        }
+
         fileprivate var storageName: String {
             ContentHash.shortDigest(of: contextDigest, length: 32) + ".json"
         }
@@ -100,9 +110,7 @@ public actor CoverageProfileCache {
         do {
             try fileManager.removeItem(at: url)
         } catch {
-            FileHandle.standardError.write(Data(
-                "warning: could not discard a coverage-cache entry from an aborted run at \(url.path): \(error)\n".utf8
-            ))
+            StderrDiagnostics.warning("could not discard a coverage-cache entry from an aborted run at \(url.path): \(error)")
         }
     }
 

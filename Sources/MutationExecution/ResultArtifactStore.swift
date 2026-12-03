@@ -1,4 +1,4 @@
-import CryptoKit
+import Crypto
 import Foundation
 import MutationModel
 
@@ -43,8 +43,14 @@ public struct ResultArtifactStore: Sendable {
     let planID: String
     let workUnitID: String
     let runToken: String
+    /// The no-overwrite rename a bundle lands with; a test substitutes one that fails.
+    let exclusiveRename: ExclusiveRename.Call
 
-    init(root: URL, planID: String, workUnitID: String, runToken: String = UUID().uuidString.lowercased()) {
+    init(
+        root: URL, planID: String, workUnitID: String, runToken: String = UUID().uuidString.lowercased(),
+        exclusiveRename: @escaping ExclusiveRename.Call = ExclusiveRename.live
+    ) {
+        self.exclusiveRename = exclusiveRename
         self.root = root
         self.planID = planID
         self.workUnitID = workUnitID
@@ -123,11 +129,17 @@ public struct ResultArtifactStore: Sendable {
             }
             // Exclusive rename: the kernel refuses an occupied destination, so a racing publish
             // cannot be silently replaced (a directory would otherwise rename over an empty one).
-            guard renamex_np(staged.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
-                let code = errno
+            let code = exclusiveRename(staged.path, destination.path)
+            guard code == 0 else {
                 // A copy's staging is ours to drop; a moved source stays staged so its only copy survives.
                 if !moveSource { try? fileManager.removeItem(at: staged) }
                 if code == EEXIST { throw PublishError.collision(relative) }
+                if ExclusiveRename.isUnsupported(code) {
+                    throw PublishError.failed(
+                        "no-overwrite rename is not supported here (\(String(cString: strerror(code))), errno \(code)); "
+                            + "nothing was published and no replacing rename is attempted (kept at \(staged.lastPathComponent) if moved)"
+                    )
+                }
                 throw PublishError.failed("rename failed: \(String(cString: strerror(code))) (kept at \(staged.lastPathComponent) if moved)")
             }
         } catch let error as PublishError {
@@ -147,7 +159,7 @@ public struct ResultArtifactStore: Sendable {
     /// with each entry's kind and content (a symlink contributes its target text, never followed).
     static func digest(of url: URL) throws -> String {
         let fileManager = FileManager.default
-        var hasher = CryptoKit.SHA256()
+        var hasher = SHA256()
         func feed(_ text: String) { hasher.update(data: Data(text.utf8)) }
         func feedFile(_ file: URL) throws {
             let handle = try FileHandle(forReadingFrom: file)

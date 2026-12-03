@@ -44,7 +44,7 @@ struct ReproduceCommand: AsyncParsableCommand {
 
         guard let point = loadedPlan.mutations.first(where: { $0.id == id }) else {
             // v0.5 Stable Contracts: diagnostics go to stderr, not stdout.
-            FileHandle.standardError.write(Data("No mutation \(id) in \(plan).\n".utf8))
+            StderrDiagnostics.note("No mutation \(id) in \(plan).")
             throw ExitCode(MutantKitExit.operationalError)
         }
 

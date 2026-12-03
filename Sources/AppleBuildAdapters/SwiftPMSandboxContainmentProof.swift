@@ -1,4 +1,5 @@
 import MutationExecution
+import MutationModel
 
 /// The containment proof for SwiftPM projects: SwiftPM evaluates the
 /// sandbox's own manifests, and every local package they load must be a copy
@@ -16,7 +17,7 @@ public struct SwiftPMSandboxContainmentProof: SandboxContainmentProving {
     ///   the sandbox workspace, or `nil` when the package is the workspace.
     public init(
         projectPath: String?,
-        timeoutSeconds: Double = 60,
+        timeoutSeconds: Double = ToolBudgets.boundedToolSeconds,
         manifestDumps: SwiftPMManifestDumps = SwiftPMManifestDumps()
     ) {
         proof = LocalPackageContainmentProof(

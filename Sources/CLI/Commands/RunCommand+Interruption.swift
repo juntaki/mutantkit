@@ -1,4 +1,6 @@
+import ArgumentParser
 import Foundation
+import MutationExecution
 import MutationModel
 
 /// Turns SIGINT/SIGTERM/SIGHUP into a `RunStopRequest` for the lifetime of a
@@ -11,12 +13,17 @@ import MutationModel
 /// 3. third signal: exit immediately. Nothing is lost by this — every finished
 ///    mutant was already flushed to the checkpoint when it completed.
 ///
+/// A strategy that does not checkpoint per mutant has no graceful stage (nothing
+/// finished could be kept, and it would only wait on a long build or coverage pass):
+/// its first signal goes straight to step 2.
+///
 /// The decision logic lives in `handle(signalName:)` so tests drive it
 /// directly instead of signalling the test process.
 final class RunSignalHandler: @unchecked Sendable {
     static let handledSignals: [Int32] = [SIGINT, SIGTERM, SIGHUP]
 
     private let stop: RunStopRequest
+    private let hasGracefulStage: Bool
     private let onForce: @Sendable () -> Void
     private let onAbort: @Sendable () -> Void
     private let log: @Sendable (String) -> Void
@@ -25,11 +32,13 @@ final class RunSignalHandler: @unchecked Sendable {
 
     init(
         stop: RunStopRequest,
+        hasGracefulStage: Bool = true,
         onForce: @escaping @Sendable () -> Void,
         onAbort: @escaping @Sendable () -> Void = { _exit(MutantKitExit.interrupted) },
-        log: @escaping @Sendable (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }
+        log: @escaping @Sendable (String) -> Void = { StderrDiagnostics.write($0) }
     ) {
         self.stop = stop
+        self.hasGracefulStage = hasGracefulStage
         self.onForce = onForce
         self.onAbort = onAbort
         self.log = log
@@ -65,7 +74,9 @@ final class RunSignalHandler: @unchecked Sendable {
     }
 
     func handle(signalName: String) {
-        switch stop.request(signal: signalName) {
+        var phase = stop.request(signal: signalName)
+        if phase == .graceful, !hasGracefulStage { phase = stop.request(signal: signalName) }
+        switch phase {
         case .running:
             break
         case .graceful:
@@ -75,7 +86,7 @@ final class RunSignalHandler: @unchecked Sendable {
             log("\n\(signalName): terminating in-flight work. Signal again to exit immediately.\n")
             onForce()
         case .abort:
-            log("\n\(signalName): exiting immediately. Finished mutants are already in the checkpoint.\n")
+            log("\n\(signalName): exiting immediately. Whatever finished is already saved.\n")
             onAbort()
         }
     }
@@ -83,18 +94,32 @@ final class RunSignalHandler: @unchecked Sendable {
 
 extension RunCommand {
     /// Runs `body` in its own task so a forced stop can cancel it, with
-    /// `stop`'s signal handling installed for exactly that long. With no
-    /// `stop` (strategies that do not honour one) signals keep their default
-    /// behaviour.
+    /// `stop`'s signal handling installed for exactly that long. A forced stop
+    /// that ends the run in an error is an interruption, not a failure.
     static func withInterruptHandling(
-        stop: RunStopRequest?, body: @escaping @Sendable () async throws -> RunReport
+        stop: RunStopRequest, hasGracefulStage: Bool = true, body: @escaping @Sendable () async throws -> RunReport
     ) async throws -> RunReport {
-        guard let stop else { return try await body() }
         let work = Task { try await body() }
-        let handler = RunSignalHandler(stop: stop, onForce: { work.cancel() })
+        let handler = RunSignalHandler(stop: stop, hasGracefulStage: hasGracefulStage, onForce: { work.cancel() })
         handler.start()
         defer { handler.finish() }
-        return try await work.value
+        do {
+            return try await work.value
+        } catch where stop.isForced && !(error is RunAbortedError) {
+            // Whatever the cancellation surfaced as (a planning step may have caught it first), a forced
+            // stop is an interruption; an unverified cleanup still outranks it.
+            print("\n" + cancelledSummary(signalName: stop.signalName, checkpointed: hasGracefulStage))
+            throw ExitCode(MutantKitExit.interrupted)
+        }
+    }
+
+    /// What to tell the user when a forced stop cancelled a run that has no report to write: the
+    /// strategy keeps no per-mutant checkpoint, so nothing it had started is kept.
+    static func cancelledSummary(signalName: String?, checkpointed: Bool) -> String {
+        let head = "Interrupted (\(signalName ?? "signal")): the run was cancelled and its in-flight work terminated; "
+        return head + (checkpointed
+            ? "mutants that finished are in the checkpoint. Run the same command to resume."
+            : "nothing was recorded. Run the command again to start over.")
     }
 
     /// Quotes an argument only when a shell would otherwise split or expand it.

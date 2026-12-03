@@ -1,4 +1,4 @@
-import AppleBuildAdapters
+@testable import AppleBuildAdapters
 import Foundation
 import MutationExecution
 import MutationModel
@@ -61,7 +61,7 @@ struct SwiftPackageMacOSSchemataAdapterAcceptanceTests {
             chunk, sources: [SchemataSourceFile(relativePath: Self.libraryRelativePath, contents: Self.librarySource)]
         )
 
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-adapter-conformance-spike-\(UUID().uuidString)")
         let librarySourcesDirectory = directory.appendingPathComponent("Sources/AdapterConformanceLib")
         let testSourcesDirectory = directory.appendingPathComponent("Tests/AdapterConformanceLibTests")
@@ -114,7 +114,7 @@ struct SwiftPackageMacOSSchemataAdapterAcceptanceTests {
         )
         #expect(unmutated.status == .passed, "no requested token must behave exactly like the original program: \(unmutated.diagnosis)")
 
-        let transcriptPath = FileManager.default.temporaryDirectory.appendingPathComponent("transcript-\(UUID().uuidString).bin")
+        let transcriptPath = TestTemp.root.appendingPathComponent("transcript-\(UUID().uuidString).bin")
         defer { try? FileManager.default.removeItem(at: transcriptPath) }
         let runID = RunID()
 
@@ -150,9 +150,36 @@ struct SwiftPackageMacOSSchemataAdapterAcceptanceTests {
         #expect(hit.compilationUnitID == compilationUnitID)
     }
 
+    @Test("buildSchemataChunk goes through the shared module cache exactly when sharedModuleCache is on, keeping the runtime link")
+    func buildSchemataChunkUsesSharedModuleCacheOnlyWhenEnabled() async throws {
+        let (directory, program) = try stageUnawareLibraryWithTests()
+        let scratchRoot = TestTemp.root
+            .appendingPathComponent("mutantkit-schemata-smc-scratch-\(UUID().uuidString)")
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            try? FileManager.default.removeItem(at: scratchRoot)
+        }
+        let workspaces = try WorkspaceManager(projectRoot: directory, scratchRoot: scratchRoot)
+        let located = try SchemataRuntimeLibraryLocator.locate(for: .host)
+
+        for (id, shared) in [("off", false), ("on", true)] {
+            let sandbox = try await workspaces.createSandbox(id: id).workspaceRoot
+            try FileManager.default.removeItem(at: sandbox)
+            try FileManager.default.copyItem(at: directory, to: sandbox)
+            let adapter = SwiftPackageMacOSAdapter(configuration: Configuration(execution: ExecutionSettings(sharedModuleCache: shared)))
+            let artifact = try await adapter.buildSchemataChunk(loweredSources: program.loweredSources, in: sandbox)
+            let arguments = artifact.command.arguments
+            #expect(arguments.contains("-module-cache-path") == shared, "sharedModuleCache=\(shared) must \(shared ? "" : "not ")reach the chunk build")
+            let base = adapter.buildArguments(extraArguments: SwiftPMLinkerInjector.extraArguments(archivePath: located.archivePath))
+            #expect(arguments.starts(with: base), "the runtime archive link must be kept, in the same position")
+            if !shared { #expect(arguments == base, "off must be exactly the old command") }
+            #expect(artifact.productHash != nil)
+        }
+    }
+
     @Test("buildSchemataChunk refuses a lowered source whose relative path resolves outside the workspace")
     func buildSchemataChunkRejectsPathTraversal() async throws {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-adapter-conformance-traversal-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -172,9 +199,9 @@ struct SwiftPackageMacOSSchemataAdapterAcceptanceTests {
     /// (a pure string comparison on the unresolved path) cannot detect.
     @Test("buildSchemataChunk refuses a lowered source reached through a symlinked intermediate directory")
     func buildSchemataChunkRejectsSymlinkEscape() async throws {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-adapter-conformance-symlink-\(UUID().uuidString)")
-        let outside = FileManager.default.temporaryDirectory
+        let outside = TestTemp.root
             .appendingPathComponent("mutantkit-adapter-conformance-symlink-target-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)

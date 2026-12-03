@@ -61,7 +61,7 @@ struct SchemataSwiftPMRuntimeAcceptanceTests {
         let entry = try #require(program.entries.first)
         let token = try #require(entry.selectorToken)
 
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-schemata-runtime-spike-\(UUID().uuidString)")
         let sourcesDirectory = directory.appendingPathComponent("Sources/SchemataRuntimeSpike")
         try FileManager.default.createDirectory(at: sourcesDirectory, withIntermediateDirectories: true)
@@ -144,7 +144,7 @@ struct SchemataSwiftPMRuntimeAcceptanceTests {
         #expect(unmutated.output.contains("ORIGINAL"), "no requested token must behave exactly like the original program")
         #expect(!unmutated.output.contains("MUTATED"))
 
-        let transcriptPath = FileManager.default.temporaryDirectory.appendingPathComponent("transcript-\(UUID().uuidString).bin")
+        let transcriptPath = TestTemp.root.appendingPathComponent("transcript-\(UUID().uuidString).bin")
         defer { try? FileManager.default.removeItem(at: transcriptPath) }
 
         let mutated = try runSpikeExecutable(at: directory, environment: [
@@ -206,7 +206,7 @@ struct SchemataSwiftPMRuntimeAcceptanceTests {
 
         try buildSpikePackage(at: directory)
 
-        let transcriptPath = FileManager.default.temporaryDirectory.appendingPathComponent("transcript-\(UUID().uuidString).bin")
+        let transcriptPath = TestTemp.root.appendingPathComponent("transcript-\(UUID().uuidString).bin")
         defer { try? FileManager.default.removeItem(at: transcriptPath) }
 
         let firstRunID = RunID()
@@ -310,7 +310,7 @@ struct SchemataSwiftPMRuntimeAcceptanceTests {
         let mainToken = try #require(mainEntry.selectorToken)
         let helperToken = try #require(helperEntry.selectorToken)
 
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-schemata-multifile-spike-\(UUID().uuidString)")
         let sourcesDirectory = directory.appendingPathComponent("Sources/SchemataRuntimeSpike")
         try FileManager.default.createDirectory(at: sourcesDirectory, withIntermediateDirectories: true)

@@ -31,7 +31,7 @@ struct BaselineControlProductsLayoutTests {
     }
 
     private func controlClone(layout: String) async throws -> (clone: URL, cleanup: [URL]) {
-        let temp = FileManager.default.temporaryDirectory
+        let temp = TestTemp.root
         let projectRoot = temp.appendingPathComponent("mk-bc-project-\(UUID().uuidString)")
         let scratchRoot = temp.appendingPathComponent("mk-bc-scratch-\(UUID().uuidString)")
         let buildDir = projectRoot.appendingPathComponent(".build")

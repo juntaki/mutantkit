@@ -14,7 +14,7 @@ import Testing
 @Suite("SharedModuleCacheNamespace: run-private ownership, rollover, sweep")
 struct SharedModuleCacheNamespaceTests {
     private static func makeScratchRoot() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("smc-namespace-scratch-\(UUID().uuidString)")
+        let url = TestTemp.root.appendingPathComponent("smc-namespace-scratch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }

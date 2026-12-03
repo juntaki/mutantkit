@@ -141,11 +141,11 @@ enum SwiftPMLiveSourceResolution {
         let resolvedNames = Set(graph.targets.keys)
         let missing = configured.filter { !resolvedNames.contains($0) }
         guard !missing.isEmpty else { return }
-        FileHandle.standardError.write(Data("""
+        StderrDiagnostics.write("""
         warning: tests.targets name(s) not found in this SwiftPM project's build graph: \
         \(missing.joined(separator: ", ")). Check for a typo, or a renamed/removed test \
         target — `mutantkit setup` re-detects this automatically.\n\n
-        """.utf8))
+        """)
     }
 
     /// Where `swift package describe` should actually run, given

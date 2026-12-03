@@ -74,7 +74,7 @@ struct SchemataConfirmationDifferentialAcceptanceTests {
     }
 
     private func stagePackage() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("mutantkit-differential-confirm-\(UUID().uuidString)")
         let librarySourcesDirectory = directory.appendingPathComponent("Sources/ConfirmationDifferentialFixtureLib")
         let testSourcesDirectory = directory.appendingPathComponent("Tests/ConfirmationDifferentialFixtureLibTests")
@@ -159,12 +159,12 @@ struct SchemataConfirmationDifferentialAcceptanceTests {
         )
         #expect(points.count == 1, "expected exactly one candidate")
 
-        let isolatedScratch = FileManager.default.temporaryDirectory
+        let isolatedScratch = TestTemp.root
             .appendingPathComponent("mutantkit-differential-confirm-isolated-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: isolatedScratch, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: isolatedScratch) }
 
-        let schemataScratch = FileManager.default.temporaryDirectory
+        let schemataScratch = TestTemp.root
             .appendingPathComponent("mutantkit-differential-confirm-schemata-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: schemataScratch, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: schemataScratch) }

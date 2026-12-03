@@ -1,5 +1,6 @@
 @testable import AppleBuildAdapters
 import Foundation
+import SwiftPMToolchain
 import Testing
 
 /// An empty report is missing data, not a measurement of zero.
@@ -16,7 +17,7 @@ import Testing
 @Suite("Regression: xunit counts are never fabricated")
 struct XUnitFabricationTests {
     private func write(_ contents: [String: String]) throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("xunit-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for (name, xml) in contents {
@@ -118,7 +119,7 @@ struct XUnitFabricationTests {
 @Suite("Regression: raw executed counts are never collapsed")
 struct XUnitRawExecutedCountTests {
     private func write(_ contents: [String: String]) throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("xunit-raw-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for (name, xml) in contents {
@@ -198,7 +199,7 @@ struct XUnitRawExecutedCountTests {
 @Suite("Regression: Swift Testing executed count never borrows from XCTest's report")
 struct XUnitSwiftTestingExecutedCountTests {
     private func write(_ contents: [String: String]) throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("xunit-swift-testing-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for (name, xml) in contents {

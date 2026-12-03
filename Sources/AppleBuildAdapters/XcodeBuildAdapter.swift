@@ -191,7 +191,7 @@ public struct XcodeBuildAdapter: Sendable {
             kind: kind, container: projectFile, projectRoot: projectRoot,
             configuredDerivedDataPath: configuration.project.derivedDataPath
         )
-        resultReader = XCResultAdapter()
+        resultReader = XCResultAdapter(loadSampler: loadSampler)
         self.simulators = simulators
         self.resolvedDestination = resolvedDestination
         self.workerDevicesByWorkspace = workerDevicesByWorkspace
@@ -205,7 +205,7 @@ public struct XcodeBuildAdapter: Sendable {
         uninstaller = StaleAppUninstaller(processRunner: processRunner)
         invocationService = XCTestInvocationService(
             terminationGracePeriodSeconds: configuration.timeouts.terminationGracePeriodSeconds,
-            resultReader: XCResultAdapter()
+            resultReader: XCResultAdapter(loadSampler: loadSampler)
         )
         leaseCoordinator = SimulatorLeaseCoordinator(simulators: simulators, resolvedDestination: resolvedDestination)
         buildDriver = BuildDriver(
@@ -404,8 +404,15 @@ extension XcodeBuildAdapter: BuildAdapter {
         try await build(in: workspace)
     }
 
+    /// The build must be shown to have compiled the mutated file (`CompiledSourceWitness`): an incremental build
+    /// that skipped it links the previous mutant's object.
     public func buildMutant(_ mutation: AppliedMutation, in workspace: URL) async throws -> BuildArtifact {
-        try await build(in: workspace)
+        let source = workspace.appendingPathComponent(mutation.point.file)
+        let buildRoot = invocationShape.derivedDataPath(in: workspace).appendingPathComponent("Build", isDirectory: true)
+        let before = CompiledSourceWitness.observe(source: source, buildRoot: buildRoot)
+        let artifact = try await build(in: workspace)
+        try CompiledSourceWitness.requireCompiled(source: source, buildRoot: buildRoot, since: before, command: artifact.command)
+        return artifact
     }
 
     /// - Parameter enableCoverage: adds `-enableCodeCoverage YES` to
@@ -643,7 +650,7 @@ extension XcodeBuildAdapter: TestAdapter {
     /// return value is now what a caller must actually act on.
     ///
     /// `report` is a seam, not a production knob: every real caller uses the
-    /// default (a real `FileHandle.standardError.write`), and
+    /// default (a real standard-error write via `StderrDiagnostics`), and
     /// `XcodeBuildAdapterUninstallFailureTests` overrides it to capture
     /// exactly what would have been reported, against a real `simctl`
     /// invocation with a deliberately-invalid device, without needing to
@@ -669,7 +676,7 @@ extension XcodeBuildAdapter: TestAdapter {
     /// calls it directly — see plan §6's design constraint.
     func uninstallStaleApp(
         artifact: BuildArtifact, from lease: SimulatorLease,
-        report: (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }
+        report: (String) -> Void = { StderrDiagnostics.write($0) }
     ) async -> StaleAppUninstallOutcome {
         await uninstaller.uninstall(artifact: artifact, from: lease, report: report)
     }

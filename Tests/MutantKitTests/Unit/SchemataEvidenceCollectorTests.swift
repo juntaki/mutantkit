@@ -159,7 +159,7 @@ struct SchemataEvidenceCollectorTests {
     // MARK: - readTranscript
 
     private func withTranscriptFile<T>(_ contents: Data?, _ body: (URL) throws -> T) rethrows -> T {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("schemata-\(UUID().uuidString).bin")
+        let url = TestTemp.root.appendingPathComponent("schemata-\(UUID().uuidString).bin")
         if let contents {
             try? contents.write(to: url)
         }
@@ -184,7 +184,7 @@ struct SchemataEvidenceCollectorTests {
 
     @Test("readTranscript reports a missing file as an empty transcript, never a fabricated one")
     func readTranscriptReportsMissingFileAsEmpty() throws {
-        let missing = FileManager.default.temporaryDirectory.appendingPathComponent("missing-\(UUID().uuidString).bin")
+        let missing = TestTemp.root.appendingPathComponent("missing-\(UUID().uuidString).bin")
         let decoded = try SchemataEvidenceCollector.readTranscript(at: missing)
         #expect(decoded.records.isEmpty)
     }

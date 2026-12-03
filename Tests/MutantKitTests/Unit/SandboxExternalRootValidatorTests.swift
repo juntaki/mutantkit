@@ -116,7 +116,7 @@ private struct ValidationTree {
     let root: String
 
     init(directories: [String]) throws {
-        let base = FileManager.default.temporaryDirectory
+        let base = TestTemp.root
             .appendingPathComponent(
                 "SandboxExternalRootValidatorTests-\(UUID().uuidString)"
             )

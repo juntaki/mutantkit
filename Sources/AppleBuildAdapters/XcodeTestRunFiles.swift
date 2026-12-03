@@ -35,7 +35,10 @@ enum XCTestRunLocator {
             includingPropertiesForKeys: nil
         )) ?? []
 
-        let found = contents.filter { $0.pathExtension == "xctestrun" }.sorted { $0.path < $1.path }
+        // Our own variants (`writingVariant`) stay behind in a reused build directory; they are not the build's output.
+        let found = contents
+            .filter { $0.pathExtension == "xctestrun" && !$0.lastPathComponent.hasPrefix(variantPrefix) }
+            .sorted { $0.path < $1.path }
 
         switch found.count {
         case 1:
@@ -69,6 +72,8 @@ enum XCTestRunLocator {
             )
         }
     }
+
+    private static let variantPrefix = "variant-"
 
     enum VariantError: Error, CustomStringConvertible {
         case malformed(String)
@@ -129,7 +134,7 @@ enum XCTestRunLocator {
             }
         }
 
-        let variant = base.deletingLastPathComponent().appendingPathComponent("variant-\(UUID().uuidString).xctestrun")
+        let variant = base.deletingLastPathComponent().appendingPathComponent("\(variantPrefix)\(UUID().uuidString).xctestrun")
         // `NSDictionary.write(to:atomically:)` is the non-throwing
         // Objective-C-era API — `try` on it compiles but silently
         // discards a `false` (failure) return, exactly the kind of quiet

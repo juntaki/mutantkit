@@ -118,7 +118,7 @@ struct MutationConfirmationCoordinator: Sendable {
     /// of it: a confirmation is meant to reproduce the original observation,
     /// not test a different, wider or narrower, slice of the suite than the
     /// one that produced the verdict being confirmed.
-    func runMutantTests(
+    func runMutantTestsUnguarded(
         _ point: MutationPoint,
         artifact: BuildArtifact,
         in sandbox: URL,
@@ -243,7 +243,8 @@ struct MutationConfirmationCoordinator: Sendable {
                 RunContainmentMonitor.current?.observe(confirmingRun)
             } else {
                 confirmingRun = try await runMutantTests(
-                    point, artifact: artifact, in: sandbox, timeoutSeconds: timeoutSeconds, selectedTests: selectedTests
+                    point, artifact: artifact, in: sandbox, timeoutSeconds: timeoutSeconds, selectedTests: selectedTests,
+                    narrowedLimitGuard: baseline
                 )
             }
         } catch {
@@ -337,7 +338,7 @@ struct MutationConfirmationCoordinator: Sendable {
                 // `selectedTests`, never recomputed independently or widened
                 // to the whole suite.
                 timeoutSeconds: baseline.timeouts.mutantLimitSeconds(selectedTests: selectedTests),
-                selectedTests: selectedTests
+                selectedTests: selectedTests, narrowedLimitGuard: baseline
             )
         } catch {
             await disposeConfirmationSandbox(sandbox, for: point)
@@ -450,7 +451,7 @@ struct MutationConfirmationCoordinator: Sendable {
                 // `selectedTests`, never recomputed independently or widened
                 // to the whole suite.
                 timeoutSeconds: baseline.timeouts.mutantLimitSeconds(selectedTests: selectedTests),
-                selectedTests: selectedTests
+                selectedTests: selectedTests, narrowedLimitGuard: baseline
             )
         } catch {
             if let innerConfirmationSandbox { try? await workspaces.destroyProductsClone(at: innerConfirmationSandbox) }

@@ -7,7 +7,7 @@ import Testing
 @Suite("Xcode scheme built targets")
 struct XcodeSchemeBuiltTargetsTests {
     private func project(scheme name: String, blueprints: [String]) throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("scheme-\(UUID().uuidString).xcodeproj")
+        let root = TestTemp.root.appendingPathComponent("scheme-\(UUID().uuidString).xcodeproj")
         let schemes = root.appendingPathComponent("xcshareddata/xcschemes")
         try FileManager.default.createDirectory(at: schemes, withIntermediateDirectories: true)
         let references = blueprints.map { "<BuildableReference BlueprintName = \"\($0)\"></BuildableReference>" }.joined()

@@ -165,10 +165,13 @@ struct CallOperandDifferentialTests {
             let source = try #require(program.loweredSources.first)
             let body = source.contents.split(separator: "\n", omittingEmptySubsequences: false)
                 .dropFirst(source.prependedLineCount).joined(separator: "\n")
-            let suffix = try #require(body.range(of: "__mutantkitUnitDescriptor_[0-9a-f]+", options: .regularExpression))
+            // One descriptor per compilation unit: a merged program holds one for each lowerer that rewrote the file.
+            let names = Set(body.matches(of: /__mutantkitUnitDescriptor_[0-9a-f]+/).map { String($0.output) }).sorted()
+            try #require(!names.isEmpty)
+            let declarations = names.map { "nonisolated(unsafe) let \($0): OpaquePointer? = nil" }.joined(separator: "\n")
             let prelude = """
             func __mutantkitIsActiveV3(_ d: OpaquePointer?, _ ns: UInt64, _ i: UInt32) -> Bool { __activeNS == ns && __activeIdx == i }
-            nonisolated(unsafe) let \(body[suffix]): OpaquePointer? = nil
+            \(declarations)
 
             """
             let files = ["Sample.swift": body, "prelude.swift": prelude, "main.swift": Self.mainSource]
@@ -217,7 +220,7 @@ struct CallOperandDifferentialTests {
         let fallenBack = result.schemataPlan.entries.filter { !$0.isEmbedded }
         #expect(fallenBack.isEmpty, "\(fallenBack.map { ($0.mutationID, $0.fallbackReason) })")
 
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemp.root
             .appendingPathComponent("mutantkit-composed-differential-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
 

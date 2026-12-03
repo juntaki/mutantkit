@@ -158,10 +158,13 @@ public struct SchemataMutationRunner: Sendable {
     let schemataTokenBatchSize: Int
     /// Kill baseline controls already run against a built chunk.
     let baselineControls = BaselineControlMemo()
-    /// Counts *chunks*, not mutants: a chunk is this backend's unit of
-    /// build-and-test work, so it is what a human watching the run is
-    /// actually waiting on. The isolated backend counts mutants for the same
-    /// reason — there, one mutant is one build-and-test cycle.
+    /// The run's resolved timeout controller, for the token launches that are not handed one.
+    let resolvedTimeouts = ResolvedTimeoutBox()
+    /// Counts embedded *mutants*, one per entry, as each is finalized
+    /// (`ChunkProgress`). A chunk is the unit of build work, but each of its
+    /// mutants is its own test run, so counting chunks left a one-chunk run
+    /// silent for as long as all its mutants took. The total is
+    /// `SchemataMutationRunner.embeddedEntryCount(programs:)`.
     let progress: MutationModel.ProgressReporter?
 
     /// Where each finalized mutant's raw observations are written when the run
@@ -248,17 +251,23 @@ public struct SchemataMutationRunner: Sendable {
         }
     }
 
+    private func throwIfStopped(_ monitor: RunContainmentMonitor) throws {
+        try monitor.throwIfAborted()
+        try Task.checkCancellation()
+    }
+
     private func runWithinContainmentScope(_ monitor: RunContainmentMonitor) async throws -> Outcome {
         try monitor.throwIfAborted() // a trip before the engine started builds nothing
         let established: BaselineEstablishment
         do {
             established = try await establishBaseline()
         } catch {
-            // An unverified cleanup outranks the baseline's own failure.
-            try monitor.throwIfAborted()
+            // An unverified cleanup outranks the baseline's own failure, and a cancel outranks both.
+            try throwIfStopped(monitor)
             throw error
         }
-        try monitor.throwIfAborted()
+        // A cancelled baseline (the user's signal) ends the run here, not as a baseline diagnosis.
+        try throwIfStopped(monitor)
         let baseline = established.record
         let perTestCoverage = established.perTestCoverage
         let coverage = established.coverage
@@ -330,13 +339,10 @@ public struct SchemataMutationRunner: Sendable {
         // `TimeoutController.mutantLimitSeconds(selectedTests:)` needs the
         // live controller so an entry without a usable selection still falls
         // back to this whole-suite-scaled value, while an entry with a
-        // known, non-empty selection gets the small, fixed 10...30s clamp
-        // instead — see that method's own doc comment.
+        // known, non-empty selection whose tests all have a baseline duration
+        // is bounded from those durations instead — see that method's own doc comment.
 
-        let timeoutController = TimeoutController(settings: timeouts)
-        let resolvedTimeoutController = baseline.testDurationSeconds
-            .map { timeoutController.recordingBaseline(durationSeconds: $0) }
-            ?? timeoutController
+        let resolvedTimeoutController = resolveTimeouts(established, baselineSeconds: baseline.testDurationSeconds)
 
         // Bounded fan-out (mirrors `MutationRunner.evaluate`'s own "one in,
         // one out" `TaskGroup` pattern): at most `workers` chunks in flight
@@ -345,37 +351,46 @@ public struct SchemataMutationRunner: Sendable {
         // today's sequential order — same chunk-start snapshot point, same
         // fold-in point, same `entryOutcomes`/`buildFailureEvents`
         // accumulation order as the old `for program in programs` loop.
+        let split = WorkerSplit(workers: workers, chunks: programs.count)
+        let buildSandboxes = SchemataBuildSandboxPool(namePrefix: "slot-" + ContentHash.shortDigest(of: planID + workUnitID, length: 12))
         let chunkContext = ChunkRunContext(
             timeoutController: resolvedTimeoutController, perTestCoverage: perTestCoverage, coverage: coverage,
-            expectedPlacementsByMutationID: expectedPlacementsByMutationID, tracker: completedPlacements
+            expectedPlacementsByMutationID: expectedPlacementsByMutationID, tracker: completedPlacements, split: split,
+            buildSandboxes: buildSandboxes
         )
         var entryOutcomes: [EntryRunOutcome] = []
         var buildFailureEvents: [SharedChunkBuildFailureEvent] = []
         var infrastructureFallbackEvents: [SchemataInfrastructureFallbackEvent] = []
-        let workerCount = max(1, workers)
 
-        await withTaskGroup(of: ChunkTaskOutcome.self) { group in
-            var remainingPrograms = programs.makeIterator()
+        // Fewer chunks than workers leave the idle workers' cores to the builds that do run.
+        await JobBudget.withConcurrency(split.chunks) {
+            await withTaskGroup(of: ChunkTaskOutcome.self) { group in
+                var remainingPrograms = programs.makeIterator()
 
-            for _ in 0 ..< workerCount {
-                guard let program = remainingPrograms.next() else { break }
-                group.addTask {
-                    await self.runChunkTracked(program, context: chunkContext)
-                }
-            }
-
-            while let result = await group.next() {
-                entryOutcomes.append(contentsOf: result.outcomes)
-                buildFailureEvents.append(contentsOf: result.buildFailureEvents)
-                infrastructureFallbackEvents.append(contentsOf: result.infrastructureFallbackEvents)
-                await progress?.recordCompletion()
-                if let program = remainingPrograms.next() {
+                for _ in 0 ..< split.workers {
+                    guard let program = remainingPrograms.next() else { break }
                     group.addTask {
                         await self.runChunkTracked(program, context: chunkContext)
                     }
                 }
+
+                while let result = await group.next() {
+                    entryOutcomes.append(contentsOf: result.outcomes)
+                    buildFailureEvents.append(contentsOf: result.buildFailureEvents)
+                    infrastructureFallbackEvents.append(contentsOf: result.infrastructureFallbackEvents)
+                    if !Task.isCancelled, let program = remainingPrograms.next() {
+                        group.addTask {
+                            await self.runChunkTracked(program, context: chunkContext)
+                        }
+                    }
+                }
             }
         }
+
+        await buildSandboxes.drain(workspaces: session.workspaces)
+
+        // Chunks cut short by a cancel carry termination artifacts, not verdicts: none of this is a result.
+        try Task.checkCancellation()
 
         // All-or-nothing per MutationID (never per placement): if *any* of
         // a mutation's target placements lacked runtime activation proof,

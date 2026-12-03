@@ -88,6 +88,7 @@ extension MutationRunner {
     }
 
     func buildMutant(_ applied: AppliedMutation, in sandbox: Sandbox, scope: PrepareScope) async -> PrepareBuildStep {
+        await progress?.started(scope.point.id.rawValue)
         let buildStarted = Date()
         do {
             let artifact = try await build.buildMutant(applied, in: sandbox.workspaceRoot)

@@ -73,8 +73,7 @@ struct RunCommand: AsyncParsableCommand {
 
     private func runInContainmentScope() async throws {
         let root = common.resolvedProjectRoot
-        var settings = try ConfigurationLoader.load(explicitPath: common.configPath, projectRoot: root)
-        try overrides.apply(to: &settings)
+        var settings = try loadedSettings(projectRoot: root)
 
         try ConfigurationPreflight.run(settings, projectRoot: root)
 
@@ -83,7 +82,7 @@ struct RunCommand: AsyncParsableCommand {
         let planURL = URL(fileURLWithPath: plan)
         guard FileManager.default.fileExists(atPath: planURL.path) else {
             // v0.5 Stable Contracts: diagnostics go to stderr, not stdout.
-            FileHandle.standardError.write(Data("No plan at \(planURL.path). Run `mutantkit plan` first.\n".utf8))
+            StderrDiagnostics.note("No plan at \(planURL.path). Run `mutantkit plan` first.")
             throw ExitCode(MutantKitExit.operationalError)
         }
         let loadedPlan = try MutationPlan.decode(from: Data(contentsOf: planURL))
@@ -92,7 +91,8 @@ struct RunCommand: AsyncParsableCommand {
 
         var resolution = try await Self.resolveAdapterAndLayout(settings: settings, root: root, runDirectory: runDirectory)
 
-        // The configuration exactly as loaded/overridden, before
+        // The configuration as loaded/overridden (and worker-budgeted: the checkpoint fingerprint includes the
+        // worker counts, so a run capped under one limit and resumed under another re-runs its mutants), before
         // `ExecutionProfileSupport.resolveProfile` (below) may turn
         // `execution.profile: optimized`/`experimental` into concrete
         // field values. `plan.json` was written from *this* shape (`plan`
@@ -149,9 +149,9 @@ struct RunCommand: AsyncParsableCommand {
         }
         if requireHealthyHost, hostOnlyItems.contains(where: { $0.status != .ok }) {
             // v0.5 Stable Contracts: diagnostics go to stderr, not stdout.
-            FileHandle.standardError.write(Data(
-                "Failing closed before the baseline: --require-healthy-host was set and the host does not look healthy.\n".utf8
-            ))
+            StderrDiagnostics.note(
+                "Failing closed before the baseline: --require-healthy-host was set and the host does not look healthy."
+            )
             throw ExitCode(MutantKitExit.operationalError)
         }
 
@@ -198,9 +198,9 @@ struct RunCommand: AsyncParsableCommand {
         }
         if requireHealthyHost, simulatorItems.contains(where: { $0.status != .ok }) {
             // v0.5 Stable Contracts: diagnostics go to stderr, not stdout.
-            FileHandle.standardError.write(Data(
-                "Failing closed before the baseline: --require-healthy-host was set and the host does not look healthy.\n".utf8
-            ))
+            StderrDiagnostics.note(
+                "Failing closed before the baseline: --require-healthy-host was set and the host does not look healthy."
+            )
             throw ExitCode(MutantKitExit.operationalError)
         }
 
@@ -283,6 +283,9 @@ struct RunCommand: AsyncParsableCommand {
     }
 
     private func runAfterSimulatorPoolProvisioned(_ inputs: PostProvisioningInputs) async throws {
+        if inputs.settings.resolved.execution.strategy == .schemata {
+            try Self.requireSchemataRuntime(destination: inputs.resolution.context.resolvedDestination?.destinationArgument)
+        }
         let priorityStoreURL = inputs.runDirectory.appendingPathComponent("test-priority.json")
         let (testAdapter, runnerPriorityStore) = Self.resolveTestAdapter(
             inputs.settings.resolved, base: inputs.resolution.adapter.test, priorityStoreURL: priorityStoreURL
@@ -321,7 +324,7 @@ struct RunCommand: AsyncParsableCommand {
             resolution: resolution, plan: loadedPlan, runDirectory: runDirectory
         )
 
-        let executionContext = await prepareRunExecutionContext(
+        let executionContext = try await prepareRunExecutionContext(
             settings: settings, loadedPlan: loadedPlan, resolution: resolution, inputClosure: inputClosure,
             runDirectory: runDirectory, noResume: noResume
         )
@@ -365,10 +368,11 @@ struct RunCommand: AsyncParsableCommand {
         )
         writeManifest(plan: loadedPlan, context: manifestContext, baselineDuration: 0, to: manifestURL)
 
-        // Only the isolated backend checkpoints per mutant, so only it can stop
-        // gracefully; other strategies keep the default signal behaviour.
+        // Every strategy is cancellable. Only the isolated backend checkpoints per mutant, so only it
+        // has a graceful stage; for the others the first signal cancels (baseline, coverage pass and
+        // chunk builds included) through the supervisor.
         let strategy = settings.resolved.execution.strategy
-        let stop = strategy == .isolated ? RunStopRequest() : nil
+        let stop = RunStopRequest()
         let progress = ProgressReporter(total: loadedPlan.mutations.count, label: "mutants")
         // The run-time identity, derived once and before any work so an encoding failure costs nothing. From the
         // as-configured settings, not `.resolved`: profile resolution decides from this (shard's) plan alone, so two
@@ -397,7 +401,7 @@ struct RunCommand: AsyncParsableCommand {
             // the plan never reaches that portion.
             progress: progress, evidenceArchive: evidenceArchive, stop: stop
         )
-        let executed = try await Self.withInterruptHandling(stop: stop) {
+        let executed = try await Self.withInterruptHandling(stop: stop, hasGracefulStage: strategy == .isolated) {
             try await Self.execute(
                 strategy: strategy, context: engineContext,
                 scope: SchemataScope(invocation: resolution.context, inputClosure: inputClosure, runDirectory: runDirectory),
@@ -461,6 +465,7 @@ struct RunCommand: AsyncParsableCommand {
             throw ExitCode(MutantKitExit.integrityFailure)
         }
         try enforceSchemataQualification(report)
+        try Self.enforceInfrastructurePolicy(report)
         if failOnSurvivors, (report.score?.survived ?? 0) > 0 {
             throw ExitCode(MutantKitExit.survivorsFound)
         }
@@ -470,10 +475,10 @@ struct RunCommand: AsyncParsableCommand {
         guard requireSchemata else { return }
         let problems = SchemataQualification(maximumUnexpectedFallbacks: maxUnexpectedFallbacks).violations(in: report)
         if !problems.isEmpty {
-            FileHandle.standardError.write(Data((
-                "error: --require-schemata: this run is not a valid schemata measurement:\n"
-                    + problems.map { "  - \($0)\n" }.joined()
-            ).utf8))
+            StderrDiagnostics.error(
+                "--require-schemata: this run is not a valid schemata measurement:\n"
+                    + problems.map { "  - \($0)" }.joined(separator: "\n")
+            )
             throw ExitCode(MutantKitExit.qualificationFailed)
         }
     }
@@ -573,13 +578,13 @@ extension RunCommand {
     /// fails closed: the diagnosis goes to stderr and the exit is
     /// `operationalError`, whatever `body` returned or threw.
     static func failClosedOnAbort(
-        stderr: (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) },
+        stderr: (String) -> Void = { StderrDiagnostics.write($0) },
         _ body: () async throws -> Void
     ) async throws {
         do {
             try await RunContainmentMonitor.withRunScope { _ in try await body() }
         } catch let abort as RunAbortedError {
-            stderr("Error: \(abort)\n")
+            stderr("error: \(abort)\n")
             throw ExitCode(MutantKitExit.operationalError)
         }
     }

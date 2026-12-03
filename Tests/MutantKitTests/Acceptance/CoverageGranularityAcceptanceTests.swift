@@ -20,7 +20,8 @@ struct CoverageGranularityAcceptanceTests {
             let adapter = SwiftPackageMacOSAdapter(configuration: configuration)
             let artifact = try await adapter.buildBaseline(in: workspace)
             return try #require(
-                await adapter.measurePerTestCoverage(artifact: artifact, in: workspace, timeoutSeconds: 120),
+                await adapter.measurePerTestCoverage(artifact: artifact, in: workspace, timeoutSeconds: 120, scope: nil,
+                                                     baselineTestDurations: nil),
                 "no attribution under \(granularity)"
             )
         }

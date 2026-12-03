@@ -10,7 +10,7 @@ struct ResultArtifactDigestTests {
     private let plan = makePlan(mutations: [])
 
     private func makeRoot() throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("artifact-digest-\(UUID().uuidString)")
+        let root = TestTemp.root.appendingPathComponent("artifact-digest-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root
     }

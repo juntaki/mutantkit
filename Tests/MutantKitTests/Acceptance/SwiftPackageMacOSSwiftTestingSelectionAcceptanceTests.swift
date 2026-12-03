@@ -59,7 +59,7 @@ struct SwiftPackageMacOSSwiftTestingSelectionAcceptanceTests {
             in: workspace, timeoutSeconds: 60, terminationGracePeriodSeconds: 5
         ).tests ?? []
         let perTestCoverage = await adapter.measurePerTestCoverage(
-            artifact: artifact, in: workspace, timeoutSeconds: 60
+            artifact: artifact, in: workspace, timeoutSeconds: 60, scope: nil, baselineTestDurations: nil
         )
         return Staged(
             workspace: workspace, adapter: adapter, artifact: artifact,
@@ -232,7 +232,7 @@ struct SwiftPackageMacOSSwiftTestingSelectionAcceptanceTests {
         let adapter = SwiftPackageMacOSAdapter(configuration: Configuration())
         let artifact = try await adapter.buildBaseline(in: workspace)
         let perTestCoverage = await adapter.measurePerTestCoverage(
-            artifact: artifact, in: workspace, timeoutSeconds: 60
+            artifact: artifact, in: workspace, timeoutSeconds: 60, scope: nil, baselineTestDurations: nil
         )
         _ = try #require(perTestCoverage, "measurePerTestCoverage produced no attribution at all")
 

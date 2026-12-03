@@ -10,7 +10,7 @@ import Testing
 /// stores back — is covered by `MutationRunnerResultCacheTests`.
 @Suite("Mutation result cache")
 struct MutationResultCacheTests {
-    private let root: URL = FileManager.default.temporaryDirectory
+    private let root: URL = TestTemp.root
         .appendingPathComponent("mutation-result-cache-tests-\(UUID().uuidString)")
     private let planID = "plan-cache-tests"
     private let workUnitID = "plan-cache-tests"
@@ -259,7 +259,7 @@ struct MutationResultCacheTests {
     }
 
     private func makeScratch() -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestTemp.root
             .appendingPathComponent("mutation-result-cache-tests-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

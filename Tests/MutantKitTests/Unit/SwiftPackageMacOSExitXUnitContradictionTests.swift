@@ -52,7 +52,7 @@ struct SwiftPackageMacOSExitXUnitContradictionTests {
     /// `<testcase>` elements containing a `<failure>`, not from the
     /// `failures` attribute alone).
     private func writeXCTestReport(total: Int, failed: Int) throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestTemp.root
             .appendingPathComponent("classify-contradiction-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 

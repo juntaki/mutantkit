@@ -1,5 +1,6 @@
 import Foundation
 import MutationExecution
+import MutationModel
 
 /// Exports coverage against every test bundle, not just the one SwiftPM picks.
 ///
@@ -15,7 +16,7 @@ import MutationExecution
 enum SwiftPMTestBundleCoverageExport {
     static let outputFileName = "mutantkit-all-test-bundles.json"
     private static let profileFileName = "default.profdata"
-    private static let timeoutSeconds: Double = 300
+    private static let timeoutSeconds: Double = ToolBudgets.coverageExportSeconds
 
     /// Every `*.xctest` bundle directly under `productsDirectory`, sorted by path, in three kinds:
     /// bundles whose executable was found; `emptyBundles`, which have no executable at all (no
@@ -68,13 +69,29 @@ enum SwiftPMTestBundleCoverageExport {
     }
 
     /// `xcrun llvm-cov export` arguments with the first bundle as the positional binary and every other as `-object`.
-    static func exportArguments(profileData: URL, executables: [URL]) -> [String] {
+    /// `sources`, when given, are the only files the export reports on: llvm-cov takes them as trailing positionals.
+    /// `-skip-functions`: the reader uses `files[].segments` only (see `LLVMCoverageExporter.exportArguments`).
+    static func exportArguments(profileData: URL, executables: [URL], sources: [URL]? = nil) -> [String] {
         guard let first = executables.first else { return [] }
-        var arguments = ["llvm-cov", "export", "-format=text", "-instr-profile=\(profileData.path)", first.path]
+        var arguments = ["llvm-cov", "export", "-skip-functions", "-format=text", "-instr-profile=\(profileData.path)", first.path]
         for executable in executables.dropFirst() {
             arguments += ["-object", executable.path]
         }
-        return arguments
+        return arguments + (sources ?? []).map(\.path)
+    }
+
+    /// Whether `export` names at least one file. A path filter that matches nothing yields a complete,
+    /// well-formed export with no files at all, indistinguishable from "nothing was executed", so
+    /// it is never accepted as evidence.
+    static func namesAFile(_ export: Data) -> Bool {
+        namesAFile(document: try? JSONSerialization.jsonObject(with: export))
+    }
+
+    /// `namesAFile(_:)` on an export that is already deserialized, so a caller that also reads it parses it once.
+    static func namesAFile(document: Any?) -> Bool {
+        guard let root = document as? [String: Any],
+              let data = root["data"] as? [[String: Any]] else { return false }
+        return data.contains { !(($0["files"] as? [Any]) ?? []).isEmpty }
     }
 
     /// What `refresh` established about the all-bundles export.
@@ -110,8 +127,13 @@ enum SwiftPMTestBundleCoverageExport {
     /// A `.xctest` directory with no executable at all (a leftover of an earlier build) cannot load, so it
     /// ran no test and its code is linked into nothing that ran: leaving it out loses no coverage.
     /// It is reported in the outcome rather than disabling coverage for the whole run.
+    ///
+    /// `sources` restricts the export to those files (the ones a run mutates: nothing else is asked
+    /// about), which spares exporting and reading every other file of the package. An export that
+    /// names none of them is repeated without the restriction: it cannot tell "no bundle links them" from
+    /// "the paths did not match", and the unrestricted export is complete in both cases.
     static func refresh(
-        productsDirectory: URL, codecovDirectory: URL, fileManager: FileManager = .default,
+        productsDirectory: URL, codecovDirectory: URL, sources: [URL]? = nil, fileManager: FileManager = .default,
         run: ExportRunner = defaultExportRunner
     ) async -> Outcome {
         let output = codecovDirectory.appendingPathComponent(outputFileName)
@@ -137,10 +159,18 @@ enum SwiftPMTestBundleCoverageExport {
         }
 
         guard let result = await run(
-            exportArguments(profileData: profile, executables: inventory.executables), productsDirectory
+            exportArguments(profileData: profile, executables: inventory.executables, sources: sources), productsDirectory
         ) else { return .incomplete(reason: "llvm-cov export could not be run") }
         guard result.succeededWithCompleteOutput, !result.standardOutput.isEmpty else {
             return .incomplete(reason: "llvm-cov export failed or its output was incomplete")
+        }
+        if sources != nil, !namesAFile(result.standardOutput) {
+            // No file of the restriction is in any bundle, or the paths did not match: the two look alike, and
+            // an export that names nothing proves neither. The whole export is complete either way.
+            return await refresh(
+                productsDirectory: productsDirectory, codecovDirectory: codecovDirectory, sources: nil,
+                fileManager: fileManager, run: run
+            )
         }
         do { try result.standardOutput.write(to: output) } catch {
             return .incomplete(reason: "the all-bundles export could not be written: \(error)")

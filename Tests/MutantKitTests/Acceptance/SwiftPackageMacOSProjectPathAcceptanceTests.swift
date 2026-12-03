@@ -96,7 +96,7 @@ struct SwiftPackageMacOSProjectPathAcceptanceTests {
     /// package under test, at `project.path` — and `Sibling/`, which it
     /// depends on.
     private static func stage() throws -> URL {
-        let outer = FileManager.default.temporaryDirectory
+        let outer = TestTemp.root
             .appendingPathComponent("mutantkit-acceptance-ProjectPath-\(UUID().uuidString)")
         try write(configuration, to: outer.appendingPathComponent("mutantkit.yml"))
         try write(siblingManifest, to: outer.appendingPathComponent("Sibling/Package.swift"))

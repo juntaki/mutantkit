@@ -1,4 +1,8 @@
-import Darwin
+#if canImport(Darwin)
+    import Darwin
+#else
+    import Glibc
+#endif
 import Foundation
 import MutationModel
 
@@ -8,6 +12,8 @@ public enum WorkspaceError: Error, CustomStringConvertible {
     case sandboxOutsideScratchRoot(path: String, scratchRoot: String)
     case notASandboxContainer(path: String, scratchRoot: String)
     case notAProductsClone(path: String, scratchRoot: String)
+    /// `cloneSandbox` on a volume without a whole-tree clone primitive: a copy is never substituted.
+    case cloneUnsupported(scratchRoot: String)
     case pathOutsideSandbox(path: String, sandbox: String)
     case unreadable(path: String, underlying: String)
     case unwritable(path: String, underlying: String)
@@ -24,6 +30,8 @@ public enum WorkspaceError: Error, CustomStringConvertible {
             "Refusing to delete \(path): it is not a sandbox directly inside the scratch root \(scratchRoot)."
         case let .notAProductsClone(path, scratchRoot):
             "Refusing to delete \(path): it is not a products clone directly inside the scratch root \(scratchRoot)."
+        case let .cloneUnsupported(scratchRoot):
+            "The scratch root \(scratchRoot) cannot clone a directory tree, so a sandbox is not cloned."
         case let .pathOutsideSandbox(path, sandbox):
             "Refusing to touch \(path): it resolves outside the sandbox \(sandbox)."
         case let .unreadable(path, underlying):
@@ -80,6 +88,7 @@ public actor WorkspaceManager {
     let excludes: [String]
     let fileManager = FileManager.default
     private var cloneSupport: Bool?
+    private var treeCloneSupport: Bool?
     /// See `ExecutionSettings.cleanSubtreeCloning`'s doc comment for what
     /// this turns on and why it defaults off.
     private let cleanSubtreeCloning: Bool
@@ -292,7 +301,7 @@ public actor WorkspaceManager {
 
     /// The closure every sandbox of this manager is built from, captured on
     /// first use when none was given.
-    private func capturedClosure() throws -> SandboxInputClosure {
+    func capturedClosure() throws -> SandboxInputClosure {
         if let inputClosure { return inputClosure }
         let captured = try SandboxInputClosure.capture(
             layout: layout, excludes: excludes, scratchRoots: [scratchRoot]
@@ -546,6 +555,14 @@ public actor WorkspaceManager {
         return supported
     }
 
+    /// Whether `cloneSandbox` can clone a whole tree here (`clonefile` on macOS, a real `FICLONE` on Linux): probed.
+    public func supportsTreeClone() -> Bool {
+        if let known = treeCloneSupport { return known }
+        let supported = WorkspaceTreeClone.probe(at: scratchRoot, fileManager: fileManager)
+        treeCloneSupport = supported
+        return supported
+    }
+
     /// The real `clonefile(2)` probe `supportsAPFSClone()` runs against
     /// this manager's own `scratchRoot`, pulled out as a reusable,
     /// side-effect-scoped-to-`directory` function so a caller with no
@@ -682,7 +699,7 @@ public actor WorkspaceManager {
         try removeIfPresent(destination)
         if supportsAPFSClone(), Self.clone(source, to: destination) { return }
         do {
-            try fileManager.copyItem(at: source, to: destination)
+            try copyKeepingModificationDates(from: source, to: destination)
         } catch {
             throw WorkspaceError.unwritable(path: destination.path, underlying: error.localizedDescription)
         }
@@ -690,8 +707,13 @@ public actor WorkspaceManager {
 
     /// Puts `source`'s contents at `destination` by the cheapest means available.
     nonisolated static func clone(_ source: URL, to destination: URL) -> Bool {
-        // CLONE_NOFOLLOW keeps a symlink a symlink rather than cloning its target.
-        clonefile(source.path, destination.path, UInt32(CLONE_NOFOLLOW)) == 0
+        #if canImport(Darwin)
+            // CLONE_NOFOLLOW keeps a symlink a symlink rather than cloning its target.
+            return clonefile(source.path, destination.path, UInt32(CLONE_NOFOLLOW)) == 0
+        #else
+            // No whole-tree clone primitive: every caller falls back to an entry-by-entry copy.
+            return false
+        #endif
     }
 
     private func recreateSymbolicLink(to destination: URL, target: String) throws {
@@ -749,6 +771,10 @@ extension WorkspaceManager {
         // scratch root. Following a symlink here would make the prune below,
         // and every copy after it, act on whatever the link points at.
         try requireRealContainer(container, beforeCreation: true)
+        // A container a killed run left locked (`SchemataWorkspaceLock`) is writable again before it is reused.
+        if fileManager.fileExists(atPath: container.path), !fileManager.isWritableFile(atPath: container.path) {
+            SchemataWorkspaceLock.unlockWithoutRecord(container)
+        }
         try createDirectory(container)
         try requireRealContainer(container, beforeCreation: false)
         if !layout.externalRoots.isEmpty {
@@ -934,5 +960,41 @@ extension WorkspaceManager {
                 throw WorkspaceError.unwritable(path: entry.path, underlying: error.localizedDescription)
             }
         }
+    }
+}
+
+// MARK: - Cloning a built sandbox
+
+public extension WorkspaceManager {
+    /// A copy-on-write clone of a built sandbox's whole container under its own `id`: same layout, same relative
+    /// paths, build state included, nothing shared afterwards. The unit schemata entry lanes run in, so one chunk
+    /// build serves several concurrent test runs and a run's side effects stay in its own clone.
+    ///
+    /// Whole-tree clone only (`clonefile(2)`; on Linux a per-file `FICLONE`). Where it is unavailable this throws
+    /// `cloneUnsupported`; a plain copy of a build directory costs more than the parallelism saves, so none is
+    /// substituted. An existing container under `id` is replaced, which is how a lane is reset after a timeout.
+    func cloneSandbox(_ source: Sandbox, id: String) async throws -> Sandbox {
+        guard !id.isEmpty, !id.contains("/"), id != ".", id != ".." else {
+            throw WorkspaceError.invalidSandboxID(id)
+        }
+        let origin = source.containerRoot.resolvingSymlinksInPath().standardizedFileURL
+        guard origin.deletingLastPathComponent().path == scratchRoot.path, origin.lastPathComponent.hasPrefix("sbx_") else {
+            throw WorkspaceError.notASandboxContainer(path: origin.path, scratchRoot: scratchRoot.path)
+        }
+        let container = scratchRoot
+            .appendingPathComponent(Self.directoryName(for: id), isDirectory: true)
+            .standardizedFileURL
+        guard container.path.hasPrefix(scratchRoot.path + "/"), container != origin else {
+            throw WorkspaceError.sandboxOutsideScratchRoot(path: container.path, scratchRoot: scratchRoot.path)
+        }
+        guard supportsTreeClone() else { throw WorkspaceError.cloneUnsupported(scratchRoot: scratchRoot.path) }
+        try removeIfPresent(container)
+        guard WorkspaceTreeClone.clone(origin, to: container) else {
+            // A finished read-only directory in the half-built tree would make its removal fail silently.
+            SchemataWorkspaceLock.unlockWithoutRecord(container)
+            try? removeIfPresent(container)
+            throw WorkspaceError.unwritable(path: container.path, underlying: "tree clone failed")
+        }
+        return layout.sandbox(containerRoot: container)
     }
 }

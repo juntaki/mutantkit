@@ -25,6 +25,10 @@ public struct CISummaryReporter: Reporter {
             )
         }
 
+        if let headline = InfrastructureResultPolicy(report: report).headline {
+            let alert = InfrastructureResultPolicy(report: report).exceedsThreshold ? "CAUTION" : "NOTE"
+            out.append("> [!\(alert)]\n> **Infrastructure:** \(headline)")
+        }
         out.append(scoreSection(report))
         out.append(outcomeTable(report))
         out.append(excludedSection(report))

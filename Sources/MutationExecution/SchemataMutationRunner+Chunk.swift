@@ -45,16 +45,27 @@ extension SchemataMutationRunner {
         context: ChunkRunContext
     ) async -> ChunkRunResult {
         let embeddedEntries = program.entries.filter(\.isEmbedded)
-        guard !embeddedEntries.isEmpty else { return .empty }
+        guard !embeddedEntries.isEmpty, !Task.isCancelled else { return .empty }
         // A chunk that starts after the run began aborting on an unverified
         // cleanup builds and runs nothing. `run()` throws, so this is never
         // reported.
         guard RunContainmentMonitor.current?.isAborted != true else { return .empty }
 
+        // A chunk whose every entry the baseline coverage proves never executed has nothing to build or run: each entry
+        // settles as `prepareDispatch` settles it (the same `.knownUncovered` fallback, so isolated mode scores the
+        // identical `noCoverage` verdict), and the chunk build, receipt and entry loop would only precede that.
+        if embeddedEntries.allSatisfy({ isKnownUncovered($0, coverage: context.coverage) }) {
+            return ChunkRunResult(
+                outcomes: embeddedEntries.map { .isolatedFallback(mutationID: $0.mutationID, reason: .knownUncovered) },
+                buildFailureEvents: [], infrastructureFallbackEvents: []
+            )
+        }
+
+        let slot: SchemataBuildSlot
         let sandbox: Sandbox
         do {
             let sandboxCreateStart = GateTimingRecorder.shared.now()
-            sandbox = try await session.workspaces.createSandbox(id: program.chunkID)
+            (slot, sandbox) = try await leaseBuildSandbox(context: context)
             await GateTimingRecorder.shared.record("chunk.sandboxCreate", chunkID: program.chunkID, start: sandboxCreateStart)
         } catch {
             let outcomes = embeddedEntries.compactMap {
@@ -65,28 +76,99 @@ extension SchemataMutationRunner {
         // Another chunk may have tripped the monitor while this one was
         // creating its sandbox.
         guard RunContainmentMonitor.current?.isAborted != true else {
-            try? await session.workspaces.destroySandbox(sandbox)
+            await release(slot, tainted: true)
             return .empty
         }
 
         let result = await runChunk(
-            program, entries: embeddedEntries, in: sandbox, context: context
+            program, entries: embeddedEntries, in: sandbox, slot: slot, context: context
         )
-        try? await session.workspaces.destroySandbox(sandbox)
-        return result
+        // A cancelled or aborting chunk may have left a process or a half-written product in the sandbox.
+        await release(slot, tainted: Task.isCancelled || RunContainmentMonitor.current?.isAborted == true)
+        return await rerunningPerLowererIfMergedBuildFailed(
+            result, program: program, embeddedEntries: embeddedEntries, context: context
+        )
+    }
+
+    /// A pool slot and its sandbox, materialized for a new chunk. A warm sandbox that cannot be refreshed (a test left
+    /// a read-only directory in it, say) is destroyed and replaced by a cold one, once; a cold failure is final.
+    private func leaseBuildSandbox(context: ChunkRunContext) async throws -> (SchemataBuildSlot, Sandbox) {
+        let key = SchemataBuildSandboxPool.Key(
+            toolchainHash: toolchainHash, buildArgumentsHash: buildArgumentsHash,
+            inputClosureDigest: try await session.workspaces.inputClosureDigest()
+        )
+        while true {
+            let lease = try await context.buildSandboxes.lease(key: key, workspaces: session.workspaces)
+            let slot = SchemataBuildSlot(lease: lease, pool: context.buildSandboxes)
+            do {
+                let sandbox = try await session.workspaces.createSandbox(id: lease.id)
+                if lease.isWarm { try await session.workspaces.discardRunResidue(in: sandbox) }
+                return (slot, sandbox)
+            } catch {
+                await release(slot, tainted: true)
+                if !lease.isWarm { throw error }
+            }
+        }
+    }
+
+    /// Hands the slot back to the pool; a tainted one is destroyed there, so the next chunk builds cold.
+    private func release(_ slot: SchemataBuildSlot, tainted: Bool) async {
+        if tainted { await slot.pool.taint(slot.lease) }
+        await slot.pool.release(slot.lease, workspaces: session.workspaces)
+    }
+
+    /// A program that lowers several lowerers' points into one build and did not compile as a whole proves nothing
+    /// about any one lowerer's own points (that is what a shared chunk build failure always meant), so the same
+    /// mutations are run as the per-lowerer programs they were before programs were merged, each in a fresh sandbox
+    /// with its own build. Only a failure of the whole chunk's first build qualifies: a chunk that built and ran, or
+    /// failed for any other reason, is returned as it is. The per-lowerer programs are never merged again.
+    private func rerunningPerLowererIfMergedBuildFailed(
+        _ result: ChunkRunResult, program: SchemataProgram, embeddedEntries: [SchemataPlanEntry], context: ChunkRunContext
+    ) async -> ChunkRunResult {
+        guard let perLowerer = program.perLowererPrograms,
+              result.buildFailureEvents.count == 1, result.outcomes.count == embeddedEntries.count,
+              result.outcomes.allSatisfy({
+                  if case .isolatedFallback(_, .sharedChunkBuildFailure) = $0 { return true }
+                  return false
+              }),
+              !Task.isCancelled, RunContainmentMonitor.current?.isAborted != true,
+              let programs = try? perLowerer()
+        else { return result }
+        StderrDiagnostics.note(
+            "schemata: the merged chunk \(program.chunkID.prefix(12)) did not build; running its \(programs.count) per-lowerer chunks instead"
+        )
+        var outcomes: [EntryRunOutcome] = []
+        var buildFailureEvents: [SharedChunkBuildFailureEvent] = []
+        var infrastructureFallbackEvents: [SchemataInfrastructureFallbackEvent] = []
+        for each in programs {
+            if Task.isCancelled { break }
+            let rerun = await runChunk(each, context: context)
+            outcomes.append(contentsOf: rerun.outcomes)
+            buildFailureEvents.append(contentsOf: rerun.buildFailureEvents)
+            infrastructureFallbackEvents.append(contentsOf: rerun.infrastructureFallbackEvents)
+        }
+        return ChunkRunResult(
+            outcomes: outcomes, buildFailureEvents: buildFailureEvents, infrastructureFallbackEvents: infrastructureFallbackEvents
+        )
     }
 
     func runChunk(
         _ program: SchemataProgram, entries embeddedEntries: [SchemataPlanEntry], in sandbox: Sandbox,
-        context: ChunkRunContext
+        slot: SchemataBuildSlot, context: ChunkRunContext
     ) async -> ChunkRunResult {
-        switch await prepareChunkState(program: program, entries: embeddedEntries, in: sandbox) {
+        switch await prepareChunkState(program: program, entries: embeddedEntries, in: sandbox, slot: slot) {
         case let .failed(outcomes, buildFailureEvent, infrastructureFallbackEvent):
             return ChunkRunResult(
                 outcomes: outcomes, buildFailureEvents: buildFailureEvent.map { [$0] } ?? [],
                 infrastructureFallbackEvents: infrastructureFallbackEvent.map { [$0] } ?? []
             )
         case let .ready(state):
+            let lanes = await laneCount(entryCount: embeddedEntries.count, context: context)
+            if lanes > 1, let result = await runEntriesInLanes(
+                embeddedEntries, program: program, pristine: state, laneCount: lanes, context: context
+            ) {
+                return result
+            }
             return await runEntries(
                 embeddedEntries, program: program, state: state, context: context
             )
@@ -103,6 +185,8 @@ extension SchemataMutationRunner {
         let container: Sandbox
         let artifact: BuildArtifact
         let receipt: SchemataBuildReceipt?
+        /// The pool slot the chunk's build sandbox belongs to (a lane clone carries its chunk's).
+        let buildSlot: SchemataBuildSlot
         /// The workspace the chunk is built and run in.
         var sandbox: URL {
             container.workspaceRoot
@@ -149,12 +233,23 @@ extension SchemataMutationRunner {
     /// `.buildReceiptUnavailable` isolated fallback — no schemata execution
     /// ever proceeds without a proven receipt.
     private func prepareChunkState(
-        program: SchemataProgram, entries embeddedEntries: [SchemataPlanEntry], in container: Sandbox
+        program: SchemataProgram, entries embeddedEntries: [SchemataPlanEntry], in container: Sandbox, slot: SchemataBuildSlot
+    ) async -> ChunkPreparationOutcome {
+        let outcome = await buildChunkState(program: program, entries: embeddedEntries, in: container, slot: slot)
+        // Any build or receipt failure leaves a build state nothing vouches for: the slot starts cold next time.
+        if case .failed = outcome { await slot.pool.taint(slot.lease) }
+        return outcome
+    }
+
+    private func buildChunkState(
+        program: SchemataProgram, entries embeddedEntries: [SchemataPlanEntry], in container: Sandbox, slot: SchemataBuildSlot
     ) async -> ChunkPreparationOutcome {
         let sandbox = container.workspaceRoot
         let artifact: BuildArtifact
+        let chunkBuildStart = GateTimingRecorder.shared.now()
         do {
             artifact = try await build.buildSchemataChunk(loweredSources: program.loweredSources, in: sandbox)
+            await GateTimingRecorder.shared.record("chunk.build", chunkID: program.chunkID, start: chunkBuildStart)
             // Receipt resolution launches resolver processes, so a chunk
             // build that tripped the run-level abort stops here as an
             // infrastructure failure.
@@ -253,11 +348,13 @@ extension SchemataMutationRunner {
         // covers falls back to isolated mode as a whole, the identical
         // all-or-nothing shape `.sharedChunkBuildFailure` already uses for
         // a genuine compile failure.
+        let receiptStart = GateTimingRecorder.shared.now()
         do {
             let receipt = try await build.resolveSchemataBuildReceipt(
                 for: Array(uniqueRequestsByUnit.values), artifact: artifact, in: sandbox, context: receiptContext
             )
-            return .ready(ChunkExecutionState(container: container, artifact: artifact, receipt: receipt))
+            await GateTimingRecorder.shared.record("chunk.receipt", chunkID: program.chunkID, start: receiptStart)
+            return .ready(ChunkExecutionState(container: container, artifact: artifact, receipt: receipt, buildSlot: slot))
         } catch {
             return .failed(
                 embeddedEntries.map { .isolatedFallback(mutationID: $0.mutationID, reason: .buildReceiptUnavailable) },
@@ -282,9 +379,9 @@ extension SchemataMutationRunner {
     /// question belongs to `MutationVerdictVerifier` alone (fail-closed timeout evidence)
     /// and is never consulted here.
     ///
-    /// Sandbox recreation reuses `program.chunkID` — `WorkspaceManager
+    /// Sandbox recreation reuses the chunk's pool slot id — `WorkspaceManager
     /// .createSandbox(id:)` is deterministic by `id`, so destroy-then-create
-    /// under the same chunk ID always yields the same directory — freshly
+    /// under the same slot id always yields the same directory — freshly
     /// emptied only because the destroy is required to succeed first. The rebuild itself (once a fresh sandbox exists) routes
     /// through the exact same `prepareChunkState` every initial chunk build
     /// already uses, so a mid-chunk recovery rebuild failure is handled by
@@ -302,12 +399,13 @@ extension SchemataMutationRunner {
                 infrastructureFailureResult(for: $0, reason: "not rebuilt: the run is aborting (\(abort))")
             }.map(EntryRunOutcome.verified))
         }
-        // `createSandbox` reuses this chunk ID's directory without emptying it, so a failed destroy would leave
+        // `createSandbox` reuses this slot's directory without emptying it, so a failed destroy would leave
         // the timed-out process's residue under the "fresh" sandbox. Fail closed exactly like a recreation
         // failure: no rebuild, nothing further runs.
         do {
             try await session.workspaces.destroySandbox(state.container)
         } catch {
+            await state.buildSlot.pool.taint(state.buildSlot.lease)
             return .failed(remainingEntries.compactMap {
                 infrastructureFailureResult(for: $0, reason: "the timed-out chunk sandbox could not be destroyed: \(error)")
             }.map(EntryRunOutcome.verified))
@@ -315,14 +413,15 @@ extension SchemataMutationRunner {
         let sandbox: Sandbox
         do {
             let sandboxCreateStart = GateTimingRecorder.shared.now()
-            sandbox = try await session.workspaces.createSandbox(id: program.chunkID)
+            sandbox = try await session.workspaces.createSandbox(id: state.buildSlot.lease.id)
             await GateTimingRecorder.shared.record("chunk.sandboxCreate", chunkID: program.chunkID, start: sandboxCreateStart)
         } catch {
+            await state.buildSlot.pool.taint(state.buildSlot.lease)
             return .failed(remainingEntries.compactMap {
                 infrastructureFailureResult(for: $0, reason: "the recovery sandbox could not be recreated: \(error)")
             }.map(EntryRunOutcome.verified))
         }
-        return await prepareChunkState(program: program, entries: remainingEntries, in: sandbox)
+        return await prepareChunkState(program: program, entries: remainingEntries, in: sandbox, slot: state.buildSlot)
     }
 
     /// The same derivation `runChunk`'s build-receipt resolution and the
@@ -396,9 +495,7 @@ extension SchemataMutationRunner {
         } catch {
             let diagnosis = "evidence archive write failed for \(observations.plannedMutation.mutationID): \(error)"
             if evidenceArchive.noteWriteFailure(diagnosis) {
-                FileHandle.standardError.write(
-                    Data("warning: \(diagnosis) (further archive write failures are counted, not repeated)\n".utf8)
-                )
+                StderrDiagnostics.warning("\(diagnosis) (further archive write failures are counted, not repeated)")
             }
         }
     }

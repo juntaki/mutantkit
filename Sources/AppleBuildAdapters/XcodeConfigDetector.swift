@@ -1,5 +1,8 @@
 import Foundation
 import MutationModel
+#if canImport(FoundationXML)
+    import FoundationXML
+#endif
 
 /// Real auto-detection of an Xcode project/workspace's scheme, test
 /// target(s), and a usable simulator destination — the pieces `mutantkit

@@ -129,12 +129,13 @@ public enum SchemataChunkPlanner {
         targetInfo: [String: [SchemataTargetInfo]],
         backend: SchemataBackendInfo,
         maxChunkSize: Int = 200,
-        filesOutsideBuild: [String: String] = [:]
+        filesOutsideBuild: [String: String] = [:],
+        mergeLowerers: Bool = true
     ) throws -> SchemataChunkPlanResult {
         guard maxChunkSize > 0 else { throw SchemataChunkPlanningError.invalidMaxChunkSize(maxChunkSize) }
         let classified = try classify(
             mutationPlan: mutationPlan, registry: registry, sources: sources, targetInfo: targetInfo,
-            filesOutsideBuild: filesOutsideBuild
+            filesOutsideBuild: filesOutsideBuild, mergeLowerers: mergeLowerers
         )
         // One file can belong to more than one target (see
         // `SchemataUnsupportedReason.multipleTargetsNotYetSupported`) —
@@ -156,7 +157,6 @@ public enum SchemataChunkPlanner {
         var recoveredFallbackEntries: [SchemataPlanEntry] = []
         for key in classified.groups.keys.sorted(by: Self.orderGroupKeys) {
             let points = classified.groups[key]!.sorted { $0.id < $1.id }
-            let lowerer = classified.lowererByID[key.lowererID]!
             let targetInfoForKey = SchemataTargetInfo(
                 projectIdentity: key.projectIdentity, target: key.target, module: key.module, product: key.product
             )
@@ -172,28 +172,13 @@ public enum SchemataChunkPlanner {
             // count requires — not one build per mutation.
             for wave in nonOverlappingWaves(points, envelopes: classified.envelopeByMutationID) {
                 for batch in wave.chunked(into: maxChunkSize) {
-                    do {
-                        let program = try lower(batch: batch, key: key, lowerer: lowerer, filesByTarget: filesByTarget, sources: sources)
-                        programs.append(program)
-                        embeddedEntries.append(contentsOf: program.entries)
-                    } catch {
-                        // `analyze()` cleared every point in `batch`
-                        // individually, but `lower()` still failed for the
-                        // batch as a whole — a genuine structural conflict
-                        // `analyze()` cannot see in isolation (an
-                        // unexpected overlap after wave-splitting, a
-                        // namespace derivation failure, or any other
-                        // lowerer-internal error). Recorded as an isolated-
-                        // fallback violation scoped to *this batch's*
-                        // points only: every other batch, wave, and group
-                        // still gets its real chance at schemata embedding.
-                        for point in batch {
-                            recoveredFallbackEntries.append(fallbackEntry(
-                                point: point, info: targetInfoForKey,
-                                reason: .structuralConflict(reason: "batch failed to lower: \(error)")
-                            ))
-                        }
-                    }
+                    let lowered = lowerWithFallbacks(
+                        batch, key: key, classified: classified, filesByTarget: filesByTarget, sources: sources,
+                        info: targetInfoForKey
+                    )
+                    programs.append(contentsOf: lowered.programs)
+                    embeddedEntries.append(contentsOf: lowered.programs.flatMap(\.entries))
+                    recoveredFallbackEntries.append(contentsOf: lowered.fallbackEntries)
                 }
             }
         }
@@ -220,7 +205,7 @@ public enum SchemataChunkPlanner {
         return SchemataChunkPlanResult(schemataPlan: schemataPlan, programs: programs)
     }
 
-    private struct GroupKey: Hashable {
+    struct GroupKey: Hashable {
         let lowererID: String
         let projectIdentity: String
         let target: String
@@ -228,10 +213,39 @@ public enum SchemataChunkPlanner {
         let product: String
     }
 
-    private struct Classification {
+    struct Classification {
+        /// Every unit (file, lowerer) any chunk of a target embeds a point in, by target: the same set for all chunks
+        /// of one target, so each lowers the same descriptor declarations (see `SchemataChunk.declaredUnits`).
+        /// Filled once by `classify`.
+        var declaredUnitsByTarget: [SchemataTargetInfo: [SchemataDeclaredUnit]] = [:]
+
+        func declaredUnits(for key: GroupKey) -> [SchemataDeclaredUnit] {
+            declaredUnitsByTarget[
+                SchemataTargetInfo(projectIdentity: key.projectIdentity, target: key.target, module: key.module, product: key.product)
+            ] ?? []
+        }
+
+        mutating func computeDeclaredUnits() {
+            var unitsByTarget: [SchemataTargetInfo: Set<SchemataDeclaredUnit>] = [:]
+            for (key, points) in groups {
+                let target = SchemataTargetInfo(
+                    projectIdentity: key.projectIdentity, target: key.target, module: key.module, product: key.product
+                )
+                for point in points {
+                    guard let lowerer = lowererByOperatorID[point.operatorID] else { continue }
+                    unitsByTarget[target, default: []].insert(SchemataDeclaredUnit(
+                        path: point.file, lowererID: lowerer.descriptor.lowererID, lowererVersion: lowerer.descriptor.lowererVersion
+                    ))
+                }
+            }
+            declaredUnitsByTarget = unitsByTarget.mapValues { $0.sorted { ($0.path, $0.lowererID) < ($1.path, $1.lowererID) } }
+        }
+
         var fallbackEntries: [SchemataPlanEntry] = []
         var groups: [GroupKey: [MutationPoint]] = [:]
         var lowererByID: [String: any SchemataLowerer] = [:]
+        /// The lowerer that handles each embedded point's operator, for a group whose lowerers are merged.
+        var lowererByOperatorID: [String: any SchemataLowerer] = [:]
         /// Each embedded point's `analyze` rewrite envelope — what the lowerer
         /// will actually rewrite, which can be wider than `utf8Range` (a
         /// logical connector's envelope is its whole `lhs op rhs`).
@@ -243,7 +257,8 @@ public enum SchemataChunkPlanner {
         registry: SchemataLowererRegistry,
         sources: [String: Data],
         targetInfo: [String: [SchemataTargetInfo]],
-        filesOutsideBuild: [String: String]
+        filesOutsideBuild: [String: String],
+        mergeLowerers: Bool
     ) throws -> Classification {
         var result = Classification()
         for point in mutationPlan.mutations {
@@ -307,20 +322,24 @@ public enum SchemataChunkPlanner {
                 // the final `SchemataPlan`.
                 for info in infos {
                     let key = GroupKey(
-                        lowererID: lowerer.descriptor.lowererID, projectIdentity: info.projectIdentity,
+                        lowererID: mergeLowerers ? mergedGroupID(of: lowerer) : lowerer.descriptor.lowererID,
+                        projectIdentity: info.projectIdentity,
                         target: info.target, module: info.module, product: info.product
                     )
                     result.groups[key, default: []].append(point)
                 }
                 result.lowererByID[lowerer.descriptor.lowererID] = lowerer
+                result.lowererByOperatorID[point.operatorID] = lowerer
             }
         }
+        result.computeDeclaredUnits()
         return result
     }
 
-    private static func lower(
+    static func lower(
         batch: [MutationPoint],
         key: GroupKey,
+        declaredUnits: [SchemataDeclaredUnit],
         lowerer: any SchemataLowerer,
         filesByTarget: [SchemataTargetInfo: [String]],
         sources: [String: Data]
@@ -331,7 +350,7 @@ public enum SchemataChunkPlanner {
         let chunkID = deriveChunkID(key: key, points: batch)
         let chunk = SchemataChunk(
             chunkID: chunkID, points: batch, projectIdentity: key.projectIdentity,
-            target: key.target, module: key.module, product: key.product
+            target: key.target, module: key.module, product: key.product, declaredUnits: declaredUnits
         )
 
         var chunkSources: [SchemataSourceFile] = []
@@ -354,7 +373,7 @@ public enum SchemataChunkPlanner {
         }
     }
 
-    private static func fallbackEntry(
+    static func fallbackEntry(
         point: MutationPoint, info: SchemataTargetInfo, reason: SchemataUnsupportedReason
     ) -> SchemataPlanEntry {
         SchemataPlanEntry(
@@ -385,7 +404,7 @@ public enum SchemataChunkPlanner {
     /// collision they are — the same trust-boundary reasoning
     /// `SchemataPlan.schemataPlanID` and `BoolLiteralSchemataLowerer
     /// .sourceEmbeddingID` already apply.
-    private static func deriveChunkID(key: GroupKey, points: [MutationPoint]) -> String {
+    static func deriveChunkID(key: GroupKey, points: [MutationPoint]) -> String {
         let separator = "\u{1F}"
         let header = [key.lowererID, key.projectIdentity, key.target, key.module, key.product]
         let pointIDs = points.map(\.id.rawValue).sorted()

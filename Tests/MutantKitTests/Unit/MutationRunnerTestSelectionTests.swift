@@ -26,7 +26,7 @@ struct MutationRunnerTestSelectionTests {
     private let addTest = TestIdentifier(target: "FakeTests", qualifiedName: "SomeClass/testSomething")
 
     private static func makeTempDir(prefix: String) -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+        TestTemp.root.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
     }
 
     private func writeSingleMutantProject() throws {
@@ -47,6 +47,8 @@ struct MutationRunnerTestSelectionTests {
         confirmCrashKills: Bool = false,
         confirmTimedOutMutants: Bool = false,
         failingTestOverride: String? = nil,
+        baselineDurations: [String: Double]? = nil,
+        earlyAbortSelectedTests: Bool = false,
         mutantSequence: [TestRunStatus]
     ) async throws -> (RunReport, ScriptedSelectiveTestAdapter) {
         try writeSingleMutantProject()
@@ -55,7 +57,8 @@ struct MutationRunnerTestSelectionTests {
             execution: ExecutionSettings(
                 confirmCrashKills: confirmCrashKills,
                 confirmTimedOutMutants: confirmTimedOutMutants,
-                selectCoveringTests: selectCoveringTests
+                selectCoveringTests: selectCoveringTests,
+                earlyAbortSelectedTests: earlyAbortSelectedTests
             )
         )
         let plan = try await MutationPlanner().makePlan(
@@ -73,7 +76,8 @@ struct MutationRunnerTestSelectionTests {
 
         let workspaces = try WorkspaceManager(projectRoot: root, scratchRoot: scratchRoot)
         let adapter = ScriptedSelectiveTestAdapter(
-            mutantSequence: mutantSequence, perTestCoverage: perTestCoverage, failingTestOverride: failingTestOverride
+            mutantSequence: mutantSequence, perTestCoverage: perTestCoverage, failingTestOverride: failingTestOverride,
+            baselineDurations: baselineDurations
         )
         let runner = MutationRunner(
             plan: plan,
@@ -195,6 +199,29 @@ struct MutationRunnerTestSelectionTests {
         #expect(observed >= 60 && observed < 300, "whole-suite limit (60 s allowance plus the measured baseline x3), not a narrower clamp or the 300 s ceiling: \(observed)")
     }
 
+    private static let tenthAndRest = ["FakeTests.SomeClass/testSomething": 0.1, "FakeTests.Other/testOther": 0.9]
+
+    @Test("The baseline's per-test durations bound a narrowed run: the limit is the selection's, not the whole suite's")
+    func narrowedRunUsesItsTestsDurations() async throws {
+        let (_, adapter) = try await run(
+            selectCoveringTests: true, attribution: .some([addTest]), baselineDurations: Self.tenthAndRest,
+            mutantSequence: [.failed]
+        )
+        let observed = try #require(await adapter.recordedTimeoutSeconds.first)
+        // About 1 s of baseline of which 0.1 s is this test: 3*(0.1 + a little) + 60, below the whole-suite 3*1 + 60.
+        #expect(observed >= 60 && observed < 63, "a narrowed limit from the selected test's duration: \(observed)")
+    }
+
+    @Test("A run that executes the selection one test at a time keeps the whole-suite limit")
+    func earlyAbortKeepsTheWholeSuiteLimit() async throws {
+        let (_, adapter) = try await run(
+            selectCoveringTests: true, attribution: .some([addTest]), baselineDurations: Self.tenthAndRest,
+            earlyAbortSelectedTests: true, mutantSequence: [.failed]
+        )
+        let observed = try #require(await adapter.recordedTimeoutSeconds.first)
+        #expect(observed >= 62, "one process per test shares one budget: the whole-suite limit stays: \(observed)")
+    }
+
     @Test("An unknown/unattributed selection keeps today's whole-suite-scaled timeout, completely unchanged")
     func unknownSelectionFallsThroughToWholeSuiteTimeout() async throws {
         let (report, adapter) = try await run(
@@ -265,18 +292,29 @@ private actor ScriptedSelectiveTestAdapter: TestSelecting {
     private(set) var recordedTimeoutSeconds: [Double] = []
     private let failingTestOverride: String?
 
-    init(mutantSequence: [TestRunStatus], perTestCoverage: PerTestCoverageMap?, failingTestOverride: String? = nil) {
+    private let baselineDurations: [String: Double]?
+
+    init(
+        mutantSequence: [TestRunStatus], perTestCoverage: PerTestCoverageMap?, failingTestOverride: String? = nil,
+        baselineDurations: [String: Double]? = nil
+    ) {
+        self.baselineDurations = baselineDurations
         remaining = mutantSequence
         self.perTestCoverage = perTestCoverage
         self.failingTestOverride = failingTestOverride
     }
 
     func runBaseline(_ artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double) async throws -> TestRunResult {
-        Self.result(.passed)
+        // A baseline that takes about as long as its tests' own time, so the limits below are told apart.
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        var result = Self.result(.passed)
+        result.testDurations = baselineDurations
+        return result
     }
 
     func measurePerTestCoverage(
-        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double
+        artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double,
+        scope: Set<String>?, baselineTestDurations: [String: Double]?
     ) async -> PerTestCoverageMap? {
         perTestCoverage
     }

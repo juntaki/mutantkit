@@ -21,7 +21,7 @@ struct ExactEditDeduplicationTests {
     """
 
     private func plan(enable: [String], maxMutants: Int? = nil) async throws -> MutationPlan {
-        let root = FileManager.default.temporaryDirectory
+        let root = TestTemp.root
             .appendingPathComponent("mutantkit-dedup-\(UUID().uuidString)")
         let file = root.appendingPathComponent("Sources/A.swift")
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)

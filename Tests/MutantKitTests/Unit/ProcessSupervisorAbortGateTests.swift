@@ -48,7 +48,7 @@ struct ProcessSupervisorAbortGateTests {
     func simulatorDeleteRunsAfterTheTrip() async throws {
         let launched = LaunchLog()
         let pool = SimulatorPool(
-            workingDirectory: FileManager.default.temporaryDirectory,
+            workingDirectory: TestTemp.root,
             processRunner: { _, arguments, directory, timeout in
                 // A real supervised launch, so the abort gate applies.
                 let result = try await ProcessSupervisor.run(
@@ -73,13 +73,13 @@ struct ProcessSupervisorAbortGateTests {
     }
 
     private static func markerURL() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("mutantkit-abort-gate-\(UUID().uuidString)")
+        TestTemp.root.appendingPathComponent("mutantkit-abort-gate-\(UUID().uuidString)")
     }
 
     private static func touch(_ marker: URL) async throws -> ProcessResult {
         try await ProcessSupervisor.run(
             executable: "/usr/bin/touch", arguments: [marker.path],
-            workingDirectory: FileManager.default.temporaryDirectory, timeoutSeconds: 30
+            workingDirectory: TestTemp.root, timeoutSeconds: 30
         )
     }
 }

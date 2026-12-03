@@ -8,7 +8,7 @@ import Testing
 @Suite("Xcode scheme graph")
 struct XcodeSchemeGraphTests {
     private func tempDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("graph-\(UUID().uuidString)")
+        let url = TestTemp.root.appendingPathComponent("graph-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }

@@ -90,7 +90,7 @@ public enum MutationApplication {
         let applied = try apply(point, to: original)
 
         do {
-            try applied.mutatedSource.write(to: url, options: .atomic)
+            try SourceRewrite.write(applied.mutatedSource, to: url)
         } catch {
             throw ApplicationError.unwritableFile(path: url.path, underlying: error.localizedDescription)
         }

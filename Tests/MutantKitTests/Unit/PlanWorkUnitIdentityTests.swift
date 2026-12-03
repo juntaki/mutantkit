@@ -34,7 +34,7 @@ struct PlanWorkUnitIdentityTests {
     }
 
     private func makeLayout() throws -> Layout {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("work-unit-\(UUID().uuidString)")
+        let dir = TestTemp.root.appendingPathComponent("work-unit-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let pointA = try makeAnchoredPoint(file: "Sources/A.swift")
         let pointB = try makeAnchoredPoint(file: "Sources/B.swift")

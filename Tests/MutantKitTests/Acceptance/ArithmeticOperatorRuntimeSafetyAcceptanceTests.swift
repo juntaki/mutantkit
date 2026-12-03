@@ -28,7 +28,7 @@ struct ArithmeticOperatorRuntimeSafetyAcceptanceTests {
     /// computation: `timeoutSeconds` is chosen generously relative to how
     /// fast the *original*, unmutated program actually finishes below).
     private func terminatesWithinTimeout(_ source: String, timeoutSeconds: Double) throws -> Bool {
-        let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("arith-runtime-\(UUID().uuidString)")
+        let workDir = TestTemp.root.appendingPathComponent("arith-runtime-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDir) }
 
