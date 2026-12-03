@@ -504,6 +504,27 @@ struct SwiftSyntaxVersionPinConsistencyTests {
         )
     }
 
+    /// The Linux test file list and Linux targets are a second hand copy: a stale
+    /// one only fails on the published tree's Linux jobs.
+    @Test("The public overlay manifest builds the same Linux targets as the root one")
+    func overlayManifestAgreesOnTheLinuxBuild() throws {
+        let root = Self.packageResolved.deletingLastPathComponent()
+        let overlay = root.appendingPathComponent("oss-public/Package.swift")
+        guard FileManager.default.fileExists(atPath: overlay.path) else { return }
+
+        let rootSection = try Self.linuxSection(of: root.appendingPathComponent("Package.swift"))
+        let overlaySection = try Self.linuxSection(of: overlay)
+        #expect(rootSection == overlaySection, "copy the Linux section of Package.swift into oss-public/Package.swift")
+    }
+
+    /// From the Linux test source list to the end of the `#if os(Linux)` branch.
+    private static func linuxSection(of manifest: URL) throws -> String {
+        let text = try String(contentsOf: manifest, encoding: .utf8)
+        let start = try #require(text.range(of: "let portableTestSources"))
+        let end = try #require(text.range(of: "\n#else\n", range: start.upperBound ..< text.endIndex))
+        return String(text[start.lowerBound ..< end.lowerBound])
+    }
+
     /// Every `.package(url: "…", from: "…")` line, as `url -> from`.
     /// Deliberately literal: these manifests are hand-written in exactly
     /// this one shape, and a parser general enough for the others would be

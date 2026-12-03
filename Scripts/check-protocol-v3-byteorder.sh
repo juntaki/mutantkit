@@ -14,7 +14,10 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 {
   printf '#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n'
-  sed -n '/^#if defined(__APPLE__)/,/^#endif/p' "$source_file"
+  # Only the conditional block that defines the macros: the source has other `__APPLE__` blocks.
+  awk '/^#if defined\(__APPLE__\)/ { block = ""; inside = 1 }
+       inside { block = block $0 "\n" }
+       inside && /^#endif/ { inside = 0; if (block ~ /MUTANTKIT_V3_HOST_TO_BIG64/) printf "%s", block }' "$source_file"
   cat <<'C'
 int main(void) {
     uint16_t a = MUTANTKIT_V3_HOST_TO_BIG16(0x0102);

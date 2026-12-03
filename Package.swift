@@ -117,6 +117,14 @@ let portableTestSources: [String] = [
     // The SwiftPM acceptance suites (MUTANTKIT_ACCEPTANCE=1): plan and run the real binary on Linux too.
     "Acceptance/AcceptanceRun+DefaultArgumentGenerator.swift",
     "Acceptance/AcceptanceSupport.swift",
+    "Acceptance/LogicalConnectorSchemataIsolatedDifferentialAcceptanceTests.swift",
+    "Acceptance/RelationalOperatorSchemataIsolatedDifferentialAcceptanceTests.swift",
+    "Acceptance/ReturnValueSchemataIsolatedDifferentialAcceptanceTests.swift",
+    "Acceptance/SchemataConfirmationDifferentialAcceptanceTests.swift",
+    "Acceptance/SchemataIsolatedDifferentialAcceptanceTests.swift",
+    "Acceptance/TernaryBranchSwapSchemataIsolatedDifferentialAcceptanceTests.swift",
+    "Acceptance/UnaryNotSchemataIsolatedDifferentialAcceptanceTests.swift",
+    "Acceptance/SchemataSupportedMatrixSwiftPMMacOSAcceptanceTests.swift",
     "Acceptance/SwiftPackageMacOSAcceptanceTests.swift",
     "Acceptance/SwiftPackageMacOSProjectPathAcceptanceTests.swift",
     "Acceptance/SwiftPackageMacOSXCTestXUnitAcceptanceTests.swift",
@@ -149,6 +157,8 @@ let portableTestSources: [String] = [
     "Support/ReadinessHandshake.swift",
     "Support/SubprocessTestGate.swift",
     "Support/TestSupport.swift",
+    "Support/LinuxProcessObserver.swift",
+    "Support/TestTemp.swift",
     "Support/UnverifiedCleanupFixture.swift",
     "Unit/AppleAdapterFactoryHostSupportTests.swift",
     "Unit/ArithmeticOperatorReplacementREDTests.swift",
@@ -174,7 +184,13 @@ let portableTestSources: [String] = [
     "Unit/ForegroundEventReplacementOperatorREDTests.swift",
     "Unit/GlobTests.swift",
     "Unit/ELFCodeHashTests.swift",
+    "Unit/LinuxEntryLanesTests.swift",
     "Unit/ELFImageTests.swift",
+    "Unit/ELFReceiptExtractorTests.swift",
+    "Unit/SchemataMergedChunksTests.swift",
+    "Unit/SchemataRuntimeELFHarnessTests.swift",
+    "Unit/SchemataRuntimeELFIdentityTests.swift",
+    "Unit/SchemataRuntimeLinuxPlatformTests.swift",
     "Unit/HostResourcePreflightTests.swift",
     "Unit/HostToolchainTests.swift",
     "Unit/HitAreaShapeRemovalOperatorREDTests.swift",
@@ -206,7 +222,6 @@ let portableTestSources: [String] = [
     "Unit/ProcessSupervisorSpawnedProcessSignalStateTests.swift",
     "Unit/ProcessSupervisorStallDetectionTests.swift",
     "Unit/ProcessSupervisorZeroBaseReviewFindingsTests.swift",
-    "Unit/ProcessTreeProcFSTests.swift",
     "Unit/ProcessTreeTests.swift",
     "Unit/ProofIdentityTests.swift",
     "Unit/QualityGateSettingsTests.swift",
@@ -221,6 +236,7 @@ let portableTestSources: [String] = [
     "Unit/RunIsolationLockTests.swift",
     "Unit/RuntimeIdentityHashTests.swift",
     "Unit/SchemataBuildReceiptTests.swift",
+    "Unit/SchemataBuildSandboxPoolTests.swift",
     "Unit/SchemataLowererRegistryTests.swift",
     "Unit/SchemataLoweringSharedCoreSourceTests.swift",
     "Unit/SchemataLoweringSharedCoreTests.swift",
@@ -245,14 +261,18 @@ let portableTestSources: [String] = [
 ]
 
 #if os(Linux)
-    let hostProducts: [Product] = []
+    let hostProducts: [Product] = [
+        // The same static archive macOS ships (see the other branch): schemata on Linux links it into a chunk build.
+        .library(name: "MutantKitSchemataRuntime", type: .static, targets: ["MutantKitSchemataRuntimeC"])
+    ]
     let hostTargets: [Target] = [
+        .target(name: "MutantKitSchemataRuntimeC"),
         .testTarget(
             name: "MutantKitTests",
             dependencies: [
                 "MutationModel", "SwiftFrontend", "SwiftCoreOperators",
                 "ApplePlatformOperators", "MutationPlanner", "MutationExecution", "Reporting", "MuterCompatibility",
-                "SwiftPMToolchain", "AppleBuildAdapters", "CLI"
+                "SwiftPMToolchain", "AppleBuildAdapters", "CLI", "MutantKitSchemataRuntimeC"
             ],
             sources: portableTestSources,
             resources: [.copy("Fixtures")]
