@@ -275,17 +275,14 @@ struct MutationConfirmationCoordinator: Sendable {
     ///
     /// Returns both the raw `ConfirmationObservation` (what the verifier
     /// actually judges) and the `CrashConfirmation` display evidence
-    /// (`crashedAgain` computed the identical way the verifier's own
-    /// `confirmCrash` derives it — a real crash, with the identical,
-    /// normalized diagnosis text) — kept in sync deliberately, not by
-    /// sharing code across the module boundary between `MutationExecution`
-    /// and `MutationModel`.
+    /// (`crashedAgain` by `TestRunResult.reproducesCrash`, the verifier's own rule).
     func confirmCrashKill(
         _ point: MutationPoint,
         baseline: MutationRunner.BaselineContext,
         selectedTests: Set<TestIdentifier>?,
-        originalDiagnosis: String
+        original: TestRunResult
     ) async -> (observation: ConfirmationObservation, evidence: CrashConfirmation) {
+        let originalDiagnosis = original.diagnosis
         func unconfirmed(_ diagnosis: String) -> (ConfirmationObservation, CrashConfirmation) {
             (
                 ConfirmationObservation(kind: .crash, run: infrastructureFailureRun(diagnosis), originalDiagnosis: originalDiagnosis),
@@ -347,9 +344,7 @@ struct MutationConfirmationCoordinator: Sendable {
 
         await disposeConfirmationSandbox(sandbox, for: point)
 
-        let normalizedOriginal = originalDiagnosis.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedConfirming = confirmingRun.diagnosis.trimmingCharacters(in: .whitespacesAndNewlines)
-        let crashedAgain = confirmingRun.status == .crashed && normalizedOriginal == normalizedConfirming
+        let crashedAgain = confirmingRun.reproducesCrash(of: original)
 
         return (
             ConfirmationObservation(kind: .crash, run: confirmingRun, originalDiagnosis: originalDiagnosis),
@@ -460,7 +455,8 @@ struct MutationConfirmationCoordinator: Sendable {
         }
 
         let confirmingActivation = MutationEvidenceAssembler.activationEvidence(
-            mutantHash: artifact.productHash, baselineHash: baseline.productHash
+            mutantHash: artifact.productHash, mutantInventory: artifact.productInventory,
+            baselineHash: baseline.productHash, baselineInventory: baseline.productInventory
         )
         let confirmingActivationProven = confirmingActivation?.provesActivation ?? false
         var observations: [ConfirmationObservation] = [
@@ -492,7 +488,7 @@ struct MutationConfirmationCoordinator: Sendable {
         if policy.confirmCrashKills, wasBatchAttributed,
            confirmingRun.status == .crashed, confirmingActivationProven {
             let (crashObservation, crashEvidence) = await confirmCrashKill(
-                point, baseline: baseline, selectedTests: selectedTests, originalDiagnosis: confirmingRun.diagnosis
+                point, baseline: baseline, selectedTests: selectedTests, original: confirmingRun
             )
             observations.append(crashObservation)
             crashConfirmationEvidence = crashEvidence
@@ -543,6 +539,7 @@ struct MutationConfirmationCoordinator: Sendable {
         let relocatedArtifact = BuildArtifact(
             productsDirectory: innerConfirmationSandbox,
             productHash: request.artifact.productHash,
+            productInventory: request.artifact.productInventory,
             xctestrunPath: request.artifact.xctestrunPath.map { innerConfirmationSandbox.appendingPathComponent($0.lastPathComponent) },
             command: request.artifact.command
         )

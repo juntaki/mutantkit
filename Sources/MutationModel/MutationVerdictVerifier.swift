@@ -93,8 +93,19 @@ public enum MutationVerdictVerifier {
     /// process timeout, that limit equals the primary run's. Bumped to 23: a verified timeout's
     /// confirmation step now records the origin and limit of both runs, and a report without that basis
     /// cannot be re-judged. Bumped to 24: a confirmation that did not time out, after a process timeout under a
-    /// different (or unrecorded) limit, is an unconfirmed timeout instead of `.flaky`.
-    public static let currentVersion = 24
+    /// different (or unrecorded) limit, is an unconfirmed timeout instead of `.flaky`. Bumped to 25: a schemata
+    /// proof must name the judged mutation, and confirming a schemata run takes a proof of that same mutation,
+    /// unit, embedding and token from an unused `RunID`; only a run that never executed may carry none. Bumped to
+    /// 26: a crash is confirmed only when both runs' failing-test sets also match (a missing summary matches only
+    /// another missing one), so the same observations that were `.killedByCrash` can now be `.flaky`. Bumped to 27: a
+    /// confirmed compiler crash is `unviable` only with its primary and confirming crash observations (same signature
+    /// and mutated source, non-zero exits, separate sandboxes); the build kind alone is an infrastructure failure.
+    ///
+    /// A bump does not discard stored observations: the checkpoint and the
+    /// result cache re-judge them on load. A rule that needs evidence older
+    /// observations do not carry is a change to what is observed, so it must
+    /// bump `ExecutionImplementationVersion` too.
+    public static let currentVersion = 27
 
     /// `verify(_:)` alone cannot tell a primary kill/crash that skipped its
     /// confirmation because the run's own configuration never enabled one
@@ -173,7 +184,8 @@ public enum MutationVerdictVerifier {
             let build = observations.build, case let .succeeded(buildProductHash, _) = build.outcome,
             let test = observations.test,
             executionEvidenceProblem(
-                sourceEvidence: evidence, buildProductHash: buildProductHash, testEvidence: test.applicationEvidence
+                sourceEvidence: evidence, buildProductHash: buildProductHash, testEvidence: test.applicationEvidence,
+                mutationID: observations.plannedMutation.mutationID
             ) == nil
         else {
             return .none
@@ -323,7 +335,7 @@ public enum MutationVerdictVerifier {
         }
 
         switch build.outcome {
-        case let .failed(kind, diagnosis, _):
+        case let .failed(kind, diagnosis, command):
             switch kind {
             case .compilationError:
                 return .unviable(BuildFailureProof(
@@ -332,6 +344,20 @@ public enum MutationVerdictVerifier {
                     evidence: evidence
                 ))
             case .confirmedCompilerCrash:
+                // The kind is a claim, not evidence: it stands only on its own two crash observations.
+                guard let confirmation = build.compilerCrashConfirmation else {
+                    return excluded(
+                        ref, outcome: .infrastructureFailure,
+                        diagnosis: "The build was recorded as a confirmed compiler crash without the observations of the crash and its independent rebuild, so the repeat is not established: \(diagnosis)",
+                        evidence: evidence
+                    )
+                }
+                if let problem = confirmation.problem(primaryCommand: command, mutatedSourceHash: evidence.sourceAfterHash) {
+                    return excluded(
+                        ref, outcome: .infrastructureFailure,
+                        diagnosis: "The recorded compiler crash is not confirmed (\(problem)): \(diagnosis)", evidence: evidence
+                    )
+                }
                 return .unviable(BuildFailureProof(
                     mutationRef: ref,
                     diagnosis: "The mutant crashes the compiler (reproduced in an independent rebuild), so there was nothing to test: \(diagnosis)",
@@ -389,7 +415,8 @@ public enum MutationVerdictVerifier {
         }
 
         let problem = executionEvidenceProblem(
-            sourceEvidence: evidence, buildProductHash: buildProductHash, testEvidence: test.applicationEvidence
+            sourceEvidence: evidence, buildProductHash: buildProductHash, testEvidence: test.applicationEvidence,
+            mutationID: ref.mutationID
         )
         if let problem {
             return excluded(ref, outcome: .infrastructureFailure, diagnosis: problem, evidence: evidence)
@@ -463,7 +490,8 @@ public enum MutationVerdictVerifier {
     /// observed, which an edit could otherwise keep internally consistent
     /// between the two copies while still not matching reality.
     private static func executionEvidenceProblem(
-        sourceEvidence: MutationEvidence, buildProductHash: String?, testEvidence: MutationApplicationEvidence?
+        sourceEvidence: MutationEvidence, buildProductHash: String?, testEvidence: MutationApplicationEvidence?,
+        mutationID: MutationID
     ) -> String? {
         guard sourceEvidence.applicationEvidence == testEvidence else {
             return """
@@ -475,6 +503,13 @@ public enum MutationVerdictVerifier {
             return """
             The build product hash recorded in source evidence does not match the build observation — this \
             observation is inconsistent and cannot be trusted.
+            """
+        }
+
+        if case let .schemata(observation)? = testEvidence, observation.expectation.mutationID != mutationID {
+            return """
+            The schemata evidence names a different mutation than the one being judged — this observation is \
+            inconsistent and cannot be trusted.
             """
         }
 

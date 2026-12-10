@@ -16,10 +16,10 @@ extension SchemataMutationRunner {
     /// chunk's loop immediately (nothing further is spawned against a
     /// sandbox this chunk failed to recover).
     ///
-    /// Receives the live `tracker` actor, not a value snapshotted before
+    /// Receives the live `ledger` actor, not a value snapshotted before
     /// this chunk began: the hang-budget-overflow check below reads it
     /// fresh, at the exact moment overflow actually fires, precisely so a
-    /// concurrently-running sibling chunk's later mid-run fold-in is never
+    /// concurrently-running sibling chunk's later mid-run record is never
     /// missed by a start-of-chunk snapshot that has since gone stale.
     func runEntries(
         _ embeddedEntries: [SchemataPlanEntry], program: SchemataProgram, state initialState: ChunkExecutionState,
@@ -112,18 +112,17 @@ extension SchemataMutationRunner {
             // Fetched fresh, right here, right now — never a value carried
             // in from before this chunk started. A concurrently-running
             // sibling chunk that shares a `MutationID` with this one may
-            // finish and fold its own contribution in at any point during
+            // finish and record its outcomes at any point during
             // this chunk's run, including well after this chunk began; only
             // a read taken at the moment overflow actually fires can be
             // trusted to reflect that.
             if hangBudgetCount > maxVerifiedTimeoutsPerChunk {
                 // The chunk ends here with no rebuild: a forced kill leaves the build sandbox uncontained.
                 if rawTimedOut { await state.buildSlot.pool.taint(state.buildSlot.lease) }
-                let latestCompleted = await context.tracker.snapshot()
+                let latest = await context.ledger.snapshot()
                 results.append(contentsOf: hangBudgetOverflowClosure(
                     seen: Array(embeddedEntries[0 ... index]), notStarted: Array(embeddedEntries[(index + 1)...]),
-                    expectedPlacementsByMutationID: context.expectedPlacementsByMutationID,
-                    completedPlacementsByMutationID: latestCompleted
+                    ledger: latest
                 ))
                 return currentResult()
             }
@@ -225,33 +224,22 @@ extension SchemataMutationRunner {
     /// this chunk has not yet run (`notStarted`, always
     /// unfinalized by definition), plus every entry this chunk *has* already
     /// run (`seen`) whose `MutationID` is not yet fully
-    /// finalized once this chunk's own contribution is counted —
-    /// `completedPlacementsByMutationID` only reflects *other, already-
-    /// returned* chunks (`run()` folds a chunk's own outcomes in only after
-    /// it fully returns), so `+1` here accounts for the current chunk's own
-    /// placement, per §0's fact that one `MutationID` appears at most once
-    /// per chunk. A `MutationID` this closes out may already have a
-    /// `.verified` entry earlier in `results` from this same chunk — that is
-    /// intentional, not a bug: `run()`'s existing all-or-nothing scan drops
-    /// every `.verified` record for any `MutationID` with *any*
-    /// `.isolatedFallback` entry, so emitting a second entry here is exactly
-    /// what makes the whole `MutationID` (not just its unfinished
-    /// placements) fall back to isolated mode, with zero changes to that
-    /// scan.
+    /// finalized: another of its placements has not returned. The ledger
+    /// only holds chunks that have fully returned, so this chunk's own
+    /// placement is never counted against itself. A `MutationID` this closes
+    /// out may already have a `.verified` outcome earlier in `results` from
+    /// this same chunk — intentional: the ledger then holds the placement as
+    /// fallen back, with that record kept for the kill rule.
     func hangBudgetOverflowClosure(
         seen seenEntries: [SchemataPlanEntry], notStarted notStartedEntries: [SchemataPlanEntry],
-        expectedPlacementsByMutationID: [MutationID: Int], completedPlacementsByMutationID: [MutationID: Int]
+        ledger: PlacementLedger
     ) -> [EntryRunOutcome] {
         var outcomes: [EntryRunOutcome] = []
         for remainingEntry in notStartedEntries {
             outcomes.append(.isolatedFallback(mutationID: remainingEntry.mutationID, reason: .hangBudgetExceeded))
         }
-        for seenEntry in seenEntries {
-            let priorCount = completedPlacementsByMutationID[seenEntry.mutationID] ?? 0
-            let expected = expectedPlacementsByMutationID[seenEntry.mutationID] ?? 1
-            if priorCount + 1 < expected {
-                outcomes.append(.isolatedFallback(mutationID: seenEntry.mutationID, reason: .hangBudgetExceeded))
-            }
+        for seenEntry in seenEntries where ledger.awaitsSibling(of: seenEntry.mutationID, besides: Self.targetIdentity(for: seenEntry)) {
+            outcomes.append(.isolatedFallback(mutationID: seenEntry.mutationID, reason: .hangBudgetExceeded))
         }
         return outcomes
     }

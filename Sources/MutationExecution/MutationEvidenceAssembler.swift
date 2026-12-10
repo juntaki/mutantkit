@@ -43,6 +43,9 @@ struct MutationEvidenceAssembler: Sendable {
     /// persisted anywhere: it must be re-run on resume, not remembered as an
     /// infrastructure failure the interruption itself caused.
     var stop: RunStopRequest?
+    /// Set when results are stamped with another work unit than `plan`'s own (see `MutationRunner.workUnitID`).
+    var reportedWorkUnitID: String?
+    private var workUnitID: String { reportedWorkUnitID ?? plan.workUnitID }
 
     /// Whether the mutation reached the binary the tests ran against.
     ///
@@ -50,8 +53,10 @@ struct MutationEvidenceAssembler: Sendable {
     /// to the baseline's is proof the mutation did *not* run — whatever the
     /// source diff says. `nil` means the adapter could not tell us, which is not
     /// the same as either answer.
-    static func activationEvidence(mutantHash: String?, baselineHash: String?) -> ActivationEvidence? {
-        guard let mutantHash, let baselineHash else { return nil }
+    static func activationEvidence(
+        mutantHash: String?, mutantInventory: String?, baselineHash: String?, baselineInventory: String?
+    ) -> ActivationEvidence? {
+        guard let mutantHash, let baselineHash, mutantInventory == baselineInventory else { return nil }
         return mutantHash == baselineHash
             ? .buildProductIdenticalToBaseline(hash: mutantHash)
             : .buildProductDiffersFromBaseline(mutantHash: mutantHash, baselineHash: baselineHash)
@@ -72,7 +77,7 @@ struct MutationEvidenceAssembler: Sendable {
     /// (`.infrastructureFailure`) and a diagnosis; that is enough for
     /// `MutationObservations.infrastructureFailureDiagnosis` today.
     ///
-    /// `workUnitID` is `plan.workUnitID` (a real shard identity, not
+    /// `workUnitID` is the runner's (a real shard identity, not
     /// `plan.planID`, which stays constant across every shard of the same
     /// plan and so cannot distinguish them) — `plan.planID` was used here
     /// before Stage 1; that was a real bug this stage fixes, not a
@@ -106,7 +111,7 @@ struct MutationEvidenceAssembler: Sendable {
         testDurationSeconds: Double? = nil,
         confirmationDurationSeconds: Double? = nil
     ) async -> MutationResult {
-        let ref = PlannedMutationRef.forPoint(point, planID: plan.planID, workUnitID: plan.workUnitID)
+        let ref = PlannedMutationRef.forPoint(point, planID: plan.planID, workUnitID: workUnitID)
         let observations = MutationObservations(
             plannedMutation: ref,
             sourceApplication: sourceApplication,
@@ -120,7 +125,7 @@ struct MutationEvidenceAssembler: Sendable {
         let result: MutationResult
         do {
             result = try MutationResult.projected(
-                from: record, point: point, planID: plan.planID, workUnitID: plan.workUnitID,
+                from: record, point: point, planID: plan.planID, workUnitID: workUnitID,
                 durationSeconds: durationSeconds, buildDurationSeconds: buildDurationSeconds,
                 testDurationSeconds: testDurationSeconds, confirmationDurationSeconds: confirmationDurationSeconds
             )

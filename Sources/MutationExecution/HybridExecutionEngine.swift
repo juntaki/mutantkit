@@ -83,6 +83,8 @@ public enum HybridExecutionEngine {
         /// observations through it too, so `verify-run`/`trust` can re-derive a
         /// schemata verdict offline (Tier B) instead of reporting it unverifiable.
         public let evidenceArchive: EvidenceArchiveWriter?
+        /// Where result bundles are preserved. Schemata mode publishes none; isolated execution does.
+        public let artifactsRoot: URL?
         /// The run's loaded priority history. The engine drains its load issues into the
         /// report itself, so a run with no isolated portion still reports them.
         public let priorityStore: TestPriorityStore?
@@ -91,8 +93,9 @@ public enum HybridExecutionEngine {
             plan: MutationPlan, configuration: Configuration, projectRoot: URL, adapter: any ProjectAdapter,
             testAdapter: any TestAdapter, toolchain: ToolchainFingerprint, priorityStore: TestPriorityStore? = nil,
             coverageCache: CoverageProfileCache, coverageCacheKey: CoverageProfileCache.Key?,
-            evidenceArchive: EvidenceArchiveWriter? = nil
+            evidenceArchive: EvidenceArchiveWriter? = nil, artifactsRoot: URL? = nil
         ) {
+            self.artifactsRoot = artifactsRoot
             self.priorityStore = priorityStore
             self.evidenceArchive = evidenceArchive
             self.plan = plan
@@ -338,15 +341,12 @@ public enum HybridExecutionEngine {
         }
     }
 
-    /// **Preservation point (plan §2.1)**: deliberately not factored into
-    /// one shared private helper with the `.isolated`-branch
-    /// `MutationRunner` construction (Step 5) — this fallback portion gets
-    /// none of `checkpoints`/`artifactsRoot`/`resultCache`/
-    /// `resultCacheDigest`/`priorityStore`, only its own `progress`
-    /// totalled on the fallback plan, not the whole plan. A hybrid run's
-    /// fallback portion has never supported resume/result-cache/early-abort,
-    /// and unifying the two constructions would make it one edit away from
-    /// silently changing that.
+    /// The isolated execution of what schemata did not score. It is part of this run: it gets every run
+    /// service in `Context`, and stamps its results with the run's work unit, not its subset's.
+    ///
+    /// It gets none of the isolated strategy's own `IsolatedRunOptions` stores. The set that falls back is
+    /// decided during the run, so there is no work set a checkpoint could be resumed against; the CLI
+    /// says so when a schemata run starts.
     private static func runFallbackPortion(
         _ context: Context, fallbackIDs: Set<MutationID>, workspaces: WorkspaceManager,
         sharedBaseline: SharedBaselineEstablisher.Outcome
@@ -359,26 +359,11 @@ public enum HybridExecutionEngine {
         // The runner dispatches on its own `stop`, not on task cancellation: without this a cancelled run
         // would still clone, mutate and start a build for every remaining fallback mutant.
         let cancellation = RunStopRequest()
+        // Totalled on the fallback plan: the whole plan's count would stall short of completion.
         let fallbackProgress = ProgressReporter(total: fallbackPlan.mutations.count, label: "fallback mutants", announcesStarts: true)
-        let runner = try MutationRunner(
-            plan: fallbackPlan, configuration: fallbackConfiguration(context.configuration), projectRoot: context.projectRoot,
-            build: context.adapter.build, test: context.testAdapter, workspaces: workspaces, toolchain: context.toolchain,
-            // The same cache/key the schemata portion above already measures
-            // into (see `Context.coverageCache`'s own doc comment): per-test
-            // coverage attribution depends on the source tree, tests and
-            // toolchain, never on which backend measured it, so this
-            // isolated-fallback baseline must not pay to re-measure it from
-            // scratch when the schemata baseline already has.
-            coverageCache: context.coverageCache, coverageCacheKey: context.coverageCacheKey,
-            // Totalled on the fallback plan, not the whole plan: only the
-            // mutations that actually fell back run here, so the plan's own
-            // count would leave the counter stalling permanently short of
-            // completion — which reads exactly like a hung run.
-            progress: fallbackProgress,
-            // `sharedBaseline` (see `runHybrid`) means this pass never
-            // builds or tests the unmutated project itself — see
-            // `SharedBaselineEstablisher`'s own doc comment for why.
-            preEstablishedBaseline: sharedBaseline, stop: cancellation
+        let runner = isolatedRunner(
+            context, plan: fallbackPlan, configuration: fallbackConfiguration(context.configuration), workspaces: workspaces,
+            options: IsolatedRunOptions(progress: fallbackProgress, stop: cancellation), sharedBaseline: sharedBaseline
         )
         defer { Task { await fallbackProgress.finish() } }
         return try await withTaskCancellationHandler {
@@ -452,8 +437,7 @@ public enum HybridExecutionEngine {
 
         return RunReport(
             planID: context.plan.planID, workUnitID: context.plan.workUnitID,
-            // The fallback portion stamps its own narrowed plan's work unit.
-            resultWorkUnitIDs: [context.plan.workUnitID] + (fallbackReport?.workUnitID.map { [$0] } ?? []),
+            resultWorkUnitIDs: [context.plan.workUnitID],
             configurationHash: context.plan.configurationHash,
             executionImplementationVersion: ExecutionImplementationVersion.current, startedAt: startedAt, finishedAt: Date(),
             projectRoot: context.projectRoot.path,
@@ -646,72 +630,53 @@ public enum HybridExecutionEngine {
 public extension HybridExecutionEngine {
     // MARK: - IsolatedRunOptions, runIsolated
 
-    /// The isolated-mode-only pieces `runIsolated` threads into
-    /// `MutationRunner` — none of these participate in schemata mode v1 (no
-    /// checkpoint, coverage cache, or cross-run result cache; schemata mode
-    /// does not yet support them). Moved verbatim from
-    /// `RunCommand+ExecutionContext.swift`'s own `IsolatedRunOptions` (plan
-    /// §3 Step 5), made `public`: constructed in `RunCommand.swift`, a
-    /// different module.
+    /// What only the `.isolated` strategy has; the services both strategies share are in `Context`.
     struct IsolatedRunOptions {
-        public let checkpoints: CheckpointStore
-        public let artifactsRoot: URL
-        public let coverageCache: CoverageProfileCache
-        public let coverageCacheKey: CoverageProfileCache.Key?
+        public let checkpoints: CheckpointStore?
         public let resultCache: MutationResultCache?
         public let resultCacheDigest: String?
         public let priorityStore: TestPriorityStore?
         public let progress: MutationModel.ProgressReporter?
-        public let evidenceArchive: EvidenceArchiveWriter?
         /// Honoured by the isolated backend only; see `RunStopRequest`.
         public let stop: RunStopRequest?
 
         public init(
-            checkpoints: CheckpointStore, artifactsRoot: URL, coverageCache: CoverageProfileCache,
-            coverageCacheKey: CoverageProfileCache.Key?, resultCache: MutationResultCache?, resultCacheDigest: String?,
-            priorityStore: TestPriorityStore?, progress: MutationModel.ProgressReporter?, evidenceArchive: EvidenceArchiveWriter? = nil,
-            stop: RunStopRequest? = nil
+            checkpoints: CheckpointStore? = nil, resultCache: MutationResultCache? = nil, resultCacheDigest: String? = nil,
+            priorityStore: TestPriorityStore? = nil, progress: MutationModel.ProgressReporter? = nil, stop: RunStopRequest? = nil
         ) {
-            self.stop = stop
-            self.evidenceArchive = evidenceArchive
             self.checkpoints = checkpoints
-            self.artifactsRoot = artifactsRoot
-            self.coverageCache = coverageCache
-            self.coverageCacheKey = coverageCacheKey
             self.resultCache = resultCache
             self.resultCacheDigest = resultCacheDigest
             self.priorityStore = priorityStore
             self.progress = progress
+            self.stop = stop
         }
     }
 
-    /// Moved verbatim from `RunCommand.execute`'s own `.isolated` case (plan
-    /// §3 Step 5) — the existing, unmodified `MutationRunner`'s construction
-    /// and `run()` call, parameter-for-parameter unchanged. `MutationRunner
-    /// .swift` itself is not opened for editing by this step, only where the
-    /// call to it textually lives.
     static func runIsolated(
         context: Context, workspaces: WorkspaceManager, options: IsolatedRunOptions
     ) async throws -> RunReport {
-        try await MutationRunner(
-            plan: context.plan,
-            configuration: context.configuration,
-            projectRoot: context.projectRoot,
-            build: context.adapter.build,
-            test: context.testAdapter,
-            workspaces: workspaces,
-            checkpoints: options.checkpoints,
-            artifactsRoot: options.artifactsRoot,
-            toolchain: context.toolchain,
-            coverageCache: options.coverageCache,
-            coverageCacheKey: options.coverageCacheKey,
-            resultCache: options.resultCache,
-            resultCacheDigest: options.resultCacheDigest,
-            priorityStore: options.priorityStore,
-            progress: options.progress,
-            evidenceArchive: options.evidenceArchive,
-            stop: options.stop
+        try await isolatedRunner(
+            context, plan: context.plan, configuration: context.configuration, workspaces: workspaces,
+            options: options, sharedBaseline: nil
         ).run()
+    }
+
+    /// The one construction of a `MutationRunner`, so a service added to `Context` reaches both the
+    /// isolated strategy and the hybrid fallback.
+    private static func isolatedRunner(
+        _ context: Context, plan: MutationPlan, configuration: Configuration, workspaces: WorkspaceManager,
+        options: IsolatedRunOptions, sharedBaseline: SharedBaselineEstablisher.Outcome?
+    ) -> MutationRunner {
+        MutationRunner(
+            plan: plan, configuration: configuration, projectRoot: context.projectRoot,
+            build: context.adapter.build, test: context.testAdapter, workspaces: workspaces,
+            checkpoints: options.checkpoints, artifactsRoot: context.artifactsRoot, toolchain: context.toolchain,
+            coverageCache: context.coverageCache, coverageCacheKey: context.coverageCacheKey,
+            resultCache: options.resultCache, resultCacheDigest: options.resultCacheDigest,
+            priorityStore: options.priorityStore, progress: options.progress, evidenceArchive: context.evidenceArchive,
+            reportedWorkUnitID: context.plan.workUnitID, preEstablishedBaseline: sharedBaseline, stop: options.stop
+        )
     }
 }
 
@@ -931,12 +896,8 @@ extension HybridExecutionEngine {
     /// schemata/fallback routing broke, and neither result can be trusted
     /// to be the one the run meant to score.
     ///
-    /// Checked by `MutationID`, not left to `ResultLedger.insert`: the
-    /// ledger keys on the whole `PlannedMutationRef`, and the two portions
-    /// stamp different `workUnitID`s (schemata: the whole plan's; the fallback
-    /// `MutationRunner`: its own `fallbackPlan.workUnitID`). A MutationID
-    /// arriving from both portions has two distinct refs, which the ledger
-    /// alone would accept. `PlanSharding.merge` guards shards the same way.
+    /// Checked by `MutationID`, not left to `ResultLedger.insert`, which keys on
+    /// the whole `PlannedMutationRef`. `PlanSharding.merge` guards shards the same way.
     static func mergedLedger(
         schemataResults: [MutationResult], fallbackResults: [MutationResult]
     ) throws -> ResultLedger<MutationResult> {

@@ -10,7 +10,7 @@ import Testing
 /// pins: chunk-level fan-out bounded by a `TaskGroup` (mirroring
 /// `MutationRunner.evaluate`'s own "one in, one out" pattern), and
 /// `completedPlacementsByMutationID` (the post-hang recovery semantics(b)) moved into
-/// `CompletedPlacementsTracker`, a private actor, so a later-queued chunk's
+/// `SharedPlacementLedger`, an internal actor, so a later-queued chunk's
 /// own hang-budget-overflow check sees an accurate, up-to-date-as-of-now
 /// count of every *other*, already-finished chunk's contribution — never a
 /// data race, and never a snapshot frozen at the wrong moment.
@@ -152,10 +152,10 @@ struct SchemataMutationRunnerConcurrencyTests {
     /// (`workers: 2`), with `FakeSchemataAdapter.delayNanosecondsBeforeRun`
     /// forcing a deterministic interleaving: chunk A (X's other placement)
     /// is made to finish, and fold its contribution into the shared
-    /// `CompletedPlacementsTracker` actor, *before* chunk C — queued behind
+    /// `SharedPlacementLedger` actor, *before* chunk C — queued behind
     /// a deliberately slow filler chunk B so it starts only once a worker
     /// slot frees up — takes its own snapshot and hits its own overflow.
-    /// If the tracker were an unsynchronized shared dictionary (a data
+    /// If the ledger were an unsynchronized shared dictionary (a data
     /// race) or if the snapshot were taken at the wrong logical point, this
     /// would either crash/corrupt under concurrent mutation or incorrectly
     /// drop X even though its other placement had, in fact, already fully
@@ -179,7 +179,7 @@ struct SchemataMutationRunnerConcurrencyTests {
         let entryXA = entry(mutationID: x.id, target: targetA, chunkID: "chunk-A", namespace: 1)
         // Chunk B: unrelated filler, deliberately slow, occupying the
         // second worker slot so chunk C is queued (not launched
-        // simultaneously with A) — forcing C's tracker snapshot to be taken
+        // simultaneously with A) — forcing C's ledger snapshot to be taken
         // strictly after A has already fully returned and folded in.
         let entryWB = entry(mutationID: w.id, target: targetB, chunkID: "chunk-B", namespace: 2)
         // Chunk C: X's second placement, followed by Y, which triggers C's
@@ -223,7 +223,7 @@ struct SchemataMutationRunnerConcurrencyTests {
         #expect(outcome.results.contains { $0.id == y.id && $0.outcome == .verifiedTimeout })
 
         // X is NOT dropped: chunk A (its other placement) had already fully
-        // returned — and folded its contribution into the shared tracker —
+        // returned — and recorded its outcomes in the shared ledger —
         // before chunk C, queued behind the slow filler chunk B, ever took
         // its own snapshot. Both of X's placements verified fine, so X is
         // fully finalized and keeps its real schemata result.
@@ -249,13 +249,13 @@ struct SchemataMutationRunnerConcurrencyTests {
     /// worker slot in the very first batch). Chunk C's own first entry is
     /// deliberately slowed (`delayNanosecondsBeforeRun`) so that chunk A —
     /// fast, undelayed — completes and folds its contribution into the
-    /// shared tracker *while chunk C is already mid-run*, strictly after
+    /// shared ledger *while chunk C is already mid-run*, strictly after
     /// whatever snapshot chunk C might have taken at its own start. Chunk
     /// C's own hang-budget overflow only fires afterwards, once it finishes
     /// processing its second entry. A snapshot frozen at chunk C's start
     /// cannot see A's fold-in; a value read fresh at the moment overflow
     /// fires can. This is the exact staleness the fix in `runEntries`
-    /// (fetching `tracker.snapshot()` immediately before calling
+    /// (fetching `ledger.snapshot()` immediately before calling
     /// `hangBudgetOverflowClosure`, instead of threading a value captured
     /// once in `runChunkTracked` before the chunk began) targets.
     @Test("""
@@ -271,7 +271,7 @@ struct SchemataMutationRunnerConcurrencyTests {
         let targetC = "TC"
 
         // Chunk A: X's first placement. No delay — completes (and folds
-        // into the shared tracker) as fast as possible, guaranteed to
+        // into the shared ledger) as fast as possible, guaranteed to
         // finish well before chunk C's own delayed first entry does.
         let entryXA = entry(mutationID: x.id, target: targetA, chunkID: "chunk-A", namespace: 1)
 
@@ -315,7 +315,7 @@ struct SchemataMutationRunnerConcurrencyTests {
         #expect(outcome.results.contains { $0.id == z.id && $0.outcome == .verifiedTimeout })
 
         // X is NOT dropped: chunk A (its other placement) finished and
-        // folded into the shared tracker while chunk C was still mid-run —
+        // recorded in the shared ledger while chunk C was still mid-run —
         // strictly after any snapshot chunk C might have taken at its own
         // start, strictly before chunk C's own overflow fired. A fresh read
         // at overflow time sees it; a start-of-chunk snapshot would not

@@ -215,6 +215,53 @@ struct MutationPlannerEndToEndTests {
         #expect(first.planID == second.planID)
     }
 
+    // MARK: - Include gate
+
+    @Test("Include narrows inside the diff and before suppression and the budget")
+    func includeGateNarrowsScope() async throws {
+        try write("Sources/Cart.swift", """
+        struct Cart {
+            var a = true
+            var b = true
+            var c = true
+            var d = true
+        }
+        """)
+        try write("Sources/Other.swift", "struct Other { var e = true }")
+        let diffScope = DiffScope(changedLines: ["Sources/Cart.swift": [1 ..< 10]])
+        let configuration = Configuration(execution: ExecutionSettings(budget: BudgetSettings(maxMutants: 1)))
+        let include = MutationIncludeFilter(
+            rules: try .parse("lines:Sources/Cart.swift:2-4\ndecl:Cart.a\ndecl:Typo"),
+            source: "include.txt"
+        )
+        let summaries = SummaryBox()
+        let planner = MutationPlanner()
+
+        let wide = try await planner.makePlan(
+            configuration: configuration, projectRoot: root, toolchain: toolchain, diffScope: diffScope
+        )
+        let plan = try await planner.makePlan(
+            configuration: configuration, projectRoot: root, toolchain: toolchain, diffScope: diffScope,
+            inputs: PlanningExternalInputs(
+                suppressions: try .parse("line:Sources/Cart.swift:3"),
+                includes: include,
+                onIncludeGate: { summaries.append($0) }
+            )
+        )
+
+        let reasons = Dictionary(grouping: plan.skipped, by: \.reason).mapValues(\.count)
+        #expect(reasons == [.outsideDiff: 1, .notIncluded: 1, .userRequested: 1, .budgetExceeded: 1])
+        #expect(plan.mutations.count == 1)
+        #expect(plan.discoveredCount == wide.discoveredCount)
+        #expect(Set(plan.skipped.map(\.id)).count == plan.skipped.count)
+        #expect(plan.planID != wide.planID)
+        #expect(plan.sourceFileHashes == wide.sourceFileHashes)
+        // `decl:Cart.a` overlaps the range; a shadowed rule is still a match.
+        #expect(summaries.values.map(\.unmatchedRules) == [["decl:Typo"]])
+        #expect(summaries.values.map(\.considered) == [4])
+        #expect(summaries.values.map(\.kept) == [3])
+    }
+
     // MARK: - Diff gate integration
 
     /// A diff scope narrows the plan to in-scope files and records every
@@ -513,3 +560,10 @@ private let schemataEligibleOperatorIDs: Set<String> = [
     "swift.core.return-value-replacement",
     "swift.core.nil-coalescing-fallback"
 ]
+
+private final class SummaryBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [MutationIncludeFilter.Summary] = []
+    var values: [MutationIncludeFilter.Summary] { lock.withLock { stored } }
+    func append(_ summary: MutationIncludeFilter.Summary) { lock.withLock { stored.append(summary) } }
+}

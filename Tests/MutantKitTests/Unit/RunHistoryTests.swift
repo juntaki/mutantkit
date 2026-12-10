@@ -156,6 +156,19 @@ struct RunHistoryTests {
         #expect(RunHistoryScope(plan: plan) == .partial)
     }
 
+    @Test("An include-narrowed plan is partial, even inside a diff")
+    func includeNarrowedPlanIsPartial() throws {
+        let point = try makeAnchoredPoint(file: "Sources/A.swift")
+        let outside = try makeAnchoredPoint(file: "Sources/B.swift")
+        let excluded = try makeAnchoredPoint(file: "Sources/C.swift")
+        let skipped = [
+            SkippedMutation(id: outside.id, file: "Sources/B.swift", reason: .outsideDiff, detail: "x"),
+            SkippedMutation(id: excluded.id, file: "Sources/C.swift", reason: .notIncluded, detail: "x")
+        ]
+        let plan = makePlan(mutations: [point], skipped: skipped)
+        #expect(RunHistoryScope(plan: plan) == .partial)
+    }
+
     @Test("A diff-scoped plan is labelled diff")
     func diffScopeLabelled() throws {
         let point = try makeAnchoredPoint(file: "Sources/A.swift")

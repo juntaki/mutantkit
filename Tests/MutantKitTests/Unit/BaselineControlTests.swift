@@ -177,13 +177,11 @@ struct BaselineControlTests {
         #expect(resumed.first?.outcome != .killedByAssertion)
     }
 
-    @Test("A cached kill stamped by the previous verifier version is a miss, and one without a control never reloads as a kill")
+    @Test("A cached kill without a control never reloads as a kill")
     func cacheDoesNotServeUncontrolledKills() async throws {
         struct RawCacheRecord: Codable {
             let key: MutationResultCache.Key
             let observations: MutationObservations
-            let verificationVersion: Int
-            let executionVersion: Int
         }
         let root = TestTemp.root.appendingPathComponent("baseline-control-cache-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -196,16 +194,9 @@ struct BaselineControlTests {
         }
 
         let uncontrolled = try observations(control: nil, planID: Self.planID)
-        let previous = MutationResultCache.Key(mutationID: point.id, contextDigest: "version-13")
-        try JSONEncoder().encode(RawCacheRecord(
-            key: previous, observations: uncontrolled, verificationVersion: 13, executionVersion: ExecutionImplementationVersion.current
-        )).write(to: file(previous))
-        #expect(await cache.load(previous, point: point, planID: Self.planID, workUnitID: Self.workUnitID) == nil)
-
         let current = MutationResultCache.Key(mutationID: point.id, contextDigest: "version-current")
         try JSONEncoder().encode(RawCacheRecord(
-            key: current, observations: uncontrolled, verificationVersion: MutationVerdictVerifier.currentVersion,
-            executionVersion: ExecutionImplementationVersion.current
+            key: current, observations: uncontrolled
         )).write(to: file(current))
         let loaded = await cache.load(current, point: point, planID: Self.planID, workUnitID: Self.workUnitID)
         #expect(loaded?.outcome != .killedByAssertion)

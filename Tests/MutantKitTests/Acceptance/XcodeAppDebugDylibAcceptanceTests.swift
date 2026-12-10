@@ -107,7 +107,7 @@ struct XcodeAppDebugDylibAcceptanceTests {
     /// existing repeatability claim was checked against.
     @Test("The real product hash is repeatable across three independent builds")
     func productHashIsRepeatableAcrossIndependentBuilds() throws {
-        let hashes = try (0 ..< 3).map { _ -> String in
+        let hashes = try (0 ..< 3).map { _ in
             let directory = try Acceptance.stageFixture("XcodeAppDebugDylib")
             defer { try? FileManager.default.removeItem(at: directory) }
 

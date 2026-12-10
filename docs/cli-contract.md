@@ -76,8 +76,14 @@ arrives after the last mutant finished changes nothing: that report is complete.
 A signal during the baseline waits for the baseline to finish unless repeated;
 the run then stops before starting any mutant. Runs that cannot fingerprint
 their inputs (for example outside a git repository) never resume from a
-checkpoint, and say so instead of printing a resume command. Other execution
-strategies (`schemata`) keep the default signal behaviour for now.
+checkpoint, and say so instead of printing a resume command. Such a run, and
+any `--no-resume` run, removes the old checkpoint first and exits with an
+operational error if it cannot.
+
+The `schemata` strategy, including the mutants it runs in isolation as a
+fallback, does not checkpoint, resume or reuse cached results, and says so when
+the run starts. It has no graceful stage: the first signal cancels the run,
+nothing is recorded, and the exit code is `7`.
 
 ## Re-verifying a finished report: `verify-run` and `trust`
 

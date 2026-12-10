@@ -520,6 +520,7 @@ extension MutationRunner {
         let artifact = BuildArtifact(
             productsDirectory: clone,
             productHash: prepared.artifact.productHash,
+            productInventory: prepared.artifact.productInventory,
             xctestrunPath: prepared.artifact.xctestrunPath.map { clone.appendingPathComponent($0.lastPathComponent) },
             command: prepared.artifact.command
         )

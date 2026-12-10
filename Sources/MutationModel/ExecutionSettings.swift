@@ -594,6 +594,13 @@ public struct ExecutionSettings: Codable, Sendable, Hashable {
         return strategy == .schemata ? max(1, cores / Self.coresPerSchemataWorker) : max(1, cores / 2)
     }
 
+    /// How many per-test coverage measurements run at once: the configured `coverageWorkers`, else half the host's
+    /// processors, between one and eight. Each runs a whole test process; measured on a 16-processor Linux host the
+    /// coverage phase took 205, 185, 166 and 172 s with 4, 6, 8 and 12 workers, so eight is where more stop paying.
+    public func resolvedCoverageWorkerCount(cores: Int = ProcessInfo.processInfo.activeProcessorCount) -> Int {
+        coverageWorkers ?? min(8, max(1, cores / 2))
+    }
+
     /// Cores each default schemata worker is given (see `resolvedWorkerCount`).
     static let coresPerSchemataWorker = 8
 

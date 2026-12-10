@@ -28,8 +28,8 @@
 ///   own inputs), never a stale hit against an existing one.
 /// - Classification/verification rule changes (how a completed
 ///   `MutationObservations` gets judged): already `MutationVerdictVerifier
-///   .currentVersion`'s own job, checked independently in
-///   `MutationResultCache.load` already.
+///   .currentVersion`'s own job: stored observations are re-judged on every
+///   load.
 ///
 /// What's left, and what this constant is actually for: everything about
 /// *how a mutation moves from "planned" to "an observed build/test
@@ -43,10 +43,8 @@
 /// `MutationID`/`pointDigest` — exactly the shape of stale cache hit nothing
 /// else here would catch.
 ///
-/// Checked directly by `MutationResultCache`, independent of
-/// `RunContextProbe`'s context digest, the identical mechanism
-/// `MutationVerdictVerifier.currentVersion` already uses: bumped by hand
-/// whenever a change in scope lands, never inferred, never derived from
+/// Part of the checkpoint's file name and of both cross-run cache digests
+/// (`RunContextProbe.ProducerIdentity`): bumped by hand whenever a change in scope lands, never inferred, never derived from
 /// git state (a derived value would need the running binary to still
 /// have access to the exact source checkout it was built from, which does
 /// not hold once a binary is copied or installed elsewhere).
@@ -145,13 +143,13 @@
 /// provisioning, or the schemata
 /// build/embedding pipeline (`SchemataMutationRunner`,
 /// `SchemataChunkPlanner` and lowerers) — any place that decides *how* an
-/// already-identified mutation actually gets exercised, as opposed to
+/// already-identified mutation actually gets exercised, and any change to
+/// what observations are gathered or recorded (`ResultClassifier`, the
+/// runners), as opposed to
 /// *which* mutation it is (already covered by `pointDigest`) or *how its
 /// observation gets judged* (already covered by
-/// `MutationVerdictVerifier.currentVersion`). Same enforcement shape as
-/// that constant's own doc comment: bumped by hand, with a one-line reason
-/// added to the version history below, checked automatically by
-/// `MutationResultCache.load` — nothing currently checks that a qualifying
+/// `MutationVerdictVerifier.currentVersion`). Bumped by hand,
+/// with a one-line reason added to the version history below — nothing currently checks that a qualifying
 /// *source* change was actually accompanied by a bump (the same open
 /// question `MutationVerdictVerifier.currentVersion` already lives with;
 /// no corpus/lint enforcement exists for it either).
@@ -227,5 +225,18 @@ public enum ExecutionImplementationVersion {
     /// 15. An incremental (reused-sandbox) mutant build could skip the mutated file on Linux and test the previous
     ///    mutant's product; a mutant build now has to show it compiled the mutated file. A verdict cached from such
     ///    a build can be a false survivor, so it is not reused.
-    public static let current = 15
+    /// 16. A `swift test` run with an unreadable or malformed xunit report, or (with both reports requested) none
+    ///    recording an executed test, could pass on what was left. Such a survivor can be false, so it is not reused.
+    /// 17. The macOS product hash could cover only the images it happened to read, so "identical" or "differs"
+    ///    could be claimed for a product with an unread, nested or loose image. A verdict resting on such a
+    ///    comparison is not reused.
+    /// 18. The XCResult crash diagnosis no longer carries a `<deduplicated_symbol>` frame. Observations recorded
+    ///    with it cannot be re-judged under the new reading, so they are not reused.
+    /// 19. Test processes could inherit SIGINT and SIGHUP ignored or blocked; they now start with both at their
+    ///    defaults. A test that raises one used to survive it, so an observation recorded before is not reused.
+    /// 20. A schemata transcript that could not be read or decoded was recorded as an empty one. Such an
+    ///    observation cannot be told from a real absence, so it is not reused.
+    /// 21. A compiler-crash `.unviable` now needs the primary and confirming crash observations; one cached
+    ///    on the build kind alone cannot show the crash repeated, so it is not reused.
+    public static let current = 21
 }

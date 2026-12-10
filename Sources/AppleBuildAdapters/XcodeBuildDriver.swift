@@ -147,9 +147,11 @@ struct BuildDriver: Sendable {
         let products = shape.productsDirectory(in: workspace)
         let xctestrun = try XCTestRunLocator.locate(in: products, command: command)
 
+        let fingerprint = TestProductHasher.hash(productsDirectory: products, workspaceRoot: workspace)
         return BuildArtifact(
             productsDirectory: products,
-            productHash: TestProductHasher.hash(productsDirectory: products, workspaceRoot: workspace),
+            productHash: fingerprint?.content,
+            productInventory: fingerprint?.inventory,
             xctestrunPath: xctestrun,
             command: command
         )

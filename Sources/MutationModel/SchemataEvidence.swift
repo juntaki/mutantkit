@@ -79,8 +79,16 @@ public struct SchemataExecutionObservation: Codable, Sendable, Hashable {
     /// selecting the one real STARTUP/HIT candidate this run's own
     /// `expectation` describes is the verifier's job alone.
     public let transcript: RuntimeTranscript
+    /// Why the transcript file that was there could not be read or decoded;
+    /// `transcript` is then empty and says nothing about what ran. `nil` when
+    /// it was read, or when there was no file.
+    public let transcriptFailure: String?
 
-    public init(expectation: SchemataRunExpectation, buildReceipt: SchemataBuildReceipt?, transcript: RuntimeTranscript) {
+    public init(
+        expectation: SchemataRunExpectation, buildReceipt: SchemataBuildReceipt?, transcript: RuntimeTranscript,
+        transcriptFailure: String? = nil
+    ) {
+        self.transcriptFailure = transcriptFailure
         self.expectation = expectation
         self.buildReceipt = buildReceipt
         self.transcript = transcript

@@ -445,13 +445,27 @@ id:mut_a1b2c3d4e5f6a7b8
 operator:swift.core.logical-connector-replacement
 file:Sources/Generated/**
 line:Sources/Foo.swift:42
+lines:Sources/Foo.swift:10-20
+decl:Cart.total
 ```
+
+`lines:` is inclusive and, like `line:`, takes the exact repository-relative path and matches the line a mutation starts on. `decl:` names a type or member: `decl:Cart` covers everything inside `Cart` (extensions too), `decl:total` matches every overload of `total`, and `decl:total(for:)` only that one. It is not tied to a file.
 
 A suppressed mutant stays in `plan.skipped` with a reason:
 
 ```text
 discovered == planned + skipped
 ```
+
+## Planning only chosen mutations
+
+To narrow a plan (for example, part of a `--diff-base` scope), list rules in a file, using the `.mutantkitignore` grammar, and pass it to `plan`:
+
+```bash
+mutantkit plan --diff-base origin/main --include-file include.txt
+```
+
+A mutation is kept if any rule matches; suppression and the budget then apply to what is kept. The rest stay in `plan.skipped` as `notIncluded`, reports show their count, and run history records the score as partial. The path is relative to the project root, and no include file is loaded by default. A file without rules is an error; a rule that matches nothing is warned about.
 
 ## Reports and integrations
 

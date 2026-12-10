@@ -202,8 +202,8 @@ extension MutationRunner {
         }
 
         let activation = MutationEvidenceAssembler.activationEvidence(
-            mutantHash: artifact.productHash,
-            baselineHash: baseline.productHash
+            mutantHash: artifact.productHash, mutantInventory: artifact.productInventory,
+            baselineHash: baseline.productHash, baselineInventory: baseline.productInventory
         )
 
         // Short-circuit: in isolated mode the mutation is compiled directly
@@ -503,7 +503,7 @@ extension MutationRunner {
         if configuration.execution.confirmCrashKills || run.crashProvenance != nil, run.status == .crashed, activationProven {
             let confirmationStarted = Date()
             let (observation, crashEvidence) = await confirmationCoordinator.confirmCrashKill(
-                prepared.point, baseline: baseline, selectedTests: prepared.selectedTests, originalDiagnosis: run.diagnosis
+                prepared.point, baseline: baseline, selectedTests: prepared.selectedTests, original: run
             )
             confirmations.append(observation)
             crashConfirmation = crashEvidence

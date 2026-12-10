@@ -89,6 +89,8 @@ public struct SkippedMutation: Codable, Sendable, Hashable {
         /// Same file, range and replacement as another point; the detail names the
         /// canonical mutation and every contributing operator.
         case duplicateEdit
+        /// Matched no `--include-file` rule at planning time.
+        case notIncluded
     }
 
     public let id: MutationID
@@ -230,6 +232,10 @@ public struct MutationPlan: Codable, Sendable {
     /// only history scope labelling consumes). Omitted from the bytes when
     /// `nil`; not part of `planID`/`workUnitID`.
     public let parentWorkUnitID: String?
+    /// The `--diff-base`/`--since` ref given to `plan`, which the configuration
+    /// file `run`/`verify` reload does not hold. Omitted from the bytes when
+    /// `nil`; not part of `planID`/`workUnitID`.
+    public var diffBaseOverride: String?
 
     public init(
         planID: String,
@@ -245,8 +251,10 @@ public struct MutationPlan: Codable, Sendable {
         budgetSelection: BudgetSelectionAlgorithm = .v1,
         planningHash: String? = nil,
         identityVersion: MutationIdentityVersion,
-        parentWorkUnitID: String? = nil
+        parentWorkUnitID: String? = nil,
+        diffBaseOverride: String? = nil
     ) {
+        self.diffBaseOverride = diffBaseOverride
         self.parentWorkUnitID = parentWorkUnitID
         self.budgetSelection = budgetSelection
         self.identityVersion = identityVersion
@@ -273,7 +281,7 @@ public struct MutationPlan: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, planID, createdAt, projectRoot, toolchain, configurationHash
         case sourceFileHashes, mutations, skipped, operators, budgetInclusionReasons
-        case planningHash, identityVersion, budgetSelection, parentWorkUnitID
+        case planningHash, identityVersion, budgetSelection, parentWorkUnitID, diffBaseOverride
     }
 
     /// Custom only for `budgetInclusionReasons`: a plan.json written before
@@ -311,6 +319,7 @@ public struct MutationPlan: Codable, Sendable {
         }
         identityVersion = version
         parentWorkUnitID = try container.decodeIfPresent(String.self, forKey: .parentWorkUnitID)
+        diffBaseOverride = try container.decodeIfPresent(String.self, forKey: .diffBaseOverride)
     }
 
     /// Custom only for `budgetInclusionReasons`: omitted entirely when empty
@@ -353,6 +362,7 @@ public struct MutationPlan: Codable, Sendable {
         if let parentWorkUnitID {
             try container.encode(parentWorkUnitID, forKey: .parentWorkUnitID)
         }
+        try container.encodeIfPresent(diffBaseOverride, forKey: .diffBaseOverride)
     }
 
     /// This plan narrowed to another work set: same parent `planID` and every
@@ -370,7 +380,7 @@ public struct MutationPlan: Codable, Sendable {
             configurationHash: configurationHash, sourceFileHashes: sourceFileHashes, mutations: mutations,
             skipped: skipped, operators: operators, budgetInclusionReasons: budgetInclusionReasons,
             budgetSelection: budgetSelection, planningHash: planningHash, identityVersion: identityVersion,
-            parentWorkUnitID: parentWorkUnitID ?? workUnitID
+            parentWorkUnitID: parentWorkUnitID ?? workUnitID, diffBaseOverride: diffBaseOverride
         )
     }
 

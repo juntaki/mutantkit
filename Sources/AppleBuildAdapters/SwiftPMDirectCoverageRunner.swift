@@ -100,7 +100,7 @@ enum SwiftPMDirectCoverageRunner {
         guard result.outputComplete else {
             return .unavailable(reason: "swiftpm-testing-helper's own output could not be fully captured")
         }
-        if let reason = disqualifyingReason(expectedTestCount: expectedTestCount, report: XUnitParser.parse(contentsOf: report)) {
+        if let reason = disqualifyingReason(expectedTestCount: expectedTestCount, report: XUnitParser.readSwiftTesting(report).report) {
             return .unavailable(reason: reason)
         }
         guard FileManager.default.fileExists(atPath: profileURL.path) else {

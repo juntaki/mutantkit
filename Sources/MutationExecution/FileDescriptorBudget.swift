@@ -1,3 +1,4 @@
+import Foundation
 import MutationModel
 
 #if canImport(Darwin)
@@ -136,20 +137,22 @@ public enum FileDescriptorBudget {
     /// limit: coverage measurement and mutant workers run one after the other (baseline, then mutants). If a mode
     /// ever overlaps them, budget their sum instead. Returns a one-line note
     /// naming what was reduced, or `nil` when nothing had to change.
-    public static func applyBudget(to execution: inout ExecutionSettings, softLimit: UInt64?) -> String? {
+    public static func applyBudget(
+        to execution: inout ExecutionSettings, softLimit: UInt64?,
+        cores: Int = ProcessInfo.processInfo.activeProcessorCount
+    ) -> String? {
         var reductions: [String] = []
-        let requested = execution.resolvedWorkerCount()
+        let requested = execution.resolvedWorkerCount(cores: cores)
         let granted = workers(requested: requested, softLimit: softLimit)
         if granted < requested {
             execution.workers = granted
             reductions.append("workers \(requested) -> \(granted)")
         }
-        if let coverage = execution.coverageWorkers {
-            let grantedCoverage = workers(requested: coverage, softLimit: softLimit)
-            if grantedCoverage < coverage {
-                execution.coverageWorkers = grantedCoverage
-                reductions.append("coverageWorkers \(coverage) -> \(grantedCoverage)")
-            }
+        let coverage = execution.resolvedCoverageWorkerCount(cores: cores)
+        let grantedCoverage = workers(requested: coverage, softLimit: softLimit)
+        if grantedCoverage < coverage {
+            execution.coverageWorkers = grantedCoverage
+            reductions.append("coverageWorkers \(coverage) -> \(grantedCoverage)")
         }
         guard !reductions.isEmpty, let softLimit else { return nil }
         return "Open-file limit \(softLimit) cannot carry the requested parallelism; reduced \(reductions.joined(separator: ", ")). "

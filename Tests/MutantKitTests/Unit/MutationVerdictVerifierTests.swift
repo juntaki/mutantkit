@@ -344,16 +344,111 @@ struct MutationVerdictVerifierIsolatedTests {
         #expect(record.outcome == .infrastructureFailure)
     }
 
-    @Test("a build failure recorded as a confirmed compiler crash is unviable, like a compilation error")
-    func confirmedCompilerCrashIsUnviable() throws {
-        let record = try verify { ref in
+    private func crashBuild(
+        exit: Int32? = 1, directory: String, name: String = "A", sourceHash: String? = nil
+    ) throws -> CompilerCrashBuildObservation {
+        let output = """
+        Stack dump:
+        2.\tWhile type-checking declaration '\(name)' at /tmp/x/Sources/A.swift:3:5
+        4  swift-frontend           0x0000000105a7fb84 swift::Lowering::\(name)::emit(swift::ApplyExpr*) + 528
+        """
+        let signature: CompilerCrashSignature = try #require(CompilerCrashSignature(output: output))
+        return CompilerCrashBuildObservation(
+            command: CommandRecord(executable: "swift", arguments: ["build"], workingDirectory: directory, exitCode: exit),
+            sourceHash: sourceHash ?? makeEvidence(buildProductHash: nil, activation: nil).sourceAfterHash,
+            signature: signature
+        )
+    }
+
+    private func confirmedCrashOutcome(
+        _ confirmation: (CompilerCrashBuildObservation) throws -> CompilerCrashConfirmation?
+    ) throws -> VerifiedMutationRecord {
+        let primary = try crashBuild(directory: "/sandbox/1")
+        let build = BuildObservation(
+            outcome: .failed(kind: .confirmedCompilerCrash, diagnosis: "crashed twice", command: primary.command),
+            compilerCrashConfirmation: try confirmation(primary)
+        )
+        return try verify { ref in
             MutationObservations(
-                plannedMutation: ref, sourceApplication: .applied(makeEvidence(buildProductHash: nil, activation: nil)),
-                build: BuildObservation(outcome: .failed(kind: .confirmedCompilerCrash, diagnosis: "crashed twice", command: nil))
+                plannedMutation: ref, sourceApplication: .applied(makeEvidence(buildProductHash: nil, activation: nil)), build: build
             )
+        }
+    }
+
+    @Test("a confirmed compiler crash with two matching, independent crash observations is unviable")
+    func confirmedCompilerCrashIsUnviable() throws {
+        let record = try confirmedCrashOutcome { primary in
+            CompilerCrashConfirmation(primary: primary, confirming: try crashBuild(directory: "/sandbox/2"))
         }
         #expect(record.outcome == .unviable)
         guard case .unviable = record.proof else { Issue.record("expected .unviable"); return }
+    }
+
+    @Test("a confirmed compiler crash kind without its observations is an infrastructure failure")
+    func confirmedCompilerCrashWithoutObservations() throws {
+        let record = try confirmedCrashOutcome { _ in nil }
+        #expect(record.outcome == .infrastructureFailure)
+    }
+
+    @Test("a confirming crash with a different signature is an infrastructure failure")
+    func confirmedCompilerCrashDifferentSignature() throws {
+        let record = try confirmedCrashOutcome { primary in
+            CompilerCrashConfirmation(primary: primary, confirming: try crashBuild(directory: "/sandbox/2", name: "B"))
+        }
+        #expect(record.outcome == .infrastructureFailure)
+    }
+
+    @Test("a confirming build in the primary's own sandbox is an infrastructure failure")
+    func confirmedCompilerCrashSameSandbox() throws {
+        let record = try confirmedCrashOutcome { primary in
+            CompilerCrashConfirmation(primary: primary, confirming: try crashBuild(directory: "/sandbox/1"))
+        }
+        #expect(record.outcome == .infrastructureFailure)
+    }
+
+    @Test("a crash without a recorded non-zero exit status is an infrastructure failure")
+    func confirmedCompilerCrashWithoutExitStatus() throws {
+        let missing = try confirmedCrashOutcome { primary in
+            CompilerCrashConfirmation(primary: primary, confirming: try crashBuild(exit: nil, directory: "/sandbox/2"))
+        }
+        let zero = try confirmedCrashOutcome { primary in
+            CompilerCrashConfirmation(primary: primary, confirming: try crashBuild(exit: 0, directory: "/sandbox/2"))
+        }
+        #expect(missing.outcome == .infrastructureFailure)
+        #expect(zero.outcome == .infrastructureFailure)
+    }
+
+    @Test("a recorded primary crash that is not the reported build is an infrastructure failure")
+    func confirmedCompilerCrashForeignPrimary() throws {
+        let record = try confirmedCrashOutcome { _ in
+            CompilerCrashConfirmation(
+                primary: try crashBuild(directory: "/sandbox/foreign"), confirming: try crashBuild(directory: "/sandbox/2")
+            )
+        }
+        #expect(record.outcome == .infrastructureFailure)
+    }
+
+    @Test("a confirming build of different source is an infrastructure failure")
+    func confirmedCompilerCrashForeignSource() throws {
+        let record = try confirmedCrashOutcome { primary in
+            CompilerCrashConfirmation(primary: primary, confirming: try crashBuild(directory: "/sandbox/2", sourceHash: "other"))
+        }
+        #expect(record.outcome == .infrastructureFailure)
+    }
+
+    @Test("an archived confirmed-crash build without the new field decodes and is not unviable")
+    func archivedConfirmedCompilerCrashDecodesAsInsufficient() throws {
+        let observation = BuildObservation(outcome: .failed(kind: .confirmedCompilerCrash, diagnosis: "old", command: nil))
+        var json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(observation)) as? [String: Any])
+        json.removeValue(forKey: "compilerCrashConfirmation")
+        let decoded = try JSONDecoder().decode(BuildObservation.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(decoded.compilerCrashConfirmation == nil)
+        let record = try verify { ref in
+            MutationObservations(
+                plannedMutation: ref, sourceApplication: .applied(makeEvidence(buildProductHash: nil, activation: nil)), build: decoded
+            )
+        }
+        #expect(record.outcome == .infrastructureFailure)
     }
 
     @Test("notMaterialized: a no-op canary that passed on a product identical to the baseline's — not scored, not cached")
@@ -494,6 +589,48 @@ struct MutationVerdictVerifierConfirmationTests {
             )
         }
         #expect(record.outcome == .flaky)
+    }
+
+    /// The diagnosis names only the first few crashed tests and a count.
+    @Test(
+        "confirmCrash: identical diagnosis, the failing-test sets decide",
+        arguments: [(["B", "A"], MutationOutcome.killedByCrash), (["A", "C"], .flaky)]
+    )
+    func confirmCrashFailingSet(rebuildFailing: [String], expected: MutationOutcome) throws {
+        func crashed(_ failing: [String]) -> TestRunResult {
+            run(status: .crashed, summary: TestOutcomeSummary(
+                total: failing.count, passed: 0, failed: failing.count, failingTests: failing, durationSeconds: nil
+            ))
+        }
+        let record = try verify { ref in
+            MutationObservations(
+                plannedMutation: ref, sourceApplication: .applied(makeEvidence(buildProductHash: "h1", activation: provenIsolated)),
+                build: BuildObservation(outcome: .succeeded(buildProductHash: "h1", command: nil)),
+                test: SingleTestObservation(run: crashed(["A", "B"]), applicationEvidence: .isolated(provenIsolated)),
+                confirmations: [ConfirmationObservation(kind: .crash, run: crashed(rebuildFailing), originalDiagnosis: "diag:crashed")]
+            )
+        }
+        #expect(record.outcome == expected)
+    }
+
+    @Test("confirmCrash: only one run has a per-test breakdown — flaky")
+    func confirmCrashOneSidedBreakdown() throws {
+        let broken = TestOutcomeSummary(total: 1, passed: 0, failed: 1, failingTests: ["A"], durationSeconds: nil)
+        for (primary, confirming) in [(broken, nil), (nil, broken)] {
+            let record = try verify { ref in
+                MutationObservations(
+                    plannedMutation: ref, sourceApplication: .applied(makeEvidence(buildProductHash: "h1", activation: provenIsolated)),
+                    build: BuildObservation(outcome: .succeeded(buildProductHash: "h1", command: nil)),
+                    test: SingleTestObservation(
+                        run: run(status: .crashed, summary: primary), applicationEvidence: .isolated(provenIsolated)
+                    ),
+                    confirmations: [ConfirmationObservation(
+                        kind: .crash, run: run(status: .crashed, summary: confirming), originalDiagnosis: "diag:crashed"
+                    )]
+                )
+            }
+            #expect(record.outcome == .flaky)
+        }
     }
 
     @Test("confirmCrash: rebuild did not crash at all — flaky")

@@ -215,8 +215,9 @@ public enum PerTestCoverageAttribution {
     /// shortest ranked group, not the longest. Order only: the merged map is order-independent.
     static func dispatchOrder(_ groups: [[TestIdentifier]], baselineTestDurations: [String: Double]?) -> [[TestIdentifier]] {
         guard let durations = baselineTestDurations, groups.count > 1 else { return groups }
+        let index = BaselineDurationIndex(durations)
         let seconds: [Double?] = groups.map { group in
-            let known = group.compactMap { TimeoutController.baselineSeconds(of: $0, in: durations) }
+            let known = group.compactMap { index.seconds(of: $0) }
             // A group that took no measurable time (skipped tests) says nothing about its length, and must not
             // be the one measured first: it may never build what the other slots wait for.
             let total = known.reduce(0, +)

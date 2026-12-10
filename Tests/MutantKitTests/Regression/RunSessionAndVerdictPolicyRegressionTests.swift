@@ -266,7 +266,7 @@ struct HybridRunTwoRunnerInstancesRegressionTests {
             "runFallbackPortion(...) not found where this test expects it in HybridExecutionEngine.swift"
         )
         #expect(body.contains("guard !fallbackIDs.isEmpty else { return nil }"))
-        #expect(body.contains("MutationRunner("), "expected the fallback portion to construct a real MutationRunner")
+        #expect(body.contains("isolatedRunner("), "expected the fallback portion to construct a real MutationRunner")
     }
 
     @Test("The schemata portion constructs a distinct SchemataMutationRunner, not the same runner type")

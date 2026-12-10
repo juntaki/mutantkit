@@ -58,7 +58,8 @@ public struct SandboxInputClosure: Sendable, Equatable {
         public let relativePath: String
         public let kind: SandboxCopyWalk.Kind
         /// File: content hash. Symbolic link: hash of the link text (a link
-        /// is recreated, never followed). Directory: `nil`.
+        /// is recreated, never followed; see `digest(excludingProjectRelativePaths:)`
+        /// for what it points at). Directory: `nil`.
         public let identity: String?
         /// Symbolic link: the link text.
         public let linkTarget: String?
@@ -120,15 +121,7 @@ public struct SandboxInputClosure: Sendable, Equatable {
         )
     }
 
-    /// `digest`, leaving out the project entries at `excludingProjectRelativePaths`
-    /// (and anything below a directory named there): files that are copied into
-    /// every sandbox but that the caller has decided cannot affect what a
-    /// cache or checkpoint holds (the configuration file, the plan file).
-    public func digest(excludingProjectRelativePaths: Set<String>) -> String {
-        Self.digest(excludes: excludes, roots: roots, excludingProjectRelativePaths: excludingProjectRelativePaths)
-    }
-
-    private static func digest(excludes: [String], roots: [Root], excludingProjectRelativePaths: Set<String>) -> String {
+    static func digest(excludes: [String], roots: [Root], excludingProjectRelativePaths: Set<String>) -> String {
         var lines = ["excludes=" + excludes.joined(separator: "\u{1F}")]
         for (index, root) in roots.enumerated() {
             lines.append("root=\(root.containerRelativePath.utf8.count):\(root.containerRelativePath)")
@@ -140,7 +133,7 @@ public struct SandboxInputClosure: Sendable, Equatable {
         return ContentHash.of(lines.joined(separator: "\n"))
     }
 
-    private static func isExcluded(_ path: String, by excluded: Set<String>) -> Bool {
+    static func isExcluded(_ path: String, by excluded: Set<String>) -> Bool {
         excluded.contains { path == $0 || path.hasPrefix($0 + "/") }
     }
 

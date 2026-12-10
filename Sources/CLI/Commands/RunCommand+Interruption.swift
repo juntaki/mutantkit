@@ -28,6 +28,8 @@ final class RunSignalHandler: @unchecked Sendable {
     private let onAbort: @Sendable () -> Void
     private let log: @Sendable (String) -> Void
     private var sources: [DispatchSourceSignal] = []
+    /// What each handled signal did before `start()`.
+    private var previousActions: [(number: Int32, action: sigaction)] = []
     private let queue = DispatchQueue(label: "mutantkit.run.signals")
 
     init(
@@ -55,6 +57,8 @@ final class RunSignalHandler: @unchecked Sendable {
 
     func start() {
         for number in Self.handledSignals {
+            var previous = sigaction()
+            if sigaction(number, nil, &previous) == 0 { previousActions.append((number, previous)) }
             // The default disposition would kill the process before the
             // dispatch source ever saw the signal.
             signal(number, SIG_IGN)
@@ -65,12 +69,13 @@ final class RunSignalHandler: @unchecked Sendable {
         }
     }
 
-    /// Restores the default dispositions, so a signal after the run no longer
-    /// goes to a handler nobody is listening to.
+    /// Restores the dispositions the process had before `start()`, so a signal
+    /// after the run no longer goes to a handler nobody is listening to.
     func finish() {
         for source in sources { source.cancel() }
         sources = []
-        for number in Self.handledSignals { signal(number, SIG_DFL) }
+        for var previous in previousActions { sigaction(previous.number, &previous.action, nil) }
+        previousActions = []
     }
 
     func handle(signalName: String) {
@@ -111,6 +116,14 @@ extension RunCommand {
             print("\n" + cancelledSummary(signalName: stop.signalName, checkpointed: hasGracefulStage))
             throw ExitCode(MutantKitExit.interrupted)
         }
+    }
+
+    /// What an isolated run does that a schemata run, its isolated fallback included, does not.
+    static func schemataUnsupportedModesNote(_ execution: ExecutionSettings) -> String {
+        let note = "The schemata strategy does not checkpoint, resume or reuse cached results: every mutant is evaluated again."
+        return execution.earlyAbortSelectedTests
+            ? note + " execution.earlyAbortSelectedTests does not stop its isolated fallbacks early."
+            : note
     }
 
     /// What to tell the user when a forced stop cancelled a run that has no report to write: the

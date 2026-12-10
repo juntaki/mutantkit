@@ -27,6 +27,9 @@ sources:
   exclude: ["**/Generated/**", "**/*Mock.swift"]
 
 tests:
+  # Xcode projects may also list `Target/Class` or `Target/Class/method` (as for
+  # `-only-testing:`). For Swift Testing, name the suite types (`Outer/Inner` when
+  # nested), not `@Suite` display names. An entry matching no test skips per-test coverage with a warning.
   targets: [AppTests]
   # Swift packages only. Off by default. SwiftPM writes the XCTest half of its
   # structured report only in parallel mode, so every ordinary test run (the
@@ -59,6 +62,13 @@ execution:
   # "Recommended production profile" in docs/execution.md for why.
   workers: auto
   budget:
+    # Applied by `plan`. `run` also applies it to a plan holding more mutants
+    # that no budget has cut yet; `run --max-mutants` applies to any plan. From
+    # a plan no budget has cut, `run` picks what `plan` would pick; from a
+    # budgeted one it picks among that plan's mutants. The rest are recorded as
+    # `budgetExceeded` skips, the score is partial and the plan that ran is
+    # saved as `.mutantkit/plan-<workUnitID>.json`. A shard narrowed this way
+    # cannot be merged: set the limit on `plan` instead.
     maxMutants: 50
   # Off by default. When on, a mutant that looks killed is re-run once before
   # the verdict is trusted; if the second run does not fail the same way, it is
@@ -195,8 +205,8 @@ reports: [console, xcode, stryker-json, html]
 # records only ever carry environment variables the tool itself set (today
 # none), already redacted; the archive stores them as recorded.
 # The archive can be large and never changes a verdict or a score. Results
-# resumed from a checkpoint, served from the cache, or embedded by the
-# schemata strategy have no observations in this run and stay "not verifiable".
+# resumed from a checkpoint or served from the cache have no observations in
+# this run and stay "not verifiable".
 # Archives accumulate: each run with `archive: true` adds a new directory
 # under `.mutantkit/evidence/` and nothing removes it by default (there is no
 # `clean` command; delete directories by hand if you prefer). `keep: N`

@@ -38,13 +38,13 @@ struct XUnitFabricationTests {
             """
         ])
 
-        #expect(XUnitParser.summary(forRequestedOutput: requested) == nil)
+        #expect(XUnitParser.observe(requestedOutput: requested).summary == nil)
     }
 
     @Test("A missing report reads as no data")
     func missingReportIsNotAMeasurement() throws {
         let requested = try write([:])
-        #expect(XUnitParser.summary(forRequestedOutput: requested) == nil)
+        #expect(XUnitParser.observe(requestedOutput: requested).summary == nil)
     }
 
     /// Both frameworks in one package: the counts must come from both files.
@@ -75,7 +75,7 @@ struct XUnitFabricationTests {
             """
         ])
 
-        let summary = try #require(XUnitParser.summary(forRequestedOutput: requested))
+        let summary = try #require(XUnitParser.observe(requestedOutput: requested).summary)
         #expect(summary.total == 4)
         #expect(summary.failed == 2)
         #expect(summary.passed == 2)
@@ -104,7 +104,7 @@ struct XUnitFabricationTests {
             """
         ])
 
-        let summary = try #require(XUnitParser.summary(forRequestedOutput: requested))
+        let summary = try #require(XUnitParser.observe(requestedOutput: requested).summary)
         #expect(summary.total == 2)
         #expect(summary.failed == 1)
         #expect(summary.passed == 1)
@@ -112,92 +112,10 @@ struct XUnitFabricationTests {
     }
 }
 
-/// `rawExecutedCount` is the opposite fact `summary` protects against
-/// fabricating: proof that a real zero was recorded (P12-B Finding C), not
-/// proof that a nonzero measurement exists. It must never collapse a real,
-/// structured zero the way `summary` deliberately does.
-@Suite("Regression: raw executed counts are never collapsed")
-struct XUnitRawExecutedCountTests {
-    private func write(_ contents: [String: String]) throws -> URL {
-        let directory = TestTemp.root
-            .appendingPathComponent("xunit-raw-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        for (name, xml) in contents {
-            try Data(xml.utf8).write(to: directory.appendingPathComponent(name))
-        }
-        return directory.appendingPathComponent("report.xml")
-    }
-
-    /// The exact shape a zero-match Swift Testing selection leaves behind
-    /// (confirmed live in B0): a real report file exists, and it really
-    /// says zero.
-    @Test("An all-zero report reads as a real zero, not as no data")
-    func allZeroReportReadsAsZero() throws {
-        let requested = try write([
-            "report-swift-testing.xml": """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <testsuites>
-              <testsuite name="TestResults" errors="0" tests="0" failures="0" skipped="0" time="0.0001" />
-            </testsuites>
-            """
-        ])
-
-        #expect(XUnitParser.rawExecutedCount(forRequestedOutput: requested) == 0)
-    }
-
-    /// No report of any kind was written at all -- genuinely unknown, unlike
-    /// a report that exists and says zero.
-    @Test("A missing report stays unknown")
-    func missingReportStaysUnknown() throws {
-        let requested = try write([:])
-        #expect(XUnitParser.rawExecutedCount(forRequestedOutput: requested) == nil)
-    }
-
-    @Test("Counts from both frameworks are summed")
-    func bothFrameworksAreSummed() throws {
-        let requested = try write([
-            "report.xml": """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <testsuites>
-              <testsuite name="LibTests" tests="2" failures="0" skipped="0" time="0.06" />
-            </testsuites>
-            """,
-            "report-swift-testing.xml": """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <testsuites>
-              <testsuite name="TestResults" tests="1" failures="0" skipped="0" time="0.001" />
-            </testsuites>
-            """
-        ])
-
-        #expect(XUnitParser.rawExecutedCount(forRequestedOutput: requested) == 3)
-    }
-
-    /// A disabled/conditionally-skipped test still reports `tests="1"
-    /// skipped="1"` -- codex review, P12-B Phase B3: counting it as executed
-    /// would let a selected test that never actually ran satisfy a
-    /// selected-test shortfall check.
-    @Test("Skipped tests do not count as executed")
-    func skippedTestsDoNotCountAsExecuted() throws {
-        let requested = try write([
-            "report-swift-testing.xml": """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <testsuites>
-              <testsuite name="TestResults" tests="1" failures="0" skipped="1" time="0.001" />
-            </testsuites>
-            """
-        ])
-
-        #expect(XUnitParser.rawExecutedCount(forRequestedOutput: requested) == 0)
-    }
-}
-
-/// `swiftTestingExecutedCount` is the evidence a narrowed, all-Swift-Testing
-/// selection's own shortfall check needs -- proof the *Swift Testing*
-/// report specifically recorded an execution, never a substitute drawn from
-/// the unrelated XCTest report at the requested path.
-@Suite("Regression: Swift Testing executed count never borrows from XCTest's report")
-struct XUnitSwiftTestingExecutedCountTests {
+/// The accounted count is the evidence a narrowed, all-Swift-Testing selection's shortfall check needs: it
+/// comes from the Swift Testing report alone, never from the XCTest report at the requested path.
+@Suite("Regression: the accounted selection never borrows from XCTest's report")
+struct XUnitSwiftTestingAccountedCountTests {
     private func write(_ contents: [String: String]) throws -> URL {
         let directory = TestTemp.root
             .appendingPathComponent("xunit-swift-testing-\(UUID().uuidString)")
@@ -206,62 +124,6 @@ struct XUnitSwiftTestingExecutedCountTests {
             try Data(xml.utf8).write(to: directory.appendingPathComponent(name))
         }
         return directory.appendingPathComponent("report.xml")
-    }
-
-    /// The exact scenario a mixed-framework merge would get wrong: the
-    /// requested (XCTest) path claims a real execution, but the Swift
-    /// Testing sibling -- the only report a Swift-Testing-shaped
-    /// selection's own claim is actually about -- says zero.
-    @Test("An XCTest report's nonzero count is never substituted for the Swift Testing sibling's own")
-    func xctestCountIsNeverBorrowed() throws {
-        let requested = try write([
-            "report.xml": """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <testsuites>
-              <testsuite name="LibTests" tests="1" failures="0" skipped="0" time="0.03" />
-            </testsuites>
-            """,
-            "report-swift-testing.xml": """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <testsuites>
-              <testsuite name="TestResults" tests="0" failures="0" skipped="0" time="0.0001" />
-            </testsuites>
-            """
-        ])
-
-        #expect(XUnitParser.swiftTestingExecutedCount(forRequestedOutput: requested) == 0)
-        // rawExecutedCount, by contrast, legitimately sums both -- this
-        // pins the two functions' different contracts against each other,
-        // not just against a fixture.
-        #expect(XUnitParser.rawExecutedCount(forRequestedOutput: requested) == 1)
-    }
-
-    @Test("A genuine Swift Testing execution is read from its own report")
-    func genuineSwiftTestingExecutionIsCounted() throws {
-        let requested = try write([
-            "report-swift-testing.xml": """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <testsuites>
-              <testsuite name="TestResults" tests="1" failures="0" skipped="0" time="0.001" />
-            </testsuites>
-            """
-        ])
-
-        #expect(XUnitParser.swiftTestingExecutedCount(forRequestedOutput: requested) == 1)
-    }
-
-    @Test("A skipped Swift Testing test does not count as executed")
-    func skippedSwiftTestingTestDoesNotCount() throws {
-        let requested = try write([
-            "report-swift-testing.xml": """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <testsuites>
-              <testsuite name="TestResults" tests="1" failures="0" skipped="1" time="0.001" />
-            </testsuites>
-            """
-        ])
-
-        #expect(XUnitParser.swiftTestingExecutedCount(forRequestedOutput: requested) == 0)
     }
 
     /// Real SwiftPM output for a four-test suite where one test is `.enabled(if:)`-skipped: the suite
@@ -285,7 +147,7 @@ struct XUnitSwiftTestingExecutedCountTests {
             """
         ])
 
-        #expect(XUnitParser.swiftTestingAccountedCount(forRequestedOutput: requested) == 4)
+        #expect(XUnitParser.observe(requestedOutput: requested).swiftTestingAccountedCount == 4)
     }
 
     @Test("Without testcase elements the accounted count falls back to the suite attributes")
@@ -299,7 +161,7 @@ struct XUnitSwiftTestingExecutedCountTests {
             """
         ])
 
-        #expect(XUnitParser.swiftTestingAccountedCount(forRequestedOutput: requested) == 1)
+        #expect(XUnitParser.observe(requestedOutput: requested).swiftTestingAccountedCount == 1)
     }
 
     @Test("A missing Swift Testing sibling stays unknown, even if the requested path has a report")
@@ -313,6 +175,6 @@ struct XUnitSwiftTestingExecutedCountTests {
             """
         ])
 
-        #expect(XUnitParser.swiftTestingExecutedCount(forRequestedOutput: requested) == nil)
+        #expect(XUnitParser.observe(requestedOutput: requested).swiftTestingAccountedCount == nil)
     }
 }

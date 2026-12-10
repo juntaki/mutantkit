@@ -10,7 +10,7 @@ import Foundation
 ///
 /// Everything that varies between runs of the same crash is normalised away: addresses, offsets inside
 /// a function, and the directory a source file was in (each rebuild uses its own sandbox).
-public struct CompilerCrashSignature: Equatable, Sendable {
+public struct CompilerCrashSignature: Equatable, Codable, Sendable {
     /// The signal the crash banner names (`Segmentation fault`, `Illegal instruction`, `Abort trap`,
     /// `Bus error`), or `signal handler` when only the signal-handler frame shows that one was delivered.
     public let signal: String

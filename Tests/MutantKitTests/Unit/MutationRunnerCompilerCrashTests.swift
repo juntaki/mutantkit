@@ -21,6 +21,8 @@ struct MutationRunnerCompilerCrashTests {
         let outcome: MutationOutcome
         let build: ScriptedBuild
         let tests: ScriptedTests
+        /// The build observation the run archived for the mutant.
+        let observed: BuildObservation
     }
 
     private func outcome(_ script: [Script]) async throws -> Run {
@@ -32,12 +34,20 @@ struct MutationRunnerCompilerCrashTests {
         )
         let build = ScriptedBuild(script: script)
         let tests = ScriptedTests()
+        let archive = EvidenceArchiveWriter(
+            evidenceRoot: scratchRoot.appendingPathComponent("evidence"), runID: "run-a", plan: plan, policy: .permissive
+        )
         let runner = MutationRunner(
             plan: plan, configuration: Configuration(), projectRoot: root, build: build, test: tests,
-            workspaces: try WorkspaceManager(projectRoot: root, scratchRoot: scratchRoot)
+            workspaces: try WorkspaceManager(projectRoot: root, scratchRoot: scratchRoot), evidenceArchive: archive
         )
         let report = try await runner.run()
-        return Run(outcome: try #require(report.results.first).outcome, build: build, tests: tests)
+        _ = try archive.seal()
+        let entry = try #require(EvidenceArchiveReader.load(directory: archive.directory).entries.values.first)
+        return Run(
+            outcome: try #require(report.results.first).outcome, build: build, tests: tests,
+            observed: try #require(entry.observations.build)
+        )
     }
 
     @Test("the compiler crashes on the mutant and again in a fresh rebuild: unviable, tests never run")
@@ -49,6 +59,10 @@ struct MutationRunnerCompilerCrashTests {
         #expect(result == .unviable)
         #expect(await build.mutantBuilds == 2)
         #expect(await tests.mutantRuns == 0)
+        let confirmation = try #require(run.observed.compilerCrashConfirmation)
+        #expect(confirmation.primary.command.workingDirectory != confirmation.confirming.command.workingDirectory)
+        #expect(confirmation.primary.signature == confirmation.confirming.signature)
+        #expect(confirmation.primary.sourceHash == confirmation.confirming.sourceHash)
     }
 
     @Test("a crash that does not reproduce stays an infrastructure failure")
@@ -58,6 +72,9 @@ struct MutationRunnerCompilerCrashTests {
         let build = run.build
         #expect(result == .infrastructureFailure)
         #expect(await build.mutantBuilds == 2)
+        let confirming = try #require(run.observed.compilerCrashConfirmation?.confirming)
+        #expect(confirming.command.exitCode == 0)
+        #expect(confirming.signature == nil)
     }
 
     @Test("a rebuild that fails some other way does not confirm the crash")
@@ -109,6 +126,10 @@ struct MutationRunnerCompilerCrashTests {
 private enum Script {
     case crash(String), unidentifiedCrash, succeed, plainInfrastructure, compilationError
 
+    var isSuccess: Bool {
+        if case .succeed = self { true } else { false }
+    }
+
     /// Compiler output for the crash named `name`: the same name gives the same signature, another name a
     /// different one.
     static func crashOutput(_ name: String) -> String {
@@ -131,8 +152,8 @@ private actor ScriptedBuild: BuildAdapter {
 
     nonisolated func diagnose() async throws -> BuildDiagnosis { BuildDiagnosis(items: []) }
 
-    private nonisolated func command(_ workspace: URL) -> CommandRecord {
-        CommandRecord(executable: "swift", arguments: ["build"], workingDirectory: workspace.path)
+    private nonisolated func command(_ workspace: URL, exitCode: Int32 = 0) -> CommandRecord {
+        CommandRecord(executable: "swift", arguments: ["build"], workingDirectory: workspace.path, exitCode: exitCode)
     }
 
     func buildBaseline(in workspace: URL) async throws -> BuildArtifact {
@@ -142,7 +163,7 @@ private actor ScriptedBuild: BuildAdapter {
     func buildMutant(_ mutation: AppliedMutation, in workspace: URL) async throws -> BuildArtifact {
         mutantBuilds += 1
         let step = script.isEmpty ? .succeed : script.removeFirst()
-        let record = command(workspace)
+        let record = command(workspace, exitCode: step.isSuccess ? 0 : 1)
         switch step {
         case let .crash(name):
             let output = Script.crashOutput(name)

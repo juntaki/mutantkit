@@ -142,7 +142,7 @@ struct SchemataConfirmationAcceptanceTests {
         // `killedByAssertion` surviving `retestKilledMutants: true` is only
         // reachable when `confirmKill` finds a second, genuinely
         // independent run (its own fresh RunID/transcript/process — refused
-        // otherwise by `schemataConfirmationChainProblem`, pinned directly
+        // otherwise by `confirmationProofProblem`, pinned directly
         // by `SchemataConfirmationVerifierTests`) that failed the exact same
         // test(s) as the primary run — this outcome alone is the real,
         // end-to-end proof a second independent process ran and was

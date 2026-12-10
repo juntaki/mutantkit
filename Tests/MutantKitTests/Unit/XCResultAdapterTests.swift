@@ -485,3 +485,26 @@ extension XCResultAdapterTests {
         #expect(outcome.status == .passed)
     }
 }
+
+extension XCResultAdapterTests {
+    /// Xcode's crash frame can be `<deduplicated_symbol>`, a linker placeholder
+    /// naming no function, in one run and absent in an identical rebuild's run.
+    @Test("A deduplicated-symbol frame reads the same as no frame, and a named frame is kept")
+    func deduplicatedSymbolFrameNamesNoFrame() {
+        func diagnosis(_ failureText: String) -> String {
+            XCResultAdapter().classify(summary: TestSummaryJSON(
+                result: "Failed", totalTestCount: 1, passedTests: 0, failedTests: 1, skippedTests: 0,
+                expectedFailures: 0,
+                testFailures: [TestSummaryJSON.Failure(
+                    testName: "testCrashes()", targetName: "CheckoutTests", failureText: failureText,
+                    testIdentifierString: "CrashProbeTests/testCrashes()"
+                )],
+                startTime: nil, finishTime: nil
+            )).diagnosis
+        }
+
+        #expect(diagnosis("Crash: Checkout at <deduplicated_symbol>") == diagnosis("Crash: Checkout"))
+        #expect(diagnosis("Crash: Checkout at Cart.total()") != diagnosis("Crash: Checkout"))
+        #expect(diagnosis("Crash: Checkout at Cart.total()") != diagnosis("Crash: Checkout at Cart.add()"))
+    }
+}

@@ -24,6 +24,9 @@ import MutationModel
 /// nothing about `xcodebuild`, `swift test`, or simulators.
 public struct MutationRunner: Sendable {
     let plan: MutationPlan
+    /// The work unit results, artifacts and the report are stamped with: the plan's own, except for a
+    /// hybrid run's isolated fallback, which runs a subset of its parent's work unit.
+    let workUnitID: String
     let configuration: Configuration
     let build: any BuildAdapter
     let test: any TestAdapter
@@ -180,11 +183,14 @@ public struct MutationRunner: Sendable {
         priorityStore: TestPriorityStore? = nil,
         progress: MutationModel.ProgressReporter? = nil,
         evidenceArchive: EvidenceArchiveWriter? = nil,
+        reportedWorkUnitID: String? = nil,
         preEstablishedBaseline: SharedBaselineEstablisher.Outcome? = nil,
         stop: RunStopRequest? = nil,
         monotonicNow: @escaping @Sendable () -> TimeInterval = { Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000 }
     ) {
         self.plan = plan
+        let stampedWorkUnitID = reportedWorkUnitID ?? plan.workUnitID
+        self.workUnitID = stampedWorkUnitID
         self.configuration = configuration
         self.build = build
         self.test = test
@@ -212,13 +218,14 @@ public struct MutationRunner: Sendable {
             plan: plan,
             policy: policy,
             checkpoints: checkpoints,
-            artifactStore: artifactsRoot.map { ResultArtifactStore(root: $0, planID: plan.planID, workUnitID: plan.workUnitID) },
+            artifactStore: artifactsRoot.map { ResultArtifactStore(root: $0, planID: plan.planID, workUnitID: stampedWorkUnitID) },
             resultCache: resultCache,
             resultCacheDigest: resultCacheDigest,
             progress: progress,
             operationalIssues: operationalIssues,
             evidenceArchive: evidenceArchive,
-            stop: stop
+            stop: stop,
+            reportedWorkUnitID: stampedWorkUnitID
         )
         self.session = RunSession(
             projectRoot: projectRoot,
@@ -297,7 +304,7 @@ public struct MutationRunner: Sendable {
             if let digest = resultCacheDigest,
                let cached = await resultCache?.load(
                    MutationResultCache.Key(mutationID: point.id, contextDigest: digest),
-                   point: point, planID: plan.planID, workUnitID: plan.workUnitID
+                   point: point, planID: plan.planID, workUnitID: workUnitID
                ) {
                 cacheHits.append(cached)
             } else {
@@ -367,8 +374,8 @@ public struct MutationRunner: Sendable {
         await drainPriorityStoreIssues()
         return RunReport(
             planID: plan.planID,
-            workUnitID: plan.workUnitID,
-            resultWorkUnitIDs: [plan.workUnitID],
+            workUnitID: workUnitID,
+            resultWorkUnitIDs: [workUnitID],
             configurationHash: plan.configurationHash,
             executionImplementationVersion: ExecutionImplementationVersion.current,
             startedAt: startedAt,

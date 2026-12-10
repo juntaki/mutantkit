@@ -44,6 +44,7 @@ extension MutationConfirmationCoordinator {
         }
         let relocated = BuildArtifact(
             productsDirectory: clone, productHash: artifact.productHash,
+            productInventory: artifact.productInventory,
             xctestrunPath: artifact.xctestrunPath.map { clone.appendingPathComponent($0.lastPathComponent) },
             command: artifact.command
         )

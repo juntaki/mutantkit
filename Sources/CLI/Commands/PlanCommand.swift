@@ -32,6 +32,12 @@ struct PlanCommand: AsyncParsableCommand {
     @Option(name: .long, help: "Mutation suppression file. Defaults to .mutantkitignore when that file exists.")
     var ignoreFile: String?
 
+    @Option(name: .long, help: """
+    Only plan mutations matching a rule in this file (same grammar as .mutantkitignore). \
+    The rest are recorded as skipped (notIncluded).
+    """)
+    var includeFile: String?
+
     func run() async throws {
         let root = common.resolvedProjectRoot
         var settings = try ConfigurationLoader.load(explicitPath: common.configPath, projectRoot: root)
@@ -48,7 +54,9 @@ struct PlanCommand: AsyncParsableCommand {
         let liveSwiftPMSources = await SwiftPMLiveSourceResolution.resolve(configuration: settings, root: root)
 
         try Self.validateDiffBaseAndSince(diffBase: diffBase, since: since)
-        if let base = diffBase ?? since {
+        let includes = try includeFile.map { try Self.loadIncludeFilter($0, root: root) }
+        let diffBaseOverride = diffBase ?? since
+        if let base = diffBaseOverride {
             settings.execution.diffBase = base
         }
 
@@ -73,21 +81,28 @@ struct PlanCommand: AsyncParsableCommand {
 
         var externalRules = MutationSuppressionSet(rules: [])
         if let suppressionURL {
-            let contents = try String(contentsOf: suppressionURL, encoding: .utf8)
-            externalRules = try MutationSuppressionSet.parse(contents)
+            externalRules = try Self.loadRules(suppressionURL)
         }
 
         // Inline `mutantkit:disable` comments are read by the planner from the
         // same source snapshot it discovers from, so CLI and programmatic
         // callers get identical suppression and the budget sees only eligible
         // mutants.
-        let plan = try await MutationPlanner().makePlan(
+        let includeSource = includes?.source ?? ""
+        var plan = try await MutationPlanner().makePlan(
             configuration: settings,
             projectRoot: root,
             toolchain: toolchain,
             diffScope: scope,
-            inputs: PlanningExternalInputs(sourcesOverride: liveSwiftPMSources, suppressions: externalRules)
+            inputs: PlanningExternalInputs(
+                sourcesOverride: liveSwiftPMSources,
+                suppressions: externalRules,
+                includes: includes,
+                onIncludeGate: { Self.report($0, source: includeSource) }
+            )
         )
+
+        plan.diffBaseOverride = diffBaseOverride
 
         let suppressed = plan.skipped.filter { $0.reason == .userRequested }.count
         if suppressed > 0 || suppressionURL != nil {
@@ -132,6 +147,38 @@ struct PlanCommand: AsyncParsableCommand {
                 print("  \(entry.operatorID): eligible \(entry.eligible), selected \(entry.selected), " +
                     "budgetDropped \(entry.budgetDropped)")
             }
+        }
+    }
+
+    /// A rejected rule names its file: both rule files share one grammar.
+    private static func loadRules(_ url: URL) throws -> MutationSuppressionSet {
+        do {
+            return try MutationSuppressionSet.parse(String(contentsOf: url, encoding: .utf8))
+        } catch let error as MutationSuppressionError {
+            StderrDiagnostics.note("\(url.path): \(error)")
+            throw ExitCode(MutantKitExit.operationalError)
+        }
+    }
+
+    /// A file with no rules is bad input: it would plan nothing.
+    static func loadIncludeFilter(_ path: String, root: URL) throws -> MutationIncludeFilter {
+        let url = URL(fileURLWithPath: path, relativeTo: root).standardizedFileURL
+        let rules = try loadRules(url)
+        guard !rules.rules.isEmpty else {
+            StderrDiagnostics.note("--include-file \(path) contains no rules.")
+            throw ExitCode(MutantKitExit.operationalError)
+        }
+        return MutationIncludeFilter(rules: rules, source: path)
+    }
+
+    /// Include typos narrow silently, so every rule that matched nothing is named.
+    private static func report(_ summary: MutationIncludeFilter.Summary, source: String) {
+        print("Include filter: kept \(summary.kept) of \(summary.considered) (\(source))")
+        for rule in summary.unmatchedRules {
+            StderrDiagnostics.note("warning: include rule `\(rule)` matched no mutant.")
+        }
+        if summary.kept == 0, summary.considered > 0 {
+            StderrDiagnostics.note("warning: include rules kept 0 of \(summary.considered) mutants.")
         }
     }
 

@@ -39,6 +39,8 @@ final class FakeSchemataAdapter: BuildAdapter, SchemataBuildable, TestAdapter, S
     private static let processID: Int32 = 4242
 
     var scripts: [SchemataSelectorToken: Script] = [:]
+    /// Replaces the bytes of every transcript written: a run whose recording broke.
+    var transcriptOverride: Data?
     /// A synchronous side effect run once, at the start of a token's *next*
     /// `runSchemataToken` call, then discarded — lets a test corrupt
     /// something in the real (non-faked) `WorkspaceManager`'s state (e.g.
@@ -418,12 +420,11 @@ final class FakeSchemataAdapter: BuildAdapter, SchemataBuildable, TestAdapter, S
         // identical rationale.
         let imageUUID = Self.imageUUID(forBuildCall: Self.callIndex(from: artifact))
 
-        var data = Data()
-        data.append(Self.record(eventType: 1, runID: runID, script: script, token: token, sequence: 0, imageUUID: imageUUID))
+        var data = Self.record(eventType: 1, runID: runID, script: script, token: token, sequence: 0, imageUUID: imageUUID)
         if includeHit {
             data.append(Self.record(eventType: 2, runID: runID, script: script, token: token, sequence: 1, imageUUID: imageUUID))
         }
-        try data.write(to: URL(fileURLWithPath: transcriptPathString))
+        try (transcriptOverride ?? data).write(to: URL(fileURLWithPath: transcriptPathString))
 
         let verified = unverifiedCleanupOnDispatch[token] != tokenCallIndex
         return Self.scriptedResult(status, verified: verified)

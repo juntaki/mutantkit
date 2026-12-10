@@ -19,12 +19,13 @@ struct RunInputState: Sendable, Equatable {
     let workspaceRelativePath: String
     /// `SandboxInputClosure.digest(excludingProjectRelativePaths:)`: every
     /// file, link and directory the sandboxes carry, in the project and in
-    /// each local package outside it, ignored generated files included.
+    /// each local package outside it, ignored generated files included, and
+    /// the files absolute links point at.
     let sandboxInputDigest: String
 
     /// Bumped whenever what this state covers changes, so a digest computed
     /// under an older scheme is never mistaken for one computed under this.
-    static let closureVersion = "v3"
+    static let closureVersion = "v4"
 
     /// The components every identity derived from this state folds in.
     var identityComponents: [String] {
@@ -58,7 +59,7 @@ struct RunInputState: Sendable, Equatable {
         return RunInputState(
             worktreeContentState: worktree,
             workspaceRelativePath: closure.layout.workspaceRelativePath,
-            sandboxInputDigest: closure.digest(excludingProjectRelativePaths: excludingProjectRelativePaths)
+            sandboxInputDigest: try closure.digest(excludingProjectRelativePaths: excludingProjectRelativePaths)
         )
     }
 }

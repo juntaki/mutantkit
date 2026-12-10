@@ -105,7 +105,7 @@ public struct BaselineCoverageMeasurement: Sendable {
                     // mutant against the whole suite) but expensive, and
                     // impossible to notice from the outside — the cache
                     // directory is simply never created.
-                    let diagnosis = "per-test coverage could not be attributed for any test. Every mutant will run " +
+                    let diagnosis = "no per-test coverage map was produced. Every mutant will run " +
                         "the full configured test list, and nothing was cached, so the next run measures again."
                     Self.note("warning: \(diagnosis)")
                     await operationalIssues?.append(

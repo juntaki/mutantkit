@@ -30,6 +30,48 @@ struct MutationVerdictVerifierSchemataChainTests {
         #expect(record.outcome == .infrastructureFailure)
     }
 
+    private var unreadObservation: SchemataExecutionObservation {
+        SchemataExecutionObservation(
+            expectation: schemataObservation.expectation, buildReceipt: schemataObservation.buildReceipt,
+            transcript: RuntimeTranscript(protocolVersion: 3, records: []), transcriptFailure: "permission denied"
+        )
+    }
+
+    @Test("unread transcript: infrastructureFailure with its cause, even when coverage says uncovered")
+    func unreadTranscriptIsNeverNoCoverage() throws {
+        let record = try verify(schemataObservations(
+            status: .passed, observation: unreadObservation,
+            coverage: CoverageObservation(mutatedLineWasExecuted: false, source: "xccov")
+        ))
+        guard case let .excluded(proof) = record.proof else {
+            Issue.record("expected an exclusion, got \(record.outcome)")
+            return
+        }
+        #expect(proof.outcome == .infrastructureFailure)
+        #expect(proof.diagnosis.contains("permission denied"))
+    }
+
+    @Test("unread transcript: a failed or crashed run is not a kill", arguments: [TestRunStatus.failed, .crashed])
+    func unreadTranscriptIsNeverAKill(status: TestRunStatus) throws {
+        let record = try verify(schemataObservations(status: status, observation: unreadObservation))
+        #expect(record.outcome == .infrastructureFailure)
+    }
+
+    @Test("unread transcript: a timed-out run stays timedOut")
+    func unreadTranscriptKeepsTimeout() throws {
+        let record = try verify(schemataObservations(status: .timedOut, observation: unreadObservation))
+        #expect(record.outcome == .timedOut)
+    }
+
+    @Test("an observation stored without a transcript failure field decodes as one that was read")
+    func observationWithoutFailureFieldDecodes() throws {
+        let encoded = try JSONEncoder().encode(schemataObservation)
+        #expect(!String(decoding: encoded, as: UTF8.self).contains("transcriptFailure"))
+        let decoded = try JSONDecoder().decode(SchemataExecutionObservation.self, from: encoded)
+        #expect(decoded == schemataObservation)
+        #expect(decoded.transcriptFailure == nil)
+    }
+
     @Test("schemata killedByAssertion: failed, the whole chain verifies uniquely")
     func schemataKilled() throws {
         let record = try verify(schemataObservations(status: .failed, observation: schemataObservation))

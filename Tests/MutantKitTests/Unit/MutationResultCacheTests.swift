@@ -213,51 +213,6 @@ struct MutationResultCacheTests {
         #expect(loaded?.confirmationDurationSeconds == 1)
     }
 
-    // MARK: - the verified-verdict cache gate: verificationVersion gating
-
-    @Test("A record stamped by an older verifier version is a miss, not served stale")
-    func staleVerificationVersionMisses() async throws {
-        let point = try makeAnchoredPoint()
-        let key = MutationResultCache.Key(mutationID: point.id, contextDigest: "digest-A")
-        let observations = makeObservations(point: point, outcome: .killedByAssertion, planID: planID, workUnitID: workUnitID)
-
-        // `store` always stamps the version from re-verifying `observations`
-        // itself (the authoritative verdict pipeline) — a stale version can no longer be
-        // injected through the public API, so this simulates the on-disk
-        // shape a superseded verifier would have left behind directly, the
-        // same way `legacyRecordWithoutVersionFieldMisses` below does.
-        try writeRawCacheRecord(key: key, observations: observations, verificationVersion: MutationVerdictVerifier.currentVersion - 1)
-
-        let cache = MutationResultCache(root: root, policy: .permissive)
-        let loaded = await load(cache, key, point: point)
-
-        #expect(loaded == nil, "a superseded verifier version must not be served")
-    }
-
-    @Test("A legacy record with no verificationVersion field at all is a miss, not migrated")
-    func legacyRecordWithoutVersionFieldMisses() async throws {
-        let point = try makeAnchoredPoint()
-        let key = MutationResultCache.Key(mutationID: point.id, contextDigest: "digest-legacy")
-        let observations = makeObservations(point: point, outcome: .killedByAssertion, planID: planID, workUnitID: workUnitID)
-
-        // Simulate a cache file written before `verificationVersion` existed:
-        // encode the old shape (`key`/`observations` only) directly to the
-        // same storage path `store` would use, bypassing the public API
-        // entirely.
-        struct LegacyCacheRecord: Codable {
-            let key: MutationResultCache.Key
-            let observations: MutationObservations
-        }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let data = try JSONEncoder().encode(LegacyCacheRecord(key: key, observations: observations))
-        try data.write(to: root.appendingPathComponent(storageName(for: key)))
-
-        let cache = MutationResultCache(root: root, policy: .permissive)
-        let loaded = await load(cache, key, point: point)
-
-        #expect(loaded == nil, "a pre-PR-C record must be discarded, not silently trusted")
-    }
-
     private func makeScratch() -> URL {
         let url = TestTemp.root
             .appendingPathComponent("mutation-result-cache-tests-\(UUID().uuidString)")
@@ -267,26 +222,6 @@ struct MutationResultCacheTests {
 
     private func storageName(for key: MutationResultCache.Key) -> String {
         ContentHash.shortDigest(of: key.mutationID.rawValue + "\u{1F}" + key.contextDigest, length: 32) + ".json"
-    }
-
-    private func writeRawCacheRecord(
-        key: MutationResultCache.Key, observations: MutationObservations,
-        verificationVersion: Int, executionVersion: Int = ExecutionImplementationVersion.current
-    ) throws {
-        struct RawCacheRecord: Codable {
-            let key: MutationResultCache.Key
-            let observations: MutationObservations
-            let verificationVersion: Int
-            let executionVersion: Int
-        }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let data = try JSONEncoder().encode(
-            RawCacheRecord(
-                key: key, observations: observations,
-                verificationVersion: verificationVersion, executionVersion: executionVersion
-            )
-        )
-        try data.write(to: root.appendingPathComponent(storageName(for: key)))
     }
 }
 
@@ -497,65 +432,11 @@ extension MutationResultCacheTests {
 
 /// Split from the primary suite above purely to stay under this project's
 /// `type_body_length` SwiftLint limit, not because these tests belong to a
-/// different feature — the cache-soundness gap-fix regressions for
-/// `ExecutionImplementationVersion`.
+/// different feature.
 extension MutationResultCacheTests {
-    // MARK: - Cache-soundness gap fix: executionVersion gating
+    // MARK: - Re-verification on load
 
-    /// Mirrors `staleVerificationVersionMisses` exactly, for the sibling
-    /// mechanism `ExecutionImplementationVersion` adds: a record stamped by
-    /// a superseded execution-implementation version must never be served,
-    /// the same "no migration" convention `verificationVersion` already
-    /// established.
-    @Test("A record stamped by an older execution-implementation version is a miss, not served stale")
-    func staleExecutionVersionMisses() async throws {
-        let point = try makeAnchoredPoint()
-        let key = MutationResultCache.Key(mutationID: point.id, contextDigest: "digest-execversion")
-        let observations = makeObservations(point: point, outcome: .killedByAssertion, planID: planID, workUnitID: workUnitID)
-
-        try writeRawCacheRecord(
-            key: key, observations: observations,
-            verificationVersion: MutationVerdictVerifier.currentVersion, executionVersion: ExecutionImplementationVersion.current - 1
-        )
-
-        let cache = MutationResultCache(root: root, policy: .permissive)
-        let loaded = await load(cache, key, point: point)
-
-        #expect(loaded == nil, "a superseded execution-implementation version must not be served")
-    }
-
-    @Test("A legacy record with no executionVersion field at all is a miss, not migrated")
-    func legacyRecordWithoutExecutionVersionFieldMisses() async throws {
-        let point = try makeAnchoredPoint()
-        let key = MutationResultCache.Key(mutationID: point.id, contextDigest: "digest-legacy-execversion")
-        let observations = makeObservations(point: point, outcome: .killedByAssertion, planID: planID, workUnitID: workUnitID)
-
-        // Simulate a cache file written before `executionVersion` existed —
-        // the exact on-disk shape this whole change ships as a migration
-        // target for: `verificationVersion` present (an older field), but
-        // no `executionVersion` key at all.
-        struct PreExecutionVersionCacheRecord: Codable {
-            let key: MutationResultCache.Key
-            let observations: MutationObservations
-            let verificationVersion: Int
-        }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let data = try JSONEncoder().encode(
-            PreExecutionVersionCacheRecord(
-                key: key, observations: observations, verificationVersion: MutationVerdictVerifier.currentVersion
-            )
-        )
-        try data.write(to: root.appendingPathComponent(storageName(for: key)))
-
-        let cache = MutationResultCache(root: root, policy: .permissive)
-        let loaded = await load(cache, key, point: point)
-
-        #expect(loaded == nil, "a pre-executionVersion record must be discarded, not silently trusted")
-    }
-
-    /// The real-world adversarial scenario `ExecutionImplementationVersion`'s
-    /// own doc comment describes is one *shape* of a broader, already-real
-    /// risk this test targets directly: an operator's replacement-text logic
+    /// A real risk this test targets directly: an operator's replacement-text logic
     /// changing for an *unchanged* site, without a corresponding
     /// `operatorVersion` bump. `MutationID` alone (`operatorID` +
     /// `operatorVersion` + site identity, never `replacementText` itself)

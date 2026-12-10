@@ -85,7 +85,7 @@ struct RunCommand: AsyncParsableCommand {
             StderrDiagnostics.note("No plan at \(planURL.path). Run `mutantkit plan` first.")
             throw ExitCode(MutantKitExit.operationalError)
         }
-        let loadedPlan = try MutationPlan.decode(from: Data(contentsOf: planURL))
+        let suppliedPlan = try MutationPlan.decode(from: Data(contentsOf: planURL))
 
         let runDirectory = root.appendingPathComponent(".mutantkit")
 
@@ -112,6 +112,11 @@ struct RunCommand: AsyncParsableCommand {
         let lockAcquisition = try DestinationLock.acquire(context: resolution.context, runDirectory: runDirectory)
         let runLock = lockAcquisition.lock
         defer { runLock.release() }
+
+        let loadedPlan = try Self.applyingMutantLimit(
+            settingsAsConfigured.execution.budget, fromCommandLine: overrides.maxMutants != nil,
+            to: suppliedPlan, runDirectory: runDirectory
+        )
 
         // See `ExecutionProfileSupport.resolveProfile`'s own doc comment
         // for why this now runs *after* lock acquisition, not before: a
@@ -212,7 +217,7 @@ struct RunCommand: AsyncParsableCommand {
         // the run proceeds with today's single-shared-device behavior
         // rather than aborting a run the user otherwise asked for.
         let poolProvision = await Self.provisionSimulatorWorkerPoolIfNeeded(
-            resolution: resolution, configuration: settings, projectRoot: root
+            resolution: resolution, configuration: settings
         )
         resolution = poolProvision.resolution
         // `do`/`catch` around the rest of this function, not a `defer`:
@@ -229,7 +234,7 @@ struct RunCommand: AsyncParsableCommand {
             // already tripped the run-level abort.
             try RunContainmentMonitor.current?.throwIfAborted()
             try await runAfterSimulatorPoolProvisioned(PostProvisioningInputs(
-                root: root, settings: RunConfiguration(resolved: settings, asConfigured: settingsAsConfigured),
+                root: root, settings: try runConfiguration(settings, asConfigured: settingsAsConfigured, projectRoot: root),
                 loadedPlan: loadedPlan, resolution: resolution,
                 runDirectory: runDirectory, resourceSnapshot: resourceSnapshot, simulatorPreparation: simulatorPreparation
             ))
@@ -238,22 +243,6 @@ struct RunCommand: AsyncParsableCommand {
             await poolProvision.cleanup()
             throw error
         }
-    }
-
-    /// The adapter, rebuilt for the run's sandbox layout: laid out once,
-    /// here, and handed to every sandbox of the run, it is the project plus
-    /// every local package outside it that the build reads.
-    private static func resolveAdapterAndLayout(
-        settings: Configuration, root: URL, runDirectory: URL
-    ) async throws -> AppleAdapterFactory.Resolution {
-        let manifestDumps = SwiftPMManifestDumps()
-        let resolution = try await LocalPackageLayout.resolve(
-            AppleAdapterFactory.resolve(configuration: settings, in: root, manifestDumps: manifestDumps),
-            configuration: settings, projectRoot: root,
-            scratchRoot: runDirectory.appendingPathComponent("sandboxes"), manifestDumps: manifestDumps
-        )
-        print("Project: \(resolution.detection.kind.rawValue) — \(resolution.detection.reason)")
-        return resolution
     }
 
     /// Everything `run()` does from this point on, given a (possibly
@@ -382,24 +371,12 @@ struct RunCommand: AsyncParsableCommand {
         let engineContext = HybridExecutionEngine.Context(
             plan: loadedPlan, configuration: settings.resolved, projectRoot: root,
             adapter: resolution.adapter, testAdapter: testAdapter, toolchain: toolchain, priorityStore: runnerPriorityStore,
-            // Deliberately the same two values passed to
-            // `HybridExecutionEngine.IsolatedRunOptions` below, not a
-            // second cache instance or a second digest computation:
-            // whichever backend measures the attribution first, the
-            // other one reuses it.
-            coverageCache: coverageCache, coverageCacheKey: coverageCacheKey, evidenceArchive: evidenceArchive
+            coverageCache: coverageCache, coverageCacheKey: coverageCacheKey, evidenceArchive: evidenceArchive,
+            artifactsRoot: artifacts
         )
         let isolatedOptions = HybridExecutionEngine.IsolatedRunOptions(
-            checkpoints: checkpoints, artifactsRoot: artifacts, coverageCache: coverageCache, coverageCacheKey: coverageCacheKey,
-            resultCache: resultCache, resultCacheDigest: resultCacheDigest, priorityStore: runnerPriorityStore,
-            // Labelled, and only ever handed to the `.isolated` branch of
-            // `execute` below, where the whole plan really is what this
-            // one runner will work through. A schemata run's own
-            // isolated-fallback portion gets a separate reporter totalled
-            // on the *fallback* plan (see `runFallbackPortion`) — this
-            // total would stall short of completion there, since most of
-            // the plan never reaches that portion.
-            progress: progress, evidenceArchive: evidenceArchive, stop: stop
+            checkpoints: checkpoints, resultCache: resultCache, resultCacheDigest: resultCacheDigest,
+            priorityStore: runnerPriorityStore, progress: progress, stop: stop
         )
         let executed = try await Self.withInterruptHandling(stop: stop, hasGracefulStage: strategy == .isolated) {
             try await Self.execute(
@@ -527,6 +504,7 @@ struct RunCommand: AsyncParsableCommand {
             guard context.adapter.schemataBuild != nil, context.testAdapter is SchemataTestable else {
                 throw HybridExecutionEngine.EngineError.adapterNotSchemataCapable
             }
+            StderrDiagnostics.note(schemataUnsupportedModesNote(context.configuration.execution))
             // Must be captured here, before `classify(_:)` runs — moving it
             // into `runHybrid` would start every schemata run's reported
             // wall-clock time (`RunReport.startedAt`, and everything

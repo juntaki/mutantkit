@@ -2,6 +2,7 @@ import AppleBuildAdapters
 import Foundation
 import MutationExecution
 import MutationModel
+import Reporting
 import SwiftFrontend
 import Testing
 
@@ -194,6 +195,38 @@ struct SwiftPackageMacOSAcceptanceTests {
         let stale = try Acceptance.run(["verify", "--plan", "plan.json"], in: directory)
         #expect(stale.exitCode != 0)
         #expect(stale.output.contains("changed since planning"))
+    }
+
+    /// A limit given to `run`, on a plan made without one, executes the mutants
+    /// `plan --max-mutants` would have chosen and accounts for the others.
+    @Test("run --max-mutants executes only that many mutants of the plan")
+    func runHonoursMaxMutants() throws {
+        let dir = try Acceptance.stageFixture("SwiftPackageMacOS")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data(Self.configuration.utf8).write(to: dir.appendingPathComponent("mutantkit.yml"), options: .atomic)
+
+        let plan = try Acceptance.run(["plan", "--output", "plan.json"], in: dir)
+        #expect(plan.exitCode == 0, "\(plan.output)")
+        let budgeted = try Acceptance.run(["plan", "--max-mutants", "2", "--output", "budgeted.json"], in: dir)
+        #expect(budgeted.exitCode == 0, "\(budgeted.output)")
+
+        let execution = try Acceptance.run(["run", "--plan", "plan.json", "--max-mutants", "2"], in: dir)
+        #expect(execution.exitCode == 0, "\(execution.output)")
+        #expect(!execution.output.contains("plan.planningHash"), "\(execution.output)")
+
+        let report = try MutationPlan.decoder().decode(
+            RunReport.self, from: Data(contentsOf: dir.appendingPathComponent(".mutantkit/report.json"))
+        )
+        let expected = try MutationPlan.decode(from: Data(contentsOf: dir.appendingPathComponent("budgeted.json")))
+        #expect(Set(report.results.map(\.id)) == Set(expected.mutations.map(\.id)))
+        #expect(report.integrity.discovered == 7)
+        #expect(report.integrity.planned == 2)
+        #expect(report.integrity.explicitlySkipped == 5)
+
+        let trust = try Acceptance.run(["trust", "--report", ".mutantkit/report.json"], in: dir)
+        #expect(trust.exitCode == 0, "\(trust.output)")
+        let history = try RunHistoryStore(root: dir.appendingPathComponent(".mutantkit/history")).load()
+        #expect(history.map(\.scope) == [.partial])
     }
 }
 

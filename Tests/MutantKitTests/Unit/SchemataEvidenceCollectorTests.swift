@@ -189,6 +189,26 @@ struct SchemataEvidenceCollectorTests {
         #expect(decoded.records.isEmpty)
     }
 
+    @Test("readTranscript throws for a path that exists but cannot be read, never reporting it as absent")
+    func readTranscriptThrowsForUnreadablePath() throws {
+        // A directory: unreadable as a file for every user, root included.
+        let directory = TestTemp.root.appendingPathComponent("unreadable-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        #expect(throws: (any Error).self) {
+            _ = try SchemataEvidenceCollector.readTranscript(at: directory)
+        }
+    }
+
+    @Test("readTranscript throws for a present but empty file: the runtime creates it only to write a record")
+    func readTranscriptThrowsForEmptyFile() {
+        _ = withTranscriptFile(Data()) { transcriptPath in
+            #expect(throws: SchemataEvidenceCollector.EmptyTranscript.self) {
+                _ = try SchemataEvidenceCollector.readTranscript(at: transcriptPath)
+            }
+        }
+    }
+
     @Test("readTranscript throws for a present but malformed file, rather than silently reporting it empty")
     func readTranscriptThrowsForMalformedFile() throws {
         var transcript = startupRecord()

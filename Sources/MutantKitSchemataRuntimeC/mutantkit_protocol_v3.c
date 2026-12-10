@@ -277,6 +277,13 @@ static void mutantkit_v3_write_record(
 
     // Owner-only: this file records per-run observability data (run ID,
     // PID, digests) with no reason to be group/other-readable.
+    // Recording is best-effort and must never change what the target does, so
+    // a failure is not reported. A failed open() leaves no trace: the host
+    // cannot tell a missing transcript from a process that recorded nothing.
+    // A failed or partial write() can leave an empty or truncated file, which
+    // the host reports as unreadable evidence; if other records landed, a lost
+    // one can go unnoticed. Neither is retried, and a HIT counts as attempted
+    // either way.
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);
     if (fd < 0) {
         return;
@@ -286,9 +293,7 @@ static void mutantkit_v3_write_record(
     // write(2) on the same file, matching v2's own reasoning for why no
     // additional lock is needed.
     ssize_t written = write(fd, &record, sizeof(record));
-    (void)written; // Best-effort: a failed/partial write means a missed
-                   // record, which a host already treats as "no chain
-                   // proven" rather than a fabricated success.
+    (void)written;
     close(fd);
 }
 

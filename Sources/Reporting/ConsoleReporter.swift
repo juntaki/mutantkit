@@ -114,8 +114,17 @@ public struct ConsoleReporter: Reporter {
             return failClosedBanner(report)
         }
 
+        let outsideDiff = report.integrity.skippedByReason.first { $0.reason == .outsideDiff }
+        let diffScope = outsideDiff.map {
+            "\n  Diff scope only: \($0.count) mutant(s) outside the diff are not scored."
+        } ?? ""
+        let notIncluded = report.integrity.skippedByReason.first { $0.reason == .notIncluded }
+        let includeScope = notIncluded.map {
+            "\n  Include filter: \($0.count) mutant(s) not included are not scored."
+        } ?? ""
+
         return """
-        \(palette.bold("Score"))
+        \(palette.bold("Score"))\(diffScope)\(includeScope)
           Tested Mutation Score     = killed / (killed + survived)
                                     = \(Format.ratio(
                                         numerator: score.killed,

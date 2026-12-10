@@ -75,9 +75,21 @@ public struct PlanningExternalInputs: Sendable {
     /// planner reads them from the same snapshot it discovers from.
     public var suppressions: MutationSuppressionSet
 
-    public init(sourcesOverride: SourceSettings? = nil, suppressions: MutationSuppressionSet = MutationSuppressionSet(rules: [])) {
+    /// `--include-file` narrowing; `nil` keeps every mutant in scope.
+    public var includes: MutationIncludeFilter?
+    /// Receives what the include gate saw, for diagnostics.
+    public var onIncludeGate: (@Sendable (MutationIncludeFilter.Summary) -> Void)?
+
+    public init(
+        sourcesOverride: SourceSettings? = nil,
+        suppressions: MutationSuppressionSet = MutationSuppressionSet(rules: []),
+        includes: MutationIncludeFilter? = nil,
+        onIncludeGate: (@Sendable (MutationIncludeFilter.Summary) -> Void)? = nil
+    ) {
         self.sourcesOverride = sourcesOverride
         self.suppressions = suppressions
+        self.includes = includes
+        self.onIncludeGate = onIncludeGate
     }
 }
 
@@ -139,26 +151,25 @@ public struct MutationPlanner: Sendable {
         var surviving = discovery.points
         var skipped: [SkippedMutation] = []
 
-        // Gates run in a fixed order — confidence, diff, suppression, exact-edit
-        // deduplication, budget —
+        // Gates run in a fixed order — confidence, diff, include, suppression,
+        // exact-edit deduplication, budget —
         // and each dropped mutation leaves at exactly one gate. That is what
         // keeps `discovered == mutations + skipped` exact rather than
-        // approximately right. Suppression precedes the budget so the budget
+        // approximately right. Diff and include narrow the scope; the later gates
+        // act inside it. Suppression precedes the budget so the budget
         // is spent on the eligible pool only: suppressed mutants never take a
         // slot and never appear in its allocation counts. Rules are
         // `inputs.suppressions` first, then inline comments in path order; the
         // first matching rule names the skip.
         let inlineRules = try MutationSuppressionSet.inlineRules(discovery.suppressions, registry: registry)
         let suppressions = MutationSuppressionSet(rules: inputs.suppressions.rules + inlineRules)
-        var inclusionReasons: [InclusionReason] = []
         (surviving, skipped) = applyConfidenceGate(surviving, skipped, resolution: resolution)
         (surviving, skipped) = applyDiffGate(surviving, skipped, diffScope: diffScope)
+        (surviving, skipped) = inputs.applyIncludeGate(surviving, skipped)
         (surviving, skipped) = suppressions.apply(to: surviving, skipped)
         (surviving, skipped) = ExactEditDeduplication.apply(to: surviving, skipped)
         let budgetResult = try applyBudgetGate(surviving, skipped, budget: configuration.execution.budget)
-        (surviving, skipped, inclusionReasons) = (
-            budgetResult.points, budgetResult.skipped, budgetResult.inclusionReasons
-        )
+        (surviving, skipped) = (budgetResult.points, budgetResult.skipped)
 
         // Sorted so the plan file is byte-identical across runs; `mutations` is
         // sorted by `MutationPlan.init`, `skipped` is not.
@@ -181,7 +192,7 @@ public struct MutationPlanner: Sendable {
             mutations: surviving,
             skipped: skipped,
             operators: resolution.descriptors,
-            budgetInclusionReasons: inclusionReasons,
+            budgetInclusionReasons: budgetResult.inclusionReasons,
             budgetSelection: budgetResult.selection, planningHash: try configuration.planningHash,
             identityVersion: .current
         )
@@ -519,6 +530,25 @@ public struct MutationPlanner: Sendable {
         components += mutations.map(\.id.rawValue).sorted()
         components += skipped.map { "\($0.id.rawValue)=\($0.reason.rawValue)" }.sorted()
         return "plan_" + ContentHash.shortDigest(of: components.joined(separator: separator))
+    }
+}
+
+// MARK: - Run-time budget
+
+public extension MutationPlanner {
+    /// `plan` narrowed to `budget.maxMutants` by the same gate planning uses, so
+    /// an unbudgeted plan keeps exactly the mutants `plan` would have chosen
+    /// under that budget. Dropped mutants become `.budgetExceeded` skips. A plan
+    /// already within the budget is returned unchanged.
+    func narrowing(_ plan: MutationPlan, toBudget budget: BudgetSettings) throws -> MutationPlan {
+        guard let maxMutants = budget.maxMutants, plan.mutations.count > maxMutants else { return plan }
+        let result = try applyBudgetGate(plan.mutations, plan.skipped, budget: budget)
+        return plan.narrowed(
+            mutations: result.points,
+            skipped: result.skipped.sorted { lhs, rhs in
+                lhs.id == rhs.id ? lhs.reason.rawValue < rhs.reason.rawValue : lhs.id < rhs.id
+            }
+        )
     }
 }
 

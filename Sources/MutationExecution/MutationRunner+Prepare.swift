@@ -95,24 +95,38 @@ extension MutationRunner {
             return .built(artifact, durationSeconds: Date().timeIntervalSince(buildStarted))
         } catch let first as BuildFailure {
             var failure = first
+            var confirmation: CompilerCrashConfirmation?
             // The baseline built (this mutant is only prepared after it did). A compiler that dies on the
             // mutated source and dies the same way again in an independent rebuild makes the mutant
             // unbuildable, like a compilation error; one crash alone, or two different crashes, stay an
-            // infrastructure failure.
-            if first.kind == .infrastructure, first.isCompilerCrashCandidate, let signature = first.compilerCrashSignature,
-               await confirmationCoordinator.confirmCompilerCrash(scope.point, matching: signature) != nil {
+            // infrastructure failure. Both builds are recorded as observations: the verifier, not this
+            // kind, decides whether they confirm the crash.
+            if first.kind == .infrastructure, first.isCompilerCrashCandidate, let signature = first.compilerCrashSignature {
+                let rebuild = await confirmationCoordinator.confirmCompilerCrash(scope.point, matching: signature)
+                confirmation = rebuild.observation.map {
+                    CompilerCrashConfirmation(
+                        primary: CompilerCrashBuildObservation(
+                            command: first.command, sourceHash: applied.evidence.sourceAfterHash, signature: signature
+                        ),
+                        confirming: $0
+                    )
+                }
                 failure = BuildFailure(
-                    kind: .confirmedCompilerCrash,
-                    diagnosis: """
+                    kind: rebuild.shortfall == nil ? .confirmedCompilerCrash : .infrastructure,
+                    diagnosis: rebuild.shortfall.map { "\(first.diagnosis) An independent rebuild did not reproduce it: \($0)." } ?? """
                     The compiler crashed on this mutant and crashed the same way again (same signal and compiler \
                     frames) in an independent rebuild in a fresh sandbox, while the unmutated baseline builds.
                     """,
-                    command: first.command, output: first.output, isCompilerCrashCandidate: true
+                    command: first.command, output: first.output, isCompilerCrashCandidate: true,
+                    compilerCrashSignature: signature
                 )
             }
             return .failed(await scope.finished(
                 sourceApplication: .applied(evidenceAssembler.evidence(applied, buildCommand: failure.command)),
-                build: BuildObservation(outcome: .failed(kind: failure.kind, diagnosis: failure.diagnosis, command: failure.command)),
+                build: BuildObservation(
+                    outcome: .failed(kind: failure.kind, diagnosis: failure.diagnosis, command: failure.command),
+                    compilerCrashConfirmation: confirmation
+                ),
                 buildDurationSeconds: Date().timeIntervalSince(buildStarted)
             ))
         } catch {

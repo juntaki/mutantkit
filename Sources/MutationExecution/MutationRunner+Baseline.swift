@@ -8,6 +8,7 @@ extension MutationRunner {
     struct BaselineContext: Sendable {
         let record: BaselineRecord
         let productHash: String?
+        let productInventory: String?
         let timeouts: TimeoutController
         /// Lines the baseline suite executed. `nil` means coverage was not
         /// measured; an empty-but-present map means every line was unreached.
@@ -189,6 +190,7 @@ extension MutationRunner {
         return .established(BaselineContext(
             record: recordWithProfiling,
             productHash: artifact.productHash,
+            productInventory: artifact.productInventory,
             timeouts: timeouts.recordingBaseline(durationSeconds: testDuration, of: run, execution: configuration.execution),
             coverage: coverage,
             perTestCoverage: perTestCoverage,
@@ -215,6 +217,7 @@ extension MutationRunner {
             return .established(BaselineContext(
                 record: shared.record,
                 productHash: shared.record.buildProductHash,
+                productInventory: shared.productInventory,
                 timeouts: TimeoutController(settings: configuration.timeouts, retiredNarrowedLimits: shared.retiredNarrowedLimits)
                     .recordingBaseline(durationSeconds: shared.testDurationSeconds, testDurations: shared.testDurations),
                 coverage: shared.coverage,
@@ -248,8 +251,8 @@ extension MutationRunner {
         let issues = await operationalIssues.snapshot()
         return RunReport(
             planID: plan.planID,
-            workUnitID: plan.workUnitID,
-            resultWorkUnitIDs: [plan.workUnitID],
+            workUnitID: workUnitID,
+            resultWorkUnitIDs: [workUnitID],
             configurationHash: plan.configurationHash,
             executionImplementationVersion: ExecutionImplementationVersion.current,
             startedAt: startedAt,

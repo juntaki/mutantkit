@@ -322,9 +322,9 @@ enum ReadinessCheck {
     /// (possibly wrong, possibly absent) configuration just failed to
     /// resolve — `doctor`'s whole purpose is to be trustworthy even when
     /// the config is broken, so this does not trust it either. Every
-    /// detection step is best-effort (`try?`): a failure here must never
-    /// make `doctor` itself throw or lose the original remedy text
-    /// entirely, only fail to enrich it.
+    /// detection step is best-effort: a failure here must never make
+    /// `doctor` itself throw or lose the original remedy text, and a failed
+    /// project detection is appended to it.
     /// A real 4-way local benchmark against a real, large production iOS
     /// app found the untuned defaults `init` used to generate for every
     /// project kind measured as the *slowest* of the four profiles
@@ -364,7 +364,12 @@ enum ReadinessCheck {
 
     private static func remedy(forFailedResolutionIn root: URL, configuration: Configuration) async -> String {
         let fallback = "Set `project.kind`, `project.scheme` and `project.destination` in mutantkit.yml explicitly."
-        guard let detection = try? await ProjectDetector.detect(in: root) else { return fallback }
+        let detection: ProjectDetection
+        do {
+            detection = try await ProjectDetector.detect(in: root)
+        } catch {
+            return "\(fallback) Project detection failed: \(error)"
+        }
 
         let xcodeDetection = await XcodeConfigDetector.detect(
             kind: detection.kind, projectFile: detection.projectFile, projectRoot: root

@@ -219,7 +219,7 @@ extension SchemataMutationRunner {
             control: {
                 await baselineControls.schemataControl(
                     test: test, artifact: artifact, in: sandbox, timeoutSeconds: limit, selectedTests: selectedTests
-                ).run
+                )?.run
             }
         )
         return stands ? run : nil
@@ -245,19 +245,6 @@ extension SchemataMutationRunner {
         }
     }
 
-    /// Reads back whatever `runSchemataToken` actually wrote — empty (no
-    /// transcript at all, malformed data) becomes an empty transcript,
-    /// never a thrown error either caller has to handle specially: an
-    /// empty transcript already fails the verifier's chain closed on its
-    /// own.
-    func schemataObservation(
-        transcriptPath: URL, expectation: SchemataRunExpectation, receipt: SchemataBuildReceipt?
-    ) -> SchemataExecutionObservation {
-        let transcript = (try? SchemataEvidenceCollector.readTranscript(at: transcriptPath))
-            ?? RuntimeTranscript(protocolVersion: 0, records: [])
-        return SchemataExecutionObservation(expectation: expectation, buildReceipt: receipt, transcript: transcript)
-    }
-
     /// Everything a confirmation attempt needs about the mutation it is
     /// confirming, bundled so `confirmSchemataToken` takes one thing rather
     /// than re-threading each of these individually through its own
@@ -273,7 +260,7 @@ extension SchemataMutationRunner {
         /// confirmation's own transcript is written against the *new*
         /// build's image UUID — `runEntries` must overwrite this field with
         /// the post-rebuild receipt before dispatching, or
-        /// `schemataConfirmationChainProblem` will (correctly) reject the
+        /// `confirmationProofProblem` will (correctly) reject the
         /// confirmation as inconsistent with a receipt from a build that no
         /// longer exists.
         var receipt: SchemataBuildReceipt?
@@ -291,7 +278,7 @@ extension SchemataMutationRunner {
     /// Never reuses the primary run's own transcript, `RunID`, or process —
     /// `MutationVerdictVerifier.confirm` independently verifies this
     /// confirmation's own chain and refuses one that reused the original
-    /// `RunID` (see `schemataConfirmationChainProblem`), so a shortcut here
+    /// `RunID` (see `confirmationProofProblem`), so a shortcut here
     /// would only ever be caught downstream, never silently trusted.
     func confirmSchemataToken(
         _ requirement: ConfirmationRequirement, artifact: BuildArtifact, request: ConfirmationRequest, in sandbox: URL,
@@ -329,7 +316,9 @@ extension SchemataMutationRunner {
             mutationID: request.mutationID, compilationUnitID: request.compilationUnitID, sourceEmbeddingID: request.sourceEmbeddingID,
             selectorToken: request.token, runID: runID
         )
-        let observation = schemataObservation(transcriptPath: transcriptPath, expectation: expectation, receipt: request.receipt)
+        let observation = SchemataEvidenceCollector.observation(
+            transcriptPath: transcriptPath, expectation: expectation, receipt: request.receipt
+        )
         // Only a retest that reproduced the failure can still become a confirmed kill.
         let control = kind == .kill && run.status == .failed
             ? await baselineControls.schemataControl(

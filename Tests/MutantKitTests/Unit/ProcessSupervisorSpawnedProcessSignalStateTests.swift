@@ -47,4 +47,30 @@ struct ProcessSupervisorSpawnedProcessSignalStateTests {
         let output = String(decoding: result.standardOutput, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         #expect(output == "blocked=False is_default_disposition=True", "spawned process reported: \(output)")
     }
+
+    @Test("SIGINT and SIGHUP are default and unblocked in the child while the parent ignores them")
+    func spawnedProcessStartsWithInterruptSignalsDefault() async throws {
+        let script = """
+        import signal
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+        for number in (signal.SIGINT, signal.SIGHUP):
+            # Python installs its own SIGINT handler unless SIGINT arrived ignored.
+            expected = signal.default_int_handler if number == signal.SIGINT else signal.SIG_DFL
+            print(number in mask, signal.getsignal(number) == expected)
+        """
+        let previousInterrupt = signal(SIGINT, SIG_IGN)
+        let previousHangup = signal(SIGHUP, SIG_IGN)
+        defer {
+            signal(SIGINT, previousInterrupt)
+            signal(SIGHUP, previousHangup)
+        }
+        let result = try await ProcessSupervisor.run(
+            executable: "/usr/bin/python3", arguments: ["-c", script],
+            workingDirectory: TestTemp.root, timeoutSeconds: 120
+        )
+
+        #expect(result.succeeded)
+        let output = String(decoding: result.standardOutput, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(output == "False True\nFalse True", "spawned process reported: \(output)")
+    }
 }

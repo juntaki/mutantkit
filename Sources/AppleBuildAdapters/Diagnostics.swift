@@ -434,7 +434,7 @@ extension Diagnostics {
                 name: "Product hash",
                 status: .warning,
                 code: .productHash,
-                detail: "No test binary was found under \(artifact.productsDirectory.path).",
+                detail: "No complete set of test binaries could be hashed under \(artifact.productsDirectory.path).",
                 remedy: """
                 Without this hash mutantkit cannot prove a mutant reached the binary, and \
                 every mutant will be reported as unproven.

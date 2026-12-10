@@ -139,7 +139,8 @@ public struct XcodeBuildAdapter: Sendable {
         projectRoot: URL,
         resolvedDestination: ResolvedDestination? = nil,
         workerDevicesByWorkspace: [String: SimulatorDevice]? = nil,
-        sandboxLayout: SandboxLayout? = nil
+        sandboxLayout: SandboxLayout? = nil,
+        simulators: SimulatorPool? = nil
     ) {
         self.configuration = configuration
         self.kind = kind
@@ -149,7 +150,8 @@ public struct XcodeBuildAdapter: Sendable {
             configuredDerivedDataPath: configuration.project.derivedDataPath
         )
         resultReader = XCResultAdapter()
-        simulators = SimulatorPool(workingDirectory: projectRoot)
+        let simulators = simulators ?? SimulatorPool(workingDirectory: projectRoot)
+        self.simulators = simulators
         self.resolvedDestination = resolvedDestination
         self.workerDevicesByWorkspace = workerDevicesByWorkspace
         processRunner = defaultProcessRunner
@@ -795,6 +797,9 @@ public struct XcodeBuildProjectAdapter: ProjectAdapter {
     /// underlying adapter owns, without exposing that pool or downcasting
     /// `build`/`test` back to `XcodeBuildAdapter` from the CLI.
     private let simulatorBearingAdapter: XcodeBuildAdapter?
+    /// The one pool this run leases from, so provisioning can reserve devices in the very state
+    /// leases are granted from. `nil` for an adapter without simulators.
+    public var simulators: SimulatorPool? { simulatorBearingAdapter?.simulators }
     /// Six `ProjectAdapter` capability properties, populated below from the
     /// same `XcodeBuildAdapter` instance `build`/`test` already share —
     /// zero `as?`, a compile-time-checked upcast, since `adapter`'s
@@ -815,7 +820,8 @@ public struct XcodeBuildProjectAdapter: ProjectAdapter {
         projectRoot: URL,
         resolvedDestination: ResolvedDestination? = nil,
         workerDevicesByWorkspace: [String: SimulatorDevice]? = nil,
-        sandboxLayout: SandboxLayout? = nil
+        sandboxLayout: SandboxLayout? = nil,
+        simulators: SimulatorPool? = nil
     ) {
         self.kind = kind
         self.resolvedDestination = resolvedDestination
@@ -826,7 +832,8 @@ public struct XcodeBuildProjectAdapter: ProjectAdapter {
             projectRoot: projectRoot,
             resolvedDestination: resolvedDestination,
             workerDevicesByWorkspace: workerDevicesByWorkspace,
-            sandboxLayout: sandboxLayout
+            sandboxLayout: sandboxLayout,
+            simulators: simulators
         )
         adapter.schemeSource = schemeSource
         simulatorBearingAdapter = adapter
