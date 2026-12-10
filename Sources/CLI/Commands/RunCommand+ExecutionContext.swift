@@ -31,6 +31,25 @@ extension RunCommand {
     struct RunConfiguration {
         let resolved: Configuration
         let asConfigured: Configuration
+        /// Mutant limits the plan may have been made under besides
+        /// `asConfigured`'s; see `runConfiguration`.
+        var otherMaxMutants: [Int?] = []
+    }
+
+    /// The adapter, rebuilt for the run's sandbox layout: laid out once,
+    /// here, and handed to every sandbox of the run, it is the project plus
+    /// every local package outside it that the build reads.
+    static func resolveAdapterAndLayout(
+        settings: Configuration, root: URL, runDirectory: URL
+    ) async throws -> AppleAdapterFactory.Resolution {
+        let manifestDumps = SwiftPMManifestDumps()
+        let resolution = try await LocalPackageLayout.resolve(
+            AppleAdapterFactory.resolve(configuration: settings, in: root, manifestDumps: manifestDumps),
+            configuration: settings, projectRoot: root,
+            scratchRoot: runDirectory.appendingPathComponent("sandboxes"), manifestDumps: manifestDumps
+        )
+        print("Project: \(resolution.detection.kind.rawValue) — \(resolution.detection.reason)")
+        return resolution
     }
 
     /// The outcome of `provisionSimulatorWorkerPoolIfNeeded`: a
@@ -58,8 +77,7 @@ extension RunCommand {
     /// parallelize otherwise).
     static func provisionSimulatorWorkerPoolIfNeeded(
         resolution: AppleAdapterFactory.Resolution,
-        configuration: Configuration,
-        projectRoot: URL
+        configuration: Configuration
     ) async -> SimulatorWorkerPoolProvision {
         let workers = configuration.execution.resolvedWorkerCount()
         guard configuration.execution.simulatorPool,
@@ -73,15 +91,11 @@ extension RunCommand {
             return SimulatorWorkerPoolProvision(resolution: resolution, cleanup: {})
         }
 
-        // A fresh pool instance is fine here even though `projectAdapter`
-        // owns its own, separate one internally: provisioning only ever
-        // lists/clones/boots/deletes real `simctl` devices, which is
-        // global machine state every `SimulatorPool` instance observes
-        // identically — the exclusive-*leasing* invariant `SimulatorPool`
-        // otherwise guarantees is a property of one actor instance's own
-        // in-memory bookkeeping, not something provisioning needs at all
-        // (nothing here is leased).
-        let provisioningPool = SimulatorPool(workingDirectory: projectRoot)
+        // The run's own pool: provisioning reserves devices in the same state the run's leases
+        // are granted from, and the rebuilt adapter below keeps leasing from this very pool.
+        guard let provisioningPool = projectAdapter.simulators else {
+            return SimulatorWorkerPoolProvision(resolution: resolution, cleanup: {})
+        }
         let recovery = await provisioningPool.recoverAbandonedClones()
         if !recovery.deleted.isEmpty {
             print("Simulator pool: cleaned up \(recovery.deleted.count) clone(s) left by a previous interrupted run.")
@@ -117,7 +131,8 @@ extension RunCommand {
             for: resolution.context,
             configuration: configuration,
             workerDevicesByWorkspace: devicesByWorkspace,
-            sandboxLayout: resolution.sandboxLayout
+            sandboxLayout: resolution.sandboxLayout,
+            simulators: provisioningPool
         )
 
         return SimulatorWorkerPoolProvision(
@@ -171,7 +186,9 @@ extension RunCommand {
         // report a spurious mismatch purely because a profile was chosen,
         // with the user's actual `mutantkit.yml` unchanged between
         // planning and running.
-        for issue in PlanCompatibilityValidator.check(loadedPlan, against: settings.asConfigured, toolchain: toolchain) {
+        for issue in PlanCompatibilityValidator.check(
+            loadedPlan, against: settings.asConfigured, toolchain: toolchain, otherMaxMutants: settings.otherMaxMutants
+        ) {
             print(issue.description)
         }
         let settings = settings.resolved
@@ -201,14 +218,11 @@ extension RunCommand {
         // mattered in practice.
         let fingerprint = identities.checkpoint
 
-        let checkpointURL = fingerprint.map {
-            runDirectory.appendingPathComponent("checkpoint-\(loadedPlan.workUnitID)-\($0.shortDigest).jsonl")
-        } ?? runDirectory.appendingPathComponent("checkpoint-\(loadedPlan.workUnitID)-unfingerprinted.jsonl")
-        if noResume || fingerprint == nil {
-            try? FileManager.default.removeItem(at: checkpointURL)
-        }
         let verificationPolicy = MutationVerdictVerifier.VerdictVerificationPolicy(settings.execution)
-        let checkpoints = CheckpointStore(url: checkpointURL, policy: verificationPolicy)
+        let checkpoints = try Self.openCheckpoint(
+            runDirectory: runDirectory, workUnitID: loadedPlan.workUnitID, fingerprint: fingerprint,
+            noResume: noResume, policy: verificationPolicy
+        )
         let alreadyDone = (try? await checkpoints.completedIDs(plan: loadedPlan).count) ?? 0
         if alreadyDone > 0 {
             print("Resuming: \(alreadyDone) of \(loadedPlan.mutations.count) mutants already recorded.")
@@ -362,26 +376,13 @@ extension RunCommand {
         let checkpoint = try? RunContextProbe.compute(
             inputState: inputState, configuration: configuration, toolchain: toolchain, workUnitID: workUnitID
         )
-        // "coverageProfileCache4": the input state now covers local
-        // packages outside the project. An entry keyed under the previous
-        // scheme was computed without them, so for a project that loads
-        // such a package it may describe other package contents; none is
-        // reused. Earlier bumps: "3" when the tool identity this digest is
-        // computed over changed (`IdentityScope.toolIdentityComponents`),
-        // "2" when its configuration scope did
-        // (`IdentityScope.coverageAttribution`).
+        // The purpose tags only keep the two caches' keys apart. A change in how
+        // observations are gathered or trusted bumps
+        // `ExecutionImplementationVersion` (see `RunContextProbe.ProducerIdentity`).
         let coverage = try? RunContextProbe.computeContextDigest(
             inputState: inputState, configuration: configuration, toolchain: toolchain,
             purpose: "coverageProfileCache4", identityScope: .coverageAttribution
         )
-        // "resultCache3", for the same reason as "coverageProfileCache4".
-        // "resultCache2" was the bump that stopped results classified before
-        // `ResultClassifier` required proven activation (see
-        // `unprovenActivation`) from re-entering a score: the cache's own
-        // store-time gate never checks `activationEvidence`. Any future
-        // change to what makes a `MutationResult` trustworthy enough to cache
-        // must bump this tag again, because the cache has no other way to
-        // know which rules produced an entry it is asked to reuse.
         let result = try? RunContextProbe.computeContextDigest(
             inputState: inputState, configuration: configuration, toolchain: toolchain, purpose: "resultCache3"
         )

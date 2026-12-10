@@ -57,8 +57,13 @@ extension SwiftPackageMacOSAdapter {
             terminationGracePeriodSeconds: configuration.timeouts.terminationGracePeriodSeconds
         )
         // An unproven inventory is no attribution at all (whole-suite fallback), never a narrower one.
-        guard let proven = enumerated.reconciled(withConfiguredTargets: configuration.tests.targets).tests
-        else { return nil }
+        let inventory = enumerated.reconciled(withConfiguredTargets: configuration.tests.targets)
+        guard let proven = inventory.tests else {
+            if let reason = inventory.unknownReason, !Task.isCancelled {
+                StderrDiagnostics.warning("per-test coverage was not measured: \(reason)")
+            }
+            return nil
+        }
         let tests = proven.sorted { ($0.target, $0.qualifiedName) < ($1.target, $1.qualifiedName) }
         await GateTimingRecorder.shared.record("coverage.enumerate", start: enumerateStart)
 
@@ -67,7 +72,7 @@ extension SwiftPackageMacOSAdapter {
         defer { instrumentation?.restoreReportingFailures() }
 
         let slots = CoverageSlots()
-        let workers = configuration.execution.coverageWorkers ?? Self.defaultCoverageWorkers()
+        let workers = configuration.execution.resolvedCoverageWorkerCount()
         let pass = CoveragePass(
             adapter: self, workspace: workspace, timeoutSeconds: timeoutSeconds, slots: slots, workers: max(1, workers), scope: scope,
             baselineTestDurations: baselineTestDurations
@@ -94,14 +99,6 @@ extension SwiftPackageMacOSAdapter {
 
     /// How many times a unit that cannot be measured is tried before it is given up on.
     static let coverageAttempts = 2
-
-    /// How many coverage measurements run at once when `execution.coverageWorkers` is unset: half
-    /// the host's processors, between one and eight. Each runs a whole test process; measured on a
-    /// 16-processor Linux host the coverage phase took 205, 185, 166 and 172 s with 4, 6, 8 and 12
-    /// workers, so eight is where more workers stop paying.
-    static func defaultCoverageWorkers(processorCount: Int = ProcessInfo.processInfo.activeProcessorCount) -> Int {
-        min(8, max(1, processorCount / 2))
-    }
 
     /// One attribution pass over some tests at one granularity, on the slots shared by every pass of a measurement.
     struct CoveragePass {
@@ -235,7 +232,7 @@ extension SwiftPackageMacOSAdapter {
             // iteration), and this loop never preserves it as evidence afterward: once this
             // iteration is done with it, it is pure disk usage a project with many discovered
             // tests would otherwise accumulate one report pair per test.
-            let skippedCount = run.resultArtifactPath.flatMap { XUnitParser.swiftTestingSkippedCount(forRequestedOutput: $0) }
+            let skippedCount = run.resultArtifactPath.flatMap { XUnitParser.observe(requestedOutput: $0).swiftTestingSkippedCount }
             Self.removeXUnitReports(at: run.resultArtifactPath)
             // Tests that ran as skipped execute nothing, here and in every mutant run under the same
             // configuration, so they cover nothing. Leaving them unattributed would put them in every

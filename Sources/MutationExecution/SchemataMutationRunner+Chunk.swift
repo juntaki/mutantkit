@@ -262,7 +262,7 @@ extension SchemataMutationRunner {
             // mode as a whole — never per-placement — joining the same
             // all-or-nothing dynamic-fallback mechanism `run()` already
             // uses for activation/hang-budget fallback (see that function's
-            // own `dynamicFallbackReasons` scan). Only a subsequent
+            // `PlacementLedger.settlement`). Only a subsequent
             // isolated-mode build/test, verified by `MutationVerdictVerifier`
             // exactly as it is today, may establish `.unviable` for one of
             // these `MutationID`s. `failure` itself is preserved (not
@@ -496,6 +496,22 @@ extension SchemataMutationRunner {
             let diagnosis = "evidence archive write failed for \(observations.plannedMutation.mutationID): \(error)"
             if evidenceArchive.noteWriteFailure(diagnosis) {
                 StderrDiagnostics.warning("\(diagnosis) (further archive write failures are counted, not repeated)")
+            }
+        }
+    }
+
+    /// Withdraws what was archived for mutations handed to isolated execution, whose own observations
+    /// are the ones that describe their results.
+    func withdrawArchived(_ mutationIDs: some Sequence<MutationID>) {
+        guard let evidenceArchive else { return }
+        for mutationID in mutationIDs {
+            do {
+                try evidenceArchive.discard(mutationID: mutationID.rawValue)
+            } catch {
+                let diagnosis = "evidence archive write failed for \(mutationID): \(error)"
+                if evidenceArchive.noteWriteFailure(diagnosis) {
+                    StderrDiagnostics.warning("\(diagnosis) (further archive write failures are counted, not repeated)")
+                }
             }
         }
     }

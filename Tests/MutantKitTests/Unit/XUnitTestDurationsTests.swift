@@ -10,7 +10,7 @@ struct XUnitTestDurationsTests {
     private let xml = """
     <?xml version="1.0" encoding="UTF-8"?>
     <testsuites>
-      <testsuite name="Suite" tests="3" failures="0" time="3.5">
+      <testsuite name="Suite" tests="3" failures="0" skipped="1" time="3.5">
         <testcase classname="FooTests.AddTests" name="testAdd" time="0.5"/>
         <testcase classname="FooTests.AddTests" name="testAdd" time="0.25"/>
         <testcase classname="FooTests.SubTests" name="testSub()" time="2.75"/>
@@ -21,7 +21,7 @@ struct XUnitTestDurationsTests {
 
     @Test("Each testcase's time is kept under classname/name, and a repeated test sums")
     func durationsPerTestCase() throws {
-        let report = try #require(XUnitParser.parse(Data(xml.utf8)))
+        let report = try XUnitParser.parse(Data(xml.utf8)).get()
         #expect(
             report.testDurations == ["FooTests.AddTests/testAdd": 0.75, "FooTests.SubTests/testSub()": 2.75],
             "a testcase with no time has no duration"
@@ -41,7 +41,7 @@ struct XUnitTestDurationsTests {
       <testsuite name="Untimed" tests="1" failures="0">
         <testcase classname="FooTests.C" name="d()" time="5"/>
       </testsuite>
-      <testsuite name="Serial" tests="2" failures="0" time="4">
+      <testsuite name="Serial" tests="4" failures="0" time="4">
         <testcase classname="FooTests.E" name="e()" time="1"/>
         <testsuite name="Nested" tests="2" time="1">
           <testcase classname="FooTests.N" name="n()" time="1"/>
@@ -54,7 +54,7 @@ struct XUnitTestDurationsTests {
 
     @Test("A suite whose testcase times add up to more than its own time gives each test its share of the run")
     func concurrentSuiteIsScaledToItsWallTime() throws {
-        let report = try #require(XUnitParser.parse(Data(concurrentXML.utf8)))
+        let report = try XUnitParser.parse(Data(concurrentXML.utf8)).get()
         let durations = report.testDurations
         #expect(durations.count == 8)
         for name in ["FooTests.A/a()", "FooTests.A/b()", "FooTests.B/c()"] {
@@ -73,7 +73,7 @@ struct XUnitTestDurationsTests {
     func concurrentBaselineNarrowsTheLimit() throws {
         let cases = (0 ..< 100).map { #"<testcase classname="FooTests.S" name="t\#($0)()" time="10"/>"# }.joined()
         let xml = #"<testsuites><testsuite name="TestResults" tests="100" time="10">\#(cases)</testsuite></testsuites>"#
-        let durations = try #require(XUnitParser.parse(Data(xml.utf8))).testDurations
+        let durations = try XUnitParser.parse(Data(xml.utf8)).get().testDurations
         let timeouts = TimeoutController(settings: TimeoutSettings()).recordingBaseline(durationSeconds: 10, testDurations: durations)
         let one: Set = [TestIdentifier(target: "FooTests", qualifiedName: "S/t0()")]
         #expect(timeouts.mutantLimitSeconds == 90)
@@ -87,10 +87,10 @@ struct XUnitTestDurationsTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let requested = directory.appendingPathComponent("out.xml")
-        #expect(XUnitParser.testDurations(forRequestedOutput: requested) == nil)
+        #expect(XUnitParser.observe(requestedOutput: requested).testDurations == nil)
         try Data(xml.utf8).write(to: requested)
         try Data(xml.utf8).write(to: XUnitParser.swiftTestingSiblingPath(for: requested))
-        #expect(XUnitParser.testDurations(forRequestedOutput: requested)?["FooTests.SubTests/testSub()"] == 5.5)
+        #expect(XUnitParser.observe(requestedOutput: requested).testDurations?["FooTests.SubTests/testSub()"] == 5.5)
     }
 
     @Test("A test run's durations are not part of its record")

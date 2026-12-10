@@ -83,6 +83,15 @@ public enum SchemataEvidenceCollector {
         }
     }
 
+    /// A transcript file with no bytes. The runtime creates the file only to
+    /// write a record into it, so this is a write that failed or was cut off,
+    /// not a process that recorded nothing.
+    public struct EmptyTranscript: Error, CustomStringConvertible {
+        public var description: String {
+            "the transcript file exists but is empty: a record was started and never written"
+        }
+    }
+
     /// Mirrors `MUTANTKIT_V3_MAGIC`/`MUTANTKIT_V3_PROTOCOL_VERSION` and
     /// `mutantkit_event_record_v3_t`'s `sizeof` from `mutantkit_protocol_v3.h`
     /// exactly.
@@ -152,20 +161,39 @@ public enum SchemataEvidenceCollector {
         }
     }
 
-    /// Reads and parses whatever transcript exists at `transcriptPath` —
-    /// the raw-observation counterpart to the old `collectActivationEvidence`
-    /// (the schemata proof chain): this reads and decodes bytes, nothing more. No
-    /// STARTUP/HIT matching happens here at all; deciding which candidate
-    /// (if any) is real is `MutationVerdictVerifier.verifySchemataChain`'s
-    /// job alone, once this raw `RuntimeTranscript` reaches it inside a
-    /// `SchemataExecutionObservation`. A missing file (the runtime never
-    /// linked, or never parsed a token) is reported as an empty transcript
-    /// — never a fabricated absence-of-evidence-means-success reading.
+    /// Reads and decodes the transcript at `transcriptPath`, nothing more:
+    /// no STARTUP/HIT matching happens here (that is
+    /// `MutationVerdictVerifier.verifySchemataChain`'s job alone). Only a
+    /// file that does not exist is an empty transcript. That absence is
+    /// ambiguous: nothing recorded, or the runtime could not create the file.
+    /// A file that cannot be read, is empty or does not decode throws.
     public static func readTranscript(at transcriptPath: URL) throws -> RuntimeTranscript {
-        guard let data = try? Data(contentsOf: transcriptPath) else {
+        let data: Data
+        do {
+            data = try Data(contentsOf: transcriptPath)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return RuntimeTranscript(protocolVersion: protocolVersion, records: [])
         }
+        guard !data.isEmpty else { throw EmptyTranscript() }
         return try parseTranscript(from: data)
+    }
+
+    /// `readTranscript` as the observation of one run: a failure is recorded
+    /// on it, with its cause, for the verifier to judge.
+    public static func observation(
+        transcriptPath: URL, expectation: SchemataRunExpectation, receipt: SchemataBuildReceipt?
+    ) -> SchemataExecutionObservation {
+        do {
+            return SchemataExecutionObservation(
+                expectation: expectation, buildReceipt: receipt, transcript: try readTranscript(at: transcriptPath)
+            )
+        } catch {
+            return SchemataExecutionObservation(
+                expectation: expectation, buildReceipt: receipt,
+                transcript: RuntimeTranscript(protocolVersion: protocolVersion, records: []),
+                transcriptFailure: String(describing: error)
+            )
+        }
     }
 }
 

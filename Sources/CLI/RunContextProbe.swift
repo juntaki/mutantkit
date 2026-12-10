@@ -75,21 +75,6 @@ enum RunContextProbe {
         )
     }
 
-    /// Bumped whenever `ResultClassifier`'s outcome-producing logic changes
-    /// in a way that could make a previously-checkpointed `MutationResult`
-    /// wrong under the new rules — most recently when a scorable outcome
-    /// was made to require proven activation evidence (see
-    /// `unprovenActivation` in `ResultClassifier.swift`). A checkpoint's
-    /// fingerprint has no other way to know which classifier version wrote
-    /// its entries, and this codebase's other cross-run cache
-    /// (`MutationResultCache`, keyed via `computeContextDigest`'s `purpose`
-    /// tag) uses the identical mechanism for the identical reason — see
-    /// `RunCommand.swift`'s `resultCacheDigest`. Folding this in means a
-    /// resumed run can never silently trust a stale, incorrectly-classified
-    /// result just because every other input (source, tests, toolchain,
-    /// config) happens to still match.
-    static let classificationRulesVersion = 2
-
     /// The checkpoint fingerprint of `inputState` under this configuration,
     /// toolchain and work unit.
     ///
@@ -101,6 +86,7 @@ enum RunContextProbe {
         configuration: Configuration,
         toolchain: ToolchainFingerprint,
         workUnitID: String,
+        executionVersion: Int = ExecutionImplementationVersion.current,
         toolchainCacheIdentityComplete: Bool = true
     ) throws -> RunContextFingerprint {
         // See `RunContextProbeError.incompleteToolchainIdentity` and
@@ -113,19 +99,38 @@ enum RunContextProbe {
         }
 
         let components = [
-            "classificationRulesVersion=\(classificationRulesVersion)",
             "workUnitID=\(workUnitID)",
             "configurationHash=\(try configuration.configurationHash)",
-            "toolVersion=\(toolchain.toolVersion)",
-            "toolCommitSHA=\(toolchain.toolCommitSHA ?? "unknown")",
             "swiftVersion=\(toolchain.swiftVersion)",
             "swiftSyntaxVersion=\(toolchain.swiftSyntaxVersion)",
             "xcodeVersion=\(toolchain.xcodeVersion ?? "unknown")",
             "buildSDKIdentity=\(toolchain.buildSDKIdentity ?? "unknown")",
             "destinationRuntimeIdentity=\(toolchain.destinationRuntimeIdentity ?? "unknown")"
-        ] + inputState.identityComponents
+        ] + ProducerIdentity(release: toolchain, executionVersion: executionVersion).components
+            + inputState.identityComponents
 
         return RunContextFingerprint(value: ContentHash.of(components.joined(separator: "\u{1F}")))
+    }
+
+    /// Which MutantKit implementation produced a persisted artifact: the one
+    /// place the checkpoint and both cross-run caches get that from.
+    ///
+    /// `executionVersion` is `ExecutionImplementationVersion`. It is the only
+    /// part that separates two development builds, whose release stamp is a
+    /// placeholder. The verifier version is deliberately absent: stored
+    /// observations are re-judged on every load.
+    struct ProducerIdentity {
+        /// The toolchain whose release stamp identifies the build, if the
+        /// artifact depends on it.
+        let release: ToolchainFingerprint?
+        let executionVersion: Int
+
+        var components: [String] {
+            let stamp = release.map {
+                ["toolVersion=\($0.toolVersion)", "toolCommitSHA=\($0.toolCommitSHA ?? "unknown")"]
+            } ?? []
+            return stamp + ["executionImplementationVersion=\(executionVersion)"]
+        }
     }
 
     /// How much of the run's context a given cached artifact's identity
@@ -175,53 +180,21 @@ enum RunContextProbe {
         ///
         /// Section-granular, which leaves one obligation: a *new field*
         /// added inside one of the dropped sections that does change what
-        /// the baseline measures must bump this purpose's own tag, exactly
-        /// as `resultCache2` had to.
+        /// the baseline measures must bump
+        /// `ExecutionImplementationVersion`.
         case coverageAttribution
 
-        /// How this scope identifies "the MutantKit build that produced the
-        /// artifact".
+        /// The producer this scope's artifact may be reused from.
         ///
-        /// `.wholeConfiguration` uses the release version and commit SHA,
-        /// which is automatic and cannot be forgotten. `.coverageAttribution`
-        /// uses `ExecutionImplementationVersion` instead, and the reason is
-        /// that the commit SHA is both too strict and too weak for this
-        /// artifact, in opposite directions:
-        ///
-        /// - Too strict for a release build, where the SHA is stamped in:
-        ///   a README-only commit changes it and throws away a measurement
-        ///   that cost ~100 minutes. Observed in the field — two installs of
-        ///   the same `1.0.4-dev` version, differing only in commits that
-        ///   never touched the measurement, could not share a map.
-        /// - Too weak for a development build, where `ToolVersion.commitSHA`
-        ///   is `nil` and `version` is a placeholder, so *every* locally
-        ///   built binary shares one identity no matter what changed inside
-        ///   it. `ExecutionImplementationVersion`'s own doc comment names
-        ///   this as the gap it exists to close.
-        ///
-        /// The result cache keeps the SHA as well, deliberately: it already
-        /// checks `ExecutionImplementationVersion` *and*
-        /// `MutationVerdictVerifier.currentVersion` at load time, so the SHA
-        /// there is a third, automatic belt on top of two precise braces. The
-        /// coverage cache has no such load-time check, so moving it to the
-        /// precise mechanism gives it the guard it was missing rather than
-        /// removing one it had.
-        var toolIdentityComponents: [String] {
+        /// Verdict-bearing artifacts carry the release stamp as well. Coverage
+        /// attribution does not: a commit that never touched the measurement
+        /// would throw away a map that is expensive to measure.
+        func producerIdentity(of toolchain: ToolchainFingerprint, executionVersion: Int) -> ProducerIdentity {
             switch self {
             case .wholeConfiguration:
-                []
+                ProducerIdentity(release: toolchain, executionVersion: executionVersion)
             case .coverageAttribution:
-                ["executionImplementationVersion=\(ExecutionImplementationVersion.current)"]
-            }
-        }
-
-        /// Whether the tool's release version and commit SHA identify the
-        /// build for this scope. False only where something more precise
-        /// stands in — see `toolIdentityComponents`.
-        var usesToolReleaseIdentity: Bool {
-            switch self {
-            case .wholeConfiguration: true
-            case .coverageAttribution: false
+                ProducerIdentity(release: nil, executionVersion: executionVersion)
             }
         }
 
@@ -302,6 +275,7 @@ enum RunContextProbe {
         toolchain: ToolchainFingerprint,
         purpose: String,
         identityScope: IdentityScope = .wholeConfiguration,
+        executionVersion: Int = ExecutionImplementationVersion.current,
         toolchainCacheIdentityComplete: Bool = true
     ) throws -> String {
         // See `compute`'s identical guard, just above.
@@ -323,14 +297,11 @@ enum RunContextProbe {
         scopedConfiguration.execution.workers = nil
         identityScope.narrow(&scopedConfiguration)
 
-        let toolReleaseIdentity = identityScope.usesToolReleaseIdentity
-            ? ["toolVersion=\(toolchain.toolVersion)", "toolCommitSHA=\(toolchain.toolCommitSHA ?? "unknown")"]
-            : []
         let components = [
             "\(purpose)=v4"
         ] + [
             "configurationHash=\(try scopedConfiguration.configurationHash)"
-        ] + toolReleaseIdentity + identityScope.toolIdentityComponents + [
+        ] + identityScope.producerIdentity(of: toolchain, executionVersion: executionVersion).components + [
             "swiftVersion=\(toolchain.swiftVersion)",
             "swiftSyntaxVersion=\(toolchain.swiftSyntaxVersion)",
             "xcodeVersion=\(toolchain.xcodeVersion ?? "unknown")",
@@ -521,15 +492,21 @@ enum RunContextProbe {
     /// A symlink contributes its *link target text*, never the bytes it
     /// points at: the target may be outside the repository entirely, and it
     /// is the link itself that git tracks and that a sandbox copy reproduces.
-    /// A tracked path deleted from the worktree contributes `absent`, which
+    /// What a link leads to is covered by `SandboxInputClosure.digest(excludingProjectRelativePaths:)`.
+    /// A tracked path confirmed deleted from the worktree contributes `absent`, which
     /// no readable file can collide with because every other branch returns
     /// either a `sha256:`-prefixed digest or a `symlink:` prefix.
     static func contentIdentity(of url: URL, path: String, gitlinkOID: String? = nil) throws -> String {
         let fileManager = FileManager.default
         // `attributesOfItem` does not follow symlinks, so a symlink is
         // classified as one rather than as whatever it resolves to.
-        guard let attributes = try? fileManager.attributesOfItem(atPath: url.path) else {
-            return "absent"
+        let attributes: [FileAttributeKey: Any]
+        do {
+            attributes = try fileManager.attributesOfItem(atPath: url.path)
+        } catch {
+            var info = stat()
+            if lstat(url.path, &info) != 0, errno == ENOENT || errno == ENOTDIR { return "absent" }
+            throw RunContextProbeError.unprovableWorktreeContent(path: path, reason: "metadata could not be read")
         }
         switch attributes[.type] as? FileAttributeType {
         case .typeSymbolicLink:

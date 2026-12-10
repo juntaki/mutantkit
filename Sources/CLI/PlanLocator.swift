@@ -35,6 +35,8 @@ enum PlanLocator {
         }
     }
 
+    static func narrowedPlanFileName(workUnitID: String) -> String { "plan-\(workUnitID).json" }
+
     /// Looks beside the report, then in the project root and its
     /// `.mutantkit` directory, then in the working directory and the root the
     /// report records. The search path is fixed; it is not widened to resolve
@@ -51,8 +53,14 @@ enum PlanLocator {
         ]
         var seen = Set<String>()
         var candidates: [Found] = []
-        for directory in directories {
-            let candidate = directory.appendingPathComponent("plan.json").standardizedFileURL
+        var files = directories.map { $0.appendingPathComponent("plan.json") }
+        // The plan `run` saved when a mutant limit narrowed the supplied one.
+        if let workUnitID = report.workUnitID {
+            let name = narrowedPlanFileName(workUnitID: workUnitID)
+            files += directories.map { $0.appendingPathComponent(name) }
+        }
+        for file in files {
+            let candidate = file.standardizedFileURL
             guard seen.insert(candidate.path).inserted,
                   let data = try? Data(contentsOf: candidate),
                   let plan = try? MutationPlan.decode(from: data),

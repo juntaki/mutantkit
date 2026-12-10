@@ -171,7 +171,8 @@ let schemataFixtureBuildTarget = BuildTargetIdentity(projectIdentity: "proj", ta
 let schemataFixtureSourceEmbeddingID = SHA256Digest.of("artifact-abc")
 let schemataFixtureImageUUID = ImageUUID(rawValue: String(repeating: "aa", count: 16))!
 let schemataFixtureToken = SchemataSelectorToken(namespace: 42, localIndex: 3)
-let schemataFixtureMutationID = MutationID(rawValue: "mut_deadbeefdeadbeef")
+/// The ID of `makeAnchoredPoint()`, so the fixtures' proofs name the mutation they are verified against.
+let schemataFixtureMutationID = try! makeAnchoredPoint().id // swiftlint:disable:this force_try
 let schemataFixtureRunID = RunID()
 
 /// A real, self-consistent `SchemataBuildReceipt` naming exactly one
@@ -253,11 +254,12 @@ func makeInconsistentSchemataObservation() -> SchemataExecutionObservation {
 func makeSchemataConfirmationObservation(
     runID: RunID = RunID(), processID: Int32 = 5252, imageUUID: ImageUUID = schemataFixtureImageUUID,
     compilationUnitID: CompilationUnitID = schemataFixtureCompilationUnitID, includeHit: Bool = true,
-    duplicateStartup: Bool = false, duplicateHit: Bool = false
+    duplicateStartup: Bool = false, duplicateHit: Bool = false,
+    mutationID: MutationID = schemataFixtureMutationID, token: SchemataSelectorToken = schemataFixtureToken
 ) -> SchemataExecutionObservation {
     let startup = RuntimeStartupEvent(
         runID: runID, sourceEmbeddingID: schemataFixtureSourceEmbeddingID, compilationUnitID: compilationUnitID,
-        token: schemataFixtureToken, processID: processID, imageUUID: imageUUID, runtimeABIVersion: 3
+        token: token, processID: processID, imageUUID: imageUUID, runtimeABIVersion: 3
     )
     var records: [RuntimeEventRecord] = [.startup(startup)]
     if duplicateStartup {
@@ -268,26 +270,26 @@ func makeSchemataConfirmationObservation(
         // the runtime's own at-most-once contract.
         records.append(.startup(RuntimeStartupEvent(
             runID: runID, sourceEmbeddingID: schemataFixtureSourceEmbeddingID, compilationUnitID: compilationUnitID,
-            token: schemataFixtureToken, processID: processID, imageUUID: imageUUID, runtimeABIVersion: 3
+            token: token, processID: processID, imageUUID: imageUUID, runtimeABIVersion: 3
         )))
     }
     if includeHit {
         let hit = RuntimeHitEvent(
             runID: runID, sourceEmbeddingID: schemataFixtureSourceEmbeddingID, compilationUnitID: compilationUnitID,
-            token: schemataFixtureToken, processID: processID, sequence: 1, imageUUID: imageUUID, runtimeABIVersion: 3
+            token: token, processID: processID, sequence: 1, imageUUID: imageUUID, runtimeABIVersion: 3
         )
         records.append(.hit(hit))
         if duplicateHit {
             records.append(.hit(RuntimeHitEvent(
                 runID: runID, sourceEmbeddingID: schemataFixtureSourceEmbeddingID, compilationUnitID: compilationUnitID,
-                token: schemataFixtureToken, processID: processID, sequence: 2, imageUUID: imageUUID, runtimeABIVersion: 3
+                token: token, processID: processID, sequence: 2, imageUUID: imageUUID, runtimeABIVersion: 3
             )))
         }
     }
     return SchemataExecutionObservation(
         expectation: SchemataRunExpectation(
-            mutationID: schemataFixtureMutationID, compilationUnitID: schemataFixtureCompilationUnitID,
-            sourceEmbeddingID: schemataFixtureSourceEmbeddingID, selectorToken: schemataFixtureToken, runID: runID
+            mutationID: mutationID, compilationUnitID: schemataFixtureCompilationUnitID,
+            sourceEmbeddingID: schemataFixtureSourceEmbeddingID, selectorToken: token, runID: runID
         ),
         buildReceipt: makeSchemataFixtureReceipt(), transcript: RuntimeTranscript(protocolVersion: 3, records: records)
     )

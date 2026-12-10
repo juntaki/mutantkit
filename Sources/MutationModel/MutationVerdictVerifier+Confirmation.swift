@@ -15,7 +15,8 @@ extension MutationVerdictVerifier {
     /// present in the list. Folding them unconditionally in order (the
     /// previous behavior) let it do exactly that.
     static func confirm(
-        _ original: Classification, confirmation: ConfirmationObservation, primaryApplicationEvidence: MutationApplicationEvidence?
+        _ original: Classification, confirmation: ConfirmationObservation, primaryApplicationEvidence: MutationApplicationEvidence?,
+        earlierRunIDs: Set<RunID>
     ) -> Classification {
         let expected: MutationOutcome
         switch confirmation.kind {
@@ -36,22 +37,18 @@ extension MutationVerdictVerifier {
             )
         }
 
-        if case let .schemata(confirmingObservation)? = confirmation.applicationEvidence {
-            let problem = schemataConfirmationChainProblem(
-                confirmingObservation, primaryApplicationEvidence: primaryApplicationEvidence
+        let problem = confirmationProofProblem(
+            confirmation, primaryApplicationEvidence: primaryApplicationEvidence, earlierRunIDs: earlierRunIDs
+        )
+        if let problem {
+            return Classification(
+                outcome: .infrastructureFailure,
+                diagnosis: "\(original.diagnosis) A confirmation was recorded, but \(problem)",
+                decidingRun: confirmation.run,
+                killConfirmation: confirmation.kind == .kill
+                    ? killConfirmationRecord(.chainUnproven, original: original, confirmingRun: confirmation.run)
+                    : nil
             )
-            if let problem {
-                return Classification(
-                    outcome: .infrastructureFailure,
-                    diagnosis: "\(original.diagnosis) A confirmation was recorded, but \(problem)",
-                    decidingRun: confirmation.run,
-                    killConfirmation: confirmation.kind == .kill
-                        ? killConfirmationRecord(
-                            .chainUnproven, original: original, confirmingRun: confirmation.run
-                        )
-                        : nil
-                )
-            }
         }
 
         switch confirmation.kind {
@@ -61,22 +58,37 @@ extension MutationVerdictVerifier {
         }
     }
 
-    /// Every way a schemata confirmation's own chain fails to independently
-    /// prove itself — checked before any kind-specific confirm rule ever
-    /// sees it, so a confirmation is never credited on the strength of the
-    /// run it is confirming (the re-enabled schemata scoring): it must carry its own
-    /// unique STARTUP -> HIT chain, under a `RunID` that is genuinely
-    /// different from the primary observation's, never a replay.
-    private static func schemataConfirmationChainProblem(
-        _ confirmingObservation: SchemataExecutionObservation, primaryApplicationEvidence: MutationApplicationEvidence?
+    /// Why `confirmation`'s proof cannot stand for the mutation it confirms, checked before any kind-specific
+    /// rule sees it. Confirming a schemata run takes a schemata proof of the same mutation, compilation unit,
+    /// embedding and token, from an invocation no earlier run used, with its own verified STARTUP -> HIT chain.
+    /// The build receipt may differ: a sandbox rebuild between the two runs changes the images. Only a
+    /// confirmation that never executed may carry no proof, and no confirm rule credits such a run.
+    private static func confirmationProofProblem(
+        _ confirmation: ConfirmationObservation, primaryApplicationEvidence: MutationApplicationEvidence?,
+        earlierRunIDs: Set<RunID>
     ) -> String? {
-        if case let .schemata(primary)? = primaryApplicationEvidence, primary.expectation.runID == confirmingObservation.expectation.runID {
-            return """
-            the confirmation reused the original run's own RunID — a confirmation must be a genuinely independent \
-            run, never a replay.
-            """
+        guard case let .schemata(primary)? = primaryApplicationEvidence else {
+            return confirmation.schemataObservation == nil
+                ? nil : "it carries a schemata proof, but the run it confirms was not a schemata run."
         }
-        let chain = Result { try verifySchemataChain(confirmingObservation) }
+        guard confirmation.activation == nil else {
+            return "it carries isolated-mode activation evidence, which cannot prove a schemata run."
+        }
+        guard let observation = confirmation.schemataObservation else {
+            return confirmation.run.status == .infrastructureFailure ? nil : "it carries no schemata proof of its own."
+        }
+        let expected = primary.expectation
+        let confirming = observation.expectation
+        guard
+            confirming.mutationID == expected.mutationID, confirming.compilationUnitID == expected.compilationUnitID,
+            confirming.sourceEmbeddingID == expected.sourceEmbeddingID, confirming.selectorToken == expected.selectorToken
+        else {
+            return "its schemata proof is for a different mutation, compilation unit, embedding or token than the run it confirms."
+        }
+        guard confirming.runID != expected.runID, !earlierRunIDs.contains(confirming.runID) else {
+            return "it reused an earlier run's RunID — a confirmation must be a genuinely independent run, never a replay."
+        }
+        let chain = Result { try verifySchemataChain(observation) }
         guard case .success = chain else {
             return "the confirmation's own schemata chain could not be verified: \(schemataChainDiagnosis(chain))"
         }
@@ -184,14 +196,12 @@ extension MutationVerdictVerifier {
         }
 
         let originalDiagnosis = original.decidingRun?.diagnosis ?? ""
-        let normalizedOriginal = originalDiagnosis.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedConfirming = confirmingRun.diagnosis.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard normalizedOriginal == normalizedConfirming else {
+        guard let originalRun = original.decidingRun, confirmingRun.reproducesCrash(of: originalRun) else {
             return Classification(
                 outcome: .flaky,
                 diagnosis: """
                 \(original.diagnosis) An independent rebuild of the identical mutant crashed \
-                again, but not for the same reason (originally: \(originalDiagnosis); the rebuild: \
+                again, but not for the same reason or in the same tests (originally: \(originalDiagnosis); the rebuild: \
                 \(confirmingRun.diagnosis)) — the pipeline is crashing inconsistently rather than \
                 reproducing the same failure, so this is not a proven kill.
                 """,
@@ -328,5 +338,17 @@ extension MutationVerdictVerifier {
             diagnosis: "\(original.diagnosis) Not confirmed as a timeout: an independent rebuild of the identical mutant did not time out. \(reclassified.diagnosis)",
             decidingRun: confirmingRun
         )
+    }
+}
+
+public extension TestRunResult {
+    /// Whether this run crashed the same way as `original`: the same trimmed diagnosis and the same
+    /// failing-test set (the diagnosis names only the first few). A missing summary matches only another
+    /// missing one. Shared by `confirmCrash` and the runner's `crashedAgain` display flag.
+    func reproducesCrash(of original: TestRunResult) -> Bool {
+        status == .crashed
+            && diagnosis.trimmingCharacters(in: .whitespacesAndNewlines)
+            == original.diagnosis.trimmingCharacters(in: .whitespacesAndNewlines)
+            && summary.map { Set($0.failingTests) } == original.summary.map { Set($0.failingTests) }
     }
 }

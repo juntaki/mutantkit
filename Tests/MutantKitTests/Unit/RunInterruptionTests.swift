@@ -217,6 +217,17 @@ struct RunInterruptionTests {
         #expect(stop.signalName == "SIGHUP", "the report names the signal that started the interruption")
     }
 
+    @Test("Finishing restores the dispositions the process had before the run, not the defaults")
+    func signalHandlerRestoresDispositions() {
+        // SIGHUP ignored is what `nohup` hands a process.
+        let original = signal(SIGHUP, SIG_IGN)
+        let handler = RunSignalHandler(stop: RunStopRequest(), onForce: {}, onAbort: {}, log: { _ in })
+        handler.start()
+        handler.finish()
+        let restored = signal(SIGHUP, original)
+        #expect(unsafeBitCast(restored, to: Int.self) == unsafeBitCast(SIG_IGN, to: Int.self))
+    }
+
     @Test("The resume command is the typed one without --no-resume, quoted for a shell")
     func resumeCommandDropsNoResume() {
         let command = RunCommand.resumeCommand(

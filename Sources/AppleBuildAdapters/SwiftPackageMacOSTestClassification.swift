@@ -33,11 +33,6 @@ extension SwiftPackageMacOSAdapter {
         )
     }
 
-    /// What each test of a passing run took, from the xunit report(s) it wrote.
-    private static func durations(of xunitOutput: URL?) -> [String: Double]? {
-        xunitOutput.flatMap { XUnitParser.testDurations(forRequestedOutput: $0) }
-    }
-
     /// Classifies a `swift test` run from its exit status and its xunit report.
     ///
     /// `swift test` writes no `.xcresult`, but `--xunit-output` gives it a
@@ -74,7 +69,9 @@ extension SwiftPackageMacOSAdapter {
         reliableExpectedTestCount: Int? = nil,
         xctestReportRequested: Bool = false
     ) -> TestRunResult {
-        let summary = xunitOutput.flatMap { XUnitParser.summary(forRequestedOutput: $0) }
+        // Read once: every report fact below comes from this one observation.
+        let observation = xunitOutput.map { XUnitParser.observe(requestedOutput: $0) }
+        let summary = observation?.summary
         if result.timedOut {
             return TestRunResult(
                 status: .timedOut,
@@ -113,28 +110,25 @@ extension SwiftPackageMacOSAdapter {
             return helperProcessCrashResult(crash, result: result, command: command)
         }
 
+        // A corrupt report can only hide further failures. So it rules out a pass, and an exit 1 with no
+        // failure recorded elsewhere, but not the kill a readable report records.
+        if let defect = observation?.defect,
+           result.exitCode == 0 || (result.exitCode == 1 && (summary?.failed ?? 0) == 0) {
+            // A process that ends early leaves its report unfinished, so an exit 1 whose reports name no
+            // test says that first and then which report could not be read.
+            let namesNoTest = result.exitCode == 1 && summary == nil && xctestReportRequested && xunitOutput != nil
+            return untrustedReportResult(
+                namesNoTest
+                    ? "\(noTestNamedDiagnosis) A report also could not be read, as when the test process ends early: \(defect)."
+                    : "swift test exited \(result.exitCode), but \(defect). Not trusted as a pass or as an assertion kill.",
+                command: command, xunitOutput: xunitOutput, cleanup: result
+            )
+        }
+
         if result.exitCode == 0 {
-            if let shortfall = narrowedSelectionShortfall(
-                summary: summary, command: command, xunitOutput: xunitOutput, reliableExpectedTestCount: reliableExpectedTestCount,
-                cleanup: result
-            ) {
-                return shortfall
-            }
-
-            if let contradiction = exitZeroXUnitContradiction(
-                summary: summary, command: command, xunitOutput: xunitOutput, cleanup: result
-            ) {
-                return contradiction
-            }
-
-            return TestRunResult(
-                status: .passed,
-                summary: summary,
-                command: command, resultArtifactPath: xunitOutput,
-                diagnosis: summary.map { "swift test exited successfully; all \($0.total) tests passed." }
-                    ?? "swift test exited successfully; every test passed.",
-                cleanupVerified: result.cleanupVerified, cleanupDiagnosis: result.cleanupDiagnosis,
-                testDurations: durations(of: xunitOutput)
+            return exitZeroResult(
+                observation: observation, command: command, xunitOutput: xunitOutput,
+                reliableExpectedTestCount: reliableExpectedTestCount, xctestReportRequested: xctestReportRequested, cleanup: result
             )
         }
 
@@ -172,6 +166,54 @@ extension SwiftPackageMacOSAdapter {
                     : "swift test exited with 1: \(report.failed) of \(report.total) tests failed, caught by \(caught)."
             } ?? "swift test exited with 1: at least one test failed.",
             cleanupVerified: result.cleanupVerified, cleanupDiagnosis: result.cleanupDiagnosis
+        )
+    }
+
+    /// An exit 0 is a pass only if no xunit evidence stands against it.
+    private static func exitZeroResult(
+        observation: XUnitObservation?, command: CommandRecord, xunitOutput: URL?, reliableExpectedTestCount: Int?,
+        xctestReportRequested: Bool, cleanup: ProcessResult
+    ) -> TestRunResult {
+        let summary = observation?.summary
+        if let shortfall = narrowedSelectionShortfall(
+            summary: summary, command: command, xunitOutput: xunitOutput, reliableExpectedTestCount: reliableExpectedTestCount,
+            accountedCount: observation?.swiftTestingAccountedCount, cleanup: cleanup
+        ) {
+            return shortfall
+        }
+
+        if let contradiction = exitZeroXUnitContradiction(
+            summary: summary, command: command, xunitOutput: xunitOutput, cleanup: cleanup
+        ) {
+            return contradiction
+        }
+
+        // Both frameworks were asked for a record and neither names an executed test (no report, an
+        // empty one, or only skips): nothing was in a position to catch the mutant.
+        if xctestReportRequested, xunitOutput != nil, summary == nil {
+            return untrustedReportResult(
+                "swift test exited 0, but its xunit reports record no executed test. Not trusted as a pass.",
+                command: command, xunitOutput: xunitOutput, cleanup: cleanup
+            )
+        }
+
+        return TestRunResult(
+            status: .passed,
+            summary: summary,
+            command: command, resultArtifactPath: xunitOutput,
+            diagnosis: summary.map { "swift test exited successfully; all \($0.total) tests passed." }
+                ?? "swift test exited successfully; every test passed.",
+            cleanupVerified: cleanup.cleanupVerified, cleanupDiagnosis: cleanup.cleanupDiagnosis,
+            testDurations: observation?.testDurations
+        )
+    }
+
+    private static func untrustedReportResult(
+        _ diagnosis: String, command: CommandRecord, xunitOutput: URL?, cleanup: ProcessResult
+    ) -> TestRunResult {
+        TestRunResult(
+            status: .infrastructureFailure, summary: nil, command: command, resultArtifactPath: xunitOutput,
+            diagnosis: diagnosis, cleanupVerified: cleanup.cleanupVerified, cleanupDiagnosis: cleanup.cleanupDiagnosis
         )
     }
 
@@ -241,10 +283,9 @@ extension SwiftPackageMacOSAdapter {
     /// enough tests were actually executed.
     private static func narrowedSelectionShortfall(
         summary: TestOutcomeSummary?, command: CommandRecord, xunitOutput: URL?, reliableExpectedTestCount: Int?,
-        cleanup: ProcessResult
+        accountedCount executedCount: Int?, cleanup: ProcessResult
     ) -> TestRunResult? {
         guard let reliableExpectedTestCount else { return nil }
-        let executedCount = xunitOutput.flatMap { XUnitParser.swiftTestingAccountedCount(forRequestedOutput: $0) }
         guard (executedCount ?? 0) < reliableExpectedTestCount else { return nil }
         return TestRunResult(
             status: .infrastructureFailure,
@@ -335,6 +376,11 @@ extension SwiftPackageMacOSAdapter {
         return exitOneWithoutXUnitRecord(summary: summary, command: command, cleanup: cleanup)
     }
 
+    private static let noTestNamedDiagnosis = """
+    swift test exited 1 (failure), but no readable XCTest or Swift Testing xunit report names any test, \
+    so no test is recorded as having caught this mutant. Not trusted as an assertion kill.
+    """
+
     /// Exit 1 with no xunit report naming any test, from a run that requested
     /// both frameworks' reports. Nothing structured records a failing test:
     /// the test process may have ended before either framework wrote its
@@ -350,11 +396,7 @@ extension SwiftPackageMacOSAdapter {
             summary: nil,
             command: command,
             resultArtifactPath: nil,
-            diagnosis: """
-            swift test exited 1 (failure), but neither its XCTest nor its Swift Testing xunit report \
-            names any test, so no test is recorded as having caught this mutant. Not trusted as an \
-            assertion kill.
-            """,
+            diagnosis: noTestNamedDiagnosis,
             cleanupVerified: cleanup.cleanupVerified, cleanupDiagnosis: cleanup.cleanupDiagnosis
         )
     }

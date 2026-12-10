@@ -77,7 +77,8 @@ extension MutationVerdictVerifier {
         switch applicationEvidence {
         case let .schemata(observation)?:
             let chain = Result { try verifySchemataChain(observation) }
-            if let coverage, !coverage.mutatedLineWasExecuted {
+            // Coverage alone cannot settle this when the transcript, which could contradict it, was not read.
+            if let coverage, !coverage.mutatedLineWasExecuted, observation.transcriptFailure == nil {
                 if case .success = chain {
                     return Classification(
                         outcome: .infrastructureFailure,

@@ -191,7 +191,7 @@ struct OverrideOptions: ParsableArguments {
     @Option(name: .long, help: "Execution profile: reference, optimized, or experimental. See `mutantkit execution-profile`.")
     var executionProfile: String?
 
-    @Option(name: .long, help: "Stop after this many mutants.")
+    @Option(name: .long, help: "Plan, or run, at most this many mutants.")
     var maxMutants: Int?
 
     func apply(to configuration: inout Configuration) throws {

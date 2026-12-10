@@ -15,7 +15,7 @@ import MutationModel
 /// first bundle lands and completed with the seal time when the runner has published
 /// everything it will (a runner that sealed having landed no bundle leaves no token).
 /// One token is one runner invocation, and an invocation has a single publishing runner (the
-/// isolated one; a hybrid run's fallback portion gets no artifacts root), so `evidence.keep`
+/// isolated one, or a hybrid run's fallback portion; schemata publishes nothing), so `evidence.keep`
 /// counts invocations that published: a resumed run takes a new token.
 /// Retention (`ResultArtifactPruner`) decides from that record only.
 public struct ResultArtifactStore: Sendable {

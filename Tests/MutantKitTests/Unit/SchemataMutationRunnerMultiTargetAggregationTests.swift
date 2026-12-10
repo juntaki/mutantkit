@@ -71,6 +71,9 @@ struct SchemataMutationRunnerMultiTargetAggregationTests {
     private func runTwoTargets(
         a: [FakeSchemataAdapter.Behavior], b: [FakeSchemataAdapter.Behavior],
         policy: MutationVerdictVerifier.VerdictVerificationPolicy = .permissive,
+        reversed: Bool = false,
+        projectRoot: URL = Self.makeTempDir(prefix: "mutantkit-mt-agg-project"),
+        baseline: SharedBaselineEstablisher.Outcome? = nil,
         adjust: (FakeSchemataAdapter) -> Void = { _ in }
     ) async throws -> (MutationID, SchemataMutationRunner.Outcome) {
         let mutationPoint = try point()
@@ -83,20 +86,21 @@ struct SchemataMutationRunnerMultiTargetAggregationTests {
             compilationUnitID: unit(Self.targetB, mutationPoint), sourceEmbeddingID: Self.sourceEmbeddingID, behaviors: b
         )
         adjust(adapter)
-        let programs = [
+        let ordered = [
             program(chunkID: "chunk-A", entry: entry(mutationID: mutationID, target: Self.targetA, chunkID: "chunk-A", token: Self.tokenA)),
             program(chunkID: "chunk-B", entry: entry(mutationID: mutationID, target: Self.targetB, chunkID: "chunk-B", token: Self.tokenB))
         ]
+        let programs = reversed ? Array(ordered.reversed()) : ordered
         let runner = SchemataMutationRunner(
             planID: "plan-1", workUnitID: "wu-1", programs: programs, points: [mutationID: mutationPoint],
             originalSources: [Self.relativePath: Data(Self.source.utf8)],
             build: adapter, test: adapter,
             workspaces: try WorkspaceManager(
-                projectRoot: Self.makeTempDir(prefix: "mutantkit-mt-agg-project"),
+                projectRoot: projectRoot,
                 scratchRoot: Self.makeTempDir(prefix: "mutantkit-mt-agg-scratch")
             ),
             timeouts: TimeoutSettings(baselineSeconds: 30), toolchainHash: "toolchain", buildArgumentsHash: "args",
-            policy: policy
+            policy: policy, preEstablishedBaseline: baseline
         )
         return (mutationID, try await runner.run())
     }
@@ -166,6 +170,31 @@ struct SchemataMutationRunnerMultiTargetAggregationTests {
         }
         #expect(outcome.isolatedFallbacks.isEmpty)
         #expect(outcome.results.map(\.outcome) == [.killedByCrash])
+    }
+
+    @Test("Two placements falling back for different reasons report the same reason whichever finishes last", arguments: [false, true])
+    func fallbackReasonIsIndependentOfCompletionOrder(reversed: Bool) async throws {
+        let (id, outcome) = try await runTwoTargets(
+            a: [.passed(includeHit: true)], b: [.passed(includeHit: false)], reversed: reversed
+        ) {
+            // A's own build, whichever position it runs in, has no receipt.
+            $0.buildFailureScript[reversed ? 2 : 1] = .throwOnReceiptResolution
+        }
+        #expect(outcome.isolatedFallbacks == [.init(mutationID: id, reason: .buildReceiptUnavailable)])
+    }
+
+    @Test("A chunk whose sandbox cannot be created still reports its placement")
+    func sandboxFailureReportsThePlacement() async throws {
+        let record = BaselineRecord(
+            passed: true, testSummary: nil, durationSeconds: 1, buildProductHash: "sha256:stub", buildCommand: nil, testCommand: nil
+        )
+        // No project to copy: every chunk's sandbox creation fails.
+        let (id, outcome) = try await runTwoTargets(
+            a: [.passed(includeHit: true)], b: [.passed(includeHit: true)],
+            projectRoot: TestTemp.root.appendingPathComponent("mutantkit-mt-agg-missing-\(UUID().uuidString)"),
+            baseline: .established(EstablishedBaseline(record: record, testDurationSeconds: 1, perTestCoverage: nil, coverage: nil))
+        )
+        expectWholeMutationIDFallback(id, outcome)
     }
 
     @Test("survived in both targets aggregates normally, with no fallback")

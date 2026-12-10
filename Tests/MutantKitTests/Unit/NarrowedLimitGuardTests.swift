@@ -151,7 +151,7 @@ private actor FixtureAdapter: TestSelecting {
             let others = (0 ..< 9).map { #"<testcase classname="FakeTests.Other" name="t\#($0)" time="1"/>"# }.joined()
             let xml = #"<testsuites><testsuite name="TestResults" tests="10" time="1">"#
                 + #"<testcase classname="FakeTests.SomeClass" name="testSomething" time="1"/>\#(others)</testsuite></testsuites>"#
-            run.testDurations = XUnitParser.parse(Data(xml.utf8))?.testDurations
+            run.testDurations = try? XUnitParser.parse(Data(xml.utf8)).get().testDurations
         } else {
             run.testDurations = ["\(test.target).\(test.qualifiedName)": 0.1, "FakeTests.Other/testOther": 0.9]
         }

@@ -113,7 +113,7 @@ struct SchemataConfirmationCrashTimeoutVerifierTests {
     }
 
     /// Symmetry with `timeoutWithMismatchedImageUUIDFailsClosed` below: the
-    /// same gate (`schemataConfirmationChainProblem`, invoked unconditionally
+    /// same gate (`confirmationProofProblem`, invoked unconditionally
     /// in `MutationVerdictVerifier.confirm` before the switch on
     /// `confirmation.kind`) protects every confirmation kind identically, so
     /// a crash confirmation reporting a stale/mismatched image UUID must
@@ -182,7 +182,7 @@ struct SchemataConfirmationCrashTimeoutVerifierTests {
     /// confirmation whose runtime reports a stale/foreign image UUID has
     /// zero matching records — indistinguishable, by construction, from no
     /// chain at all. This pins that guarantee directly at the confirmation
-    /// layer (`schemataConfirmationChainProblem`), independent of whether
+    /// layer (`confirmationProofProblem`), independent of whether
     /// the original trigger is ever reproduced live: a mismatched image
     /// UUID during a `confirmTimeout` retry must never be credited as
     /// `verifiedTimeout` (or any other killed/survived outcome) — only

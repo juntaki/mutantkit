@@ -286,41 +286,9 @@ public struct SchemataMutationRunner: Sendable {
             )
         }
 
-        // The post-hang recovery semantics(b): a `MutationID` embedded into more than one target
-        // lands in a *different* `SchemataProgram`/chunk per target
-        // (`SchemataChunkPlanner.classify`), so "is this MutationID fully
-        // finalized" can never be answered from inside one chunk alone.
-        // `expectedPlacementsByMutationID` is computed once, up front, from
-        // every program's own entries; `completedPlacementsByMutationID` is
-        // folded in only *after* each chunk fully returns (never mid-chunk),
-        // so what a still-running chunk's own overflow check consults is
-        // always "every *other* chunk's contribution so far" — its own
-        // chunk's contribution is accounted for separately, inline, by
-        // `runEntries` itself (see that function's overflow-closure comment).
-        //
-        // Now that chunks run concurrently (`workers` > 1), this is the one
-        // piece of cross-chunk state that cannot stay a plain snapshot: two
-        // concurrently-running chunks that both embed the same `MutationID`
-        // may each hit their own hang-budget overflow around the same time,
-        // and each must see the other's up-to-date-as-of-now contribution,
-        // not one frozen at whichever moment they happened to start. Wrapped
-        // in `CompletedPlacementsTracker` (an actor) for that reason — and,
-        // just as importantly, the *read* point was moved, not only the
-        // storage: a chunk that snapshotted once at its own start could sit
-        // on a stale value for its entire (possibly long) run, missing a
-        // concurrently-running sibling's fold-in that lands anywhere after
-        // that start. `runEntries` instead reads the tracker fresh at the
-        // one moment that actually matters — right where its own
-        // hang-budget overflow fires, immediately before
-        // `hangBudgetOverflowClosure` is called — so the value consulted is
-        // always as current as the tracker allows, however long this
-        // chunk's own run took to get there. The fold-in write is
-        // unchanged: once per chunk, made only after that chunk fully
-        // returns. `hangBudgetOverflowClosure` itself stays fully
-        // synchronous, consulting a plain `[MutationID: Int]` handed to it
-        // fresh by its caller, unaware this is backed by an actor.
-        let expectedPlacementsByMutationID = Self.expectedPlacementCounts(programs: programs)
-        let completedPlacements = CompletedPlacementsTracker()
+        // The post-hang recovery semantics(b): a `MutationID` embedded into more than one target lands in a
+        // different chunk per target, so whether it is finalized is a question for the run-wide ledger.
+        let ledger = try SharedPlacementLedger(programs: programs)
 
         // The per-mutant limit, resolved exactly the way isolated mode
         // resolves its own (`MutationRunner.establishBaseline` ->
@@ -349,16 +317,15 @@ public struct SchemataMutationRunner: Sendable {
         // at once. `workers: 1` launches the next chunk only once
         // `group.next()` yields the previous one's result, which is exactly
         // today's sequential order — same chunk-start snapshot point, same
-        // fold-in point, same `entryOutcomes`/`buildFailureEvents`
+        // ledger record point, same `buildFailureEvents`
         // accumulation order as the old `for program in programs` loop.
         let split = WorkerSplit(workers: workers, chunks: programs.count)
         let buildSandboxes = SchemataBuildSandboxPool(namePrefix: "slot-" + ContentHash.shortDigest(of: planID + workUnitID, length: 12))
         let chunkContext = ChunkRunContext(
             timeoutController: resolvedTimeoutController, perTestCoverage: perTestCoverage, coverage: coverage,
-            expectedPlacementsByMutationID: expectedPlacementsByMutationID, tracker: completedPlacements, split: split,
+            ledger: ledger, split: split,
             buildSandboxes: buildSandboxes
         )
-        var entryOutcomes: [EntryRunOutcome] = []
         var buildFailureEvents: [SharedChunkBuildFailureEvent] = []
         var infrastructureFallbackEvents: [SchemataInfrastructureFallbackEvent] = []
 
@@ -375,7 +342,6 @@ public struct SchemataMutationRunner: Sendable {
                 }
 
                 while let result = await group.next() {
-                    entryOutcomes.append(contentsOf: result.outcomes)
                     buildFailureEvents.append(contentsOf: result.buildFailureEvents)
                     infrastructureFallbackEvents.append(contentsOf: result.infrastructureFallbackEvents)
                     if !Task.isCancelled, let program = remainingPrograms.next() {
@@ -389,52 +355,25 @@ public struct SchemataMutationRunner: Sendable {
 
         await buildSandboxes.drain(workspaces: session.workspaces)
 
-        // Chunks cut short by a cancel carry termination artifacts, not verdicts: none of this is a result.
-        try Task.checkCancellation()
+        // Chunks cut short by a cancel or an abort carry termination artifacts, not verdicts, and need not have
+        // reported every placement: none of this is a result.
+        try throwIfStopped(monitor)
 
-        // All-or-nothing per MutationID (never per placement): if *any* of
-        // a mutation's target placements lacked runtime activation proof,
-        // every placement's own schemata `TargetRecord` for that
-        // `MutationID` — including one that individually verified fine —
-        // is dropped before grouping. Never merge a schemata result for
-        // one target with an isolated-fallback result for another; that
-        // would double-ledger the same MutationID across two backends.
-        //
-        // The one exception is a verified kill: a mutation caught in any placement is killed whatever its
-        // other placements did, so that MutationID is scored from its verified placements and its
-        // placement-level fallbacks are dropped instead. Nothing is double-ledgered: the MutationID is
-        // recorded by schemata alone, and a fallback can never let a survived placement stand, because the
-        // aggregate of a set containing a kill is always that kill.
-        var killedMutationIDs = Set<MutationID>()
-        for case let .verified(record) in entryOutcomes where record.record.outcome.isKilled {
-            killedMutationIDs.insert(record.record.mutationRef.mutationID)
-        }
-        var dynamicFallbackReasons: [MutationID: SchemataFallbackReason] = [:]
-        for case let .isolatedFallback(mutationID, reason) in entryOutcomes where !killedMutationIDs.contains(mutationID) {
-            dynamicFallbackReasons[mutationID] = reason
-        }
-        let perTarget: [TargetRecord] = entryOutcomes.compactMap {
-            guard case let .verified(record) = $0, dynamicFallbackReasons[record.record.mutationRef.mutationID] == nil else { return nil }
-            return record
-        }
-
-        // Sorted by `MutationID`, not `entryOutcomes`'s own accumulation
-        // order: with chunks now running concurrently, that accumulation
-        // order follows completion order, not `programs` order, so it is no
-        // longer deterministic run-to-run. `groupByMutation`'s own
-        // first-appearance-in-`perTarget` order would otherwise leak that
-        // nondeterminism into `results`/`multiTargetVerdicts` — sorted here
-        // for the same reason `isolatedFallbacks` below already is.
-        let grouped = try Self.divertUnscorableMultiTarget(Self.groupByMutation(perTarget), into: &dynamicFallbackReasons)
-            .sorted { $0.verdict.mutationRef.mutationID.rawValue < $1.verdict.mutationRef.mutationID.rawValue }
+        // All-or-nothing per MutationID, never per placement (see `PlacementLedger.settlement`): never merge a
+        // schemata result for one target with an isolated-fallback result for another.
+        let settlement = try await ledger.snapshot().settlement()
+        var dynamicFallbackReasons = settlement.fallbacks
+        let grouped = try Self.divertUnscorableMultiTarget(
+            settlement.scored.map(Self.group), into: &dynamicFallbackReasons
+        )
+        withdrawArchived(dynamicFallbackReasons.keys.sorted { $0.rawValue < $1.rawValue })
         let verdicts = grouped.map { $0.verdict }
         let results = try grouped.map {
             try Self.projectAggregate($0, points: points, planID: planID, workUnitID: workUnitID)
         }
         // Deterministic order (sorted, not orchestration/completion order),
         // the same discipline `SchemataChunkPlanner`'s own chunk IDs use.
-        let isolatedFallbacks = dynamicFallbackReasons
-            .map { DynamicFallback(mutationID: $0.key, reason: $0.value) }
+        let isolatedFallbacks = dynamicFallbackReasons.map { DynamicFallback(mutationID: $0.key, reason: $0.value) }
             .sorted { $0.mutationID.rawValue < $1.mutationID.rawValue }
         return Outcome(
             baseline: baseline, results: results, multiTargetVerdicts: verdicts, isolatedFallbacks: isolatedFallbacks,

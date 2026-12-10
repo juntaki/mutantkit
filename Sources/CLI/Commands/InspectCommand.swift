@@ -149,7 +149,9 @@ struct InspectCommand: AsyncParsableCommand {
             // produced; this display never re-derives that judgment.
             let receiptStatus = observation.buildReceipt != nil ? "resolved" : "unresolved"
             print("  activation     schemata run \(observation.expectation.runID.rawValue.uuidString)")
-            print("                 build receipt \(receiptStatus), \(observation.transcript.records.count) transcript record(s)")
+            let transcriptStatus = observation.transcriptFailure.map { "transcript unreadable: \($0)" }
+                ?? "\(observation.transcript.records.count) transcript record(s)"
+            print("                 build receipt \(receiptStatus), \(transcriptStatus)")
         case nil:
             break
         }

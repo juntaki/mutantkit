@@ -299,9 +299,11 @@ extension SwiftPackageMacOSAdapter: BuildAdapter {
         }
 
         let products = productsDirectory(in: workspace)
+        let fingerprint = TestProductHasher.hash(productsDirectory: products, workspaceRoot: workspace)
         return BuildArtifact(
             productsDirectory: products,
-            productHash: TestProductHasher.hash(productsDirectory: products, workspaceRoot: workspace),
+            productHash: fingerprint?.content,
+            productInventory: fingerprint?.inventory,
             // SwiftPM does not produce one; `swift test` needs no such handoff.
             xctestrunPath: nil,
             command: command

@@ -41,6 +41,7 @@ public struct TimeoutController: Sendable {
     /// its share of the run's wall time: `XUnitParser.Report.testDurations`), when the adapter recorded it. `nil`
     /// leaves every limit scaled from the whole suite.
     public let baselineTestDurations: [String: Double]?
+    private let durationIndex: BaselineDurationIndex?
     /// Selections whose narrowed limit was invalid, with the measured or whole-suite limit they run under from now on.
     public let retiredNarrowedLimits: RetiredNarrowedLimits
 
@@ -51,6 +52,7 @@ public struct TimeoutController: Sendable {
         self.settings = settings
         self.baselineDurationSeconds = baselineDurationSeconds
         self.baselineTestDurations = baselineTestDurations
+        durationIndex = baselineTestDurations.map(BaselineDurationIndex.init)
         self.retiredNarrowedLimits = retiredNarrowedLimits
     }
 
@@ -114,9 +116,9 @@ public struct TimeoutController: Sendable {
     /// measurement (`retireNarrowedLimit`), which this returns from then on.
     public func mutantLimitSeconds(selectedTests: Set<TestIdentifier>?) -> Double {
         let full = mutantLimitSeconds
-        guard let selectedTests, !selectedTests.isEmpty, let durations = baselineTestDurations else { return full }
+        guard let selectedTests, !selectedTests.isEmpty, let durationIndex else { return full }
         if let retired = retiredNarrowedLimits.limit(Self.selectionKey(selectedTests)) { return min(full, retired) }
-        guard let selected = Self.baselineSeconds(of: selectedTests, in: durations) else { return full }
+        guard let selected = durationIndex.seconds(of: selectedTests) else { return full }
         return min(full, settings.mutant.resolve(baselineDuration: selected))
     }
 
@@ -151,31 +153,6 @@ public struct TimeoutController: Sendable {
 
     static func selectionKey(_ tests: Set<TestIdentifier>) -> String {
         tests.map { "\($0.target).\($0.qualifiedName)" }.sorted().joined(separator: "\n")
-    }
-
-    /// What `tests` took in the baseline, or `nil` when any of them has no duration. A test also answers
-    /// for its parameterised children (`name/...`), as the filter that selects it does.
-    static func baselineSeconds(of tests: Set<TestIdentifier>, in durations: [String: Double]) -> Double? {
-        var total = 0.0
-        for test in tests {
-            guard let seconds = baselineSeconds(of: test, in: durations) else { return nil }
-            total += seconds
-        }
-        return total
-    }
-
-    /// What one test took in the baseline (with its parameterised children), or `nil` when it has no duration.
-    static func baselineSeconds(of test: TestIdentifier, in durations: [String: Double]) -> Double? {
-        let key = "\(test.target).\(test.qualifiedName)"
-        let prefix = key + "/"
-        var total = 0.0
-        var found = false
-        // In name order: a sum over a dictionary's own order differs in its last bits from process to process.
-        for name in durations.keys.sorted() where name == key || name.hasPrefix(prefix) {
-            total += durations[name] ?? 0
-            found = true
-        }
-        return found ? total : nil
     }
 
     public var terminationGracePeriodSeconds: Double { settings.terminationGracePeriodSeconds }

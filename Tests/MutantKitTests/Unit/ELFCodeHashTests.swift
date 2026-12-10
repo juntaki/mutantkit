@@ -214,7 +214,7 @@ struct ELFCodeHashTests {
             var all: [String] = []
         }
         let lines = Lines()
-        let log = LinuxProductRefusalLog { line in lines.lock.withLock { lines.all.append(line) } }
+        let log = ProductRefusalLog { line in lines.lock.withLock { lines.all.append(line) } }
         log.warnOnce("cannot hash build product A.so (x)")
         log.warnOnce("cannot hash build product A.so (x)")
         log.warnOnce("cannot hash build product B.so (x)")

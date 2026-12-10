@@ -120,7 +120,7 @@ struct CoverageGranularityTests {
         """
         let requested = directory.appendingPathComponent("run.xml")
         try report.write(to: directory.appendingPathComponent("run-swift-testing.xml"), atomically: true, encoding: .utf8)
-        #expect(XUnitParser.swiftTestingSkippedCount(forRequestedOutput: requested) == 1)
+        #expect(XUnitParser.observe(requestedOutput: requested).swiftTestingSkippedCount == 1)
     }
 
     @Test("An XCTest-shaped suite is run whole but its test count is left unchecked")

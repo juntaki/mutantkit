@@ -169,6 +169,22 @@ public final class EvidenceArchiveWriter: @unchecked Sendable {
         entries[id] = EvidenceArchiveManifest.Entry(mutationID: id, file: file, hash: ContentHash.of(data))
     }
 
+    /// Withdraws a mutation's observation: a backend that hands the mutation to another one has no
+    /// result for it, and the archive must describe the result the report holds.
+    public func discard(mutationID: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try requireUnsealed()
+        guard let entry = entries[mutationID] else { return }
+        let url = directory
+            .appendingPathComponent(EvidenceArchiveCodec.observationsDirectoryName)
+            .appendingPathComponent(entry.file)
+        do { try FileManager.default.removeItem(at: url) } catch {
+            throw EvidenceArchiveError.unwritable(path: url.path, underlying: error.localizedDescription)
+        }
+        entries[mutationID] = nil
+    }
+
     /// Takes the archive's liveness lock before the first file lands, so an archive whose run
     /// dies unsealed is provably abandoned (`EvidenceArchivePruner`). Caller holds `lock`.
     private func acquireWriterLock() throws {

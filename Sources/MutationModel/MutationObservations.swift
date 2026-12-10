@@ -17,10 +17,14 @@ public struct BuildObservation: Codable, Sendable {
 
     public let outcome: Outcome
     public let durationSeconds: Double?
+    /// The primary crashed build and its independent rebuild. `nil` when no rebuild ran, and for a record from
+    /// before this field existed: the verifier never reads a confirmed crash without it as confirmed.
+    public let compilerCrashConfirmation: CompilerCrashConfirmation?
 
-    public init(outcome: Outcome, durationSeconds: Double? = nil) {
+    public init(outcome: Outcome, durationSeconds: Double? = nil, compilerCrashConfirmation: CompilerCrashConfirmation? = nil) {
         self.outcome = outcome
         self.durationSeconds = durationSeconds
+        self.compilerCrashConfirmation = compilerCrashConfirmation
     }
 }
 

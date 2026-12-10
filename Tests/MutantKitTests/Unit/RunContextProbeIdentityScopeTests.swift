@@ -123,23 +123,20 @@ final class RunContextProbeIdentityScopeTests: XCTestCase {
             purpose: "coverageProfileCache3", identityScope: .coverageAttribution
         )
 
-        // Asserted through the digest's own inputs rather than by mutating a
-        // constant: the point is that the version is *in* the key, so that
-        // bumping it invalidates every entry.
-        XCTAssertTrue(
-            RunContextProbe.IdentityScope.coverageAttribution.toolIdentityComponents
-                .contains("executionImplementationVersion=\(ExecutionImplementationVersion.current)"),
+        let superseded = try await RunContextProbe.computeContextDigest(
+            inputState: .forProject(repo), configuration: Configuration(), toolchain: makeToolchain(),
+            purpose: "coverageProfileCache3", identityScope: .coverageAttribution,
+            executionVersion: ExecutionImplementationVersion.current - 1
+        )
+
+        XCTAssertNotEqual(
+            digest, superseded,
             "the coverage scope must carry the one identity that says how the measurement was performed"
         )
-        XCTAssertFalse(RunContextProbe.IdentityScope.coverageAttribution.usesToolReleaseIdentity)
-        XCTAssertFalse(digest.isEmpty)
     }
 
-    /// The result cache keeps the commit SHA: it already checks
-    /// `ExecutionImplementationVersion` and
-    /// `MutationVerdictVerifier.currentVersion` at load time, so the SHA is a
-    /// third, automatic belt over two precise braces rather than the only
-    /// guard.
+    /// The result cache keeps the commit SHA: the SHA is an
+    /// automatic guard beside `ExecutionImplementationVersion`.
     func testResultCacheStillSeesTheToolCommitSHA() async throws {
         let (repo, _) = try await committedBaseline()
         defer { try? FileManager.default.removeItem(at: repo) }

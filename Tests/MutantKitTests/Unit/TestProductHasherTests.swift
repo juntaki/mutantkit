@@ -64,7 +64,105 @@ struct TestProductHasherTests {
         #expect(TestProductHasher.hash(productsDirectory: root, workspaceRoot: machOTestWorkspace) == nil)
     }
 
+    // MARK: - Complete inventory or nothing
+
+    @Test("An unhashable image beside a readable one refuses the whole hash")
+    func unhashableImageRefuses() throws {
+        let root = try products(["Tests.xctest/Tests": fixtureBinary().data, "Lib.framework/Lib": Data("not Mach-O".utf8)])
+        #expect(hash(root) == nil)
+    }
+
+    @Test("A bundle whose declared executable is gone refuses the whole hash")
+    func disappearedImageRefuses() throws {
+        let plist = try PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": "Lib"], format: .xml, options: 0)
+        let root = try products(["Tests.xctest/Tests": fixtureBinary().data, "Lib.framework/Info.plist": plist])
+        #expect(hash(root) == nil)
+    }
+
+    @Test("A framework found only nested inside an app is hashed")
+    func nestedFrameworkIsHashed() throws {
+        let stub = try fixtureBinary()
+        var changed = stub.data
+        changed[stub.textOffset + 2] ^= 0xFF
+        let path = "App.app/Frameworks/Lib.framework/Lib"
+        let baseline = try products(["App.app/App": stub.data, path: stub.data])
+        let mutant = try products(["App.app/App": stub.data, path: changed])
+        #expect(try #require(hash(baseline)) != #require(hash(mutant)))
+    }
+
+    @Test("A loose dylib in the products directory is hashed")
+    func topLevelDylibIsHashed() throws {
+        let stub = try fixtureBinary()
+        var changed = stub.data
+        changed[stub.textOffset + 2] ^= 0xFF
+        let baseline = try products(["Tests.xctest/Tests": stub.data, "libLib.dylib": stub.data])
+        let mutant = try products(["Tests.xctest/Tests": stub.data, "libLib.dylib": changed])
+        #expect(try #require(hash(baseline)) != #require(hash(mutant)))
+    }
+
+    @Test("Images with the same file name keep their own identities")
+    func duplicateBasenamesStayDistinct() throws {
+        let stub = try fixtureBinary()
+        var changed = stub.data
+        changed[stub.textOffset + 2] ^= 0xFF
+        let first = try products(["A.app/Lib.dylib": stub.data, "B.app/Lib.dylib": changed, "A.app/A": stub.data, "B.app/B": stub.data])
+        let swapped = try products(["A.app/Lib.dylib": changed, "B.app/Lib.dylib": stub.data, "A.app/A": stub.data, "B.app/B": stub.data])
+        #expect(try #require(hash(first)) != #require(hash(swapped)))
+    }
+
+    @Test("Resource-only bundles and static archives do not take part")
+    func nonImagesDoNotTakePart() throws {
+        let stub = try fixtureBinary().data
+        let plain = try products(["Tests.xctest/Tests": stub])
+        let plist = try PropertyListSerialization.data(fromPropertyList: ["CFBundleName": "Res"], format: .xml, options: 0)
+        // fat_header + one fat_arch_64 whose slice, at offset 40, is an archive.
+        let fat64Archive = Data([0xCA, 0xFE, 0xBA, 0xBF, 0, 0, 0, 1]) + Data(count: 15) + Data([40])
+            + Data(count: 16) + Data("!<arch>\n".utf8)
+        let extra = try products([
+            "Fat.framework/Fat": fat64Archive,
+            "Tests.xctest/Tests": stub,
+            "Flat.bundle/data.json": Data("{}".utf8),
+            "Res.bundle/Contents/Info.plist": plist,
+            "Static.framework/Static": Data("!<arch>\nmember".utf8)
+        ])
+        #expect(try #require(hash(plain)) == #require(hash(extra)))
+    }
+
+    @Test("A versioned framework's symlinks count its image once; a link out of the products refuses")
+    func symlinks() throws {
+        let stub = try fixtureBinary().data
+        let manager = FileManager.default
+        let plain = try products(["Lib.framework/Versions/A/Lib": stub])
+        let linked = try products(["Lib.framework/Versions/A/Lib": stub])
+        let framework = linked.appendingPathComponent("Lib.framework")
+        try manager.createSymbolicLink(atPath: framework.appendingPathComponent("Versions/Current").path, withDestinationPath: "A")
+        try manager.createSymbolicLink(
+            atPath: framework.appendingPathComponent("Lib").path, withDestinationPath: "Versions/Current/Lib"
+        )
+        #expect(try #require(hash(plain)) == #require(hash(linked)))
+
+        try manager.createSymbolicLink(
+            at: linked.appendingPathComponent("out.dylib"),
+            withDestinationURL: plain.appendingPathComponent("Lib.framework/Versions/A/Lib")
+        )
+        #expect(hash(linked) == nil)
+    }
+
     // MARK: - Helpers
+
+    private func hash(_ root: URL) -> (some Equatable)? {
+        TestProductHasher.hash(productsDirectory: root, workspaceRoot: machOTestWorkspace)
+    }
+
+    private func products(_ files: [String: Data]) throws -> URL {
+        let root = try makeTempDirectory()
+        for (path, data) in files {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url)
+        }
+        return root
+    }
 
     /// A generic real Mach-O to use as a stand-in app executable/debug
     /// dylib — `MinimalMachO` (`Tests/MutantKitTests/Support/MinimalMachO.swift`)

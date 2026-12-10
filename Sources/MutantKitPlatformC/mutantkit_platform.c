@@ -119,6 +119,8 @@ int mutantkit_spawn_in_cgroup(const char *path, char *const argv[], char *const 
     sigprocmask(SIG_SETMASK, &all, &original);
     child_mask = original;
     sigdelset(&child_mask, SIGTERM);
+    sigdelset(&child_mask, SIGINT);
+    sigdelset(&child_mask, SIGHUP);
 
     int pidfd = -1;
     struct mutantkit_clone_args args;
@@ -137,6 +139,8 @@ int mutantkit_spawn_in_cgroup(const char *path, char *const argv[], char *const 
         int failure = 0;
         if (setpgid(0, 0) != 0) failure = errno;
         else if (sigaction(SIGTERM, &defaults, NULL) != 0) failure = errno;
+        else if (sigaction(SIGINT, &defaults, NULL) != 0) failure = errno;
+        else if (sigaction(SIGHUP, &defaults, NULL) != 0) failure = errno;
         else if (dup2(out_fd, STDOUT_FILENO) < 0) failure = errno;
         else if (dup2(err_fd, STDERR_FILENO) < 0) failure = errno;
         else if (chdir(working_directory) != 0) failure = errno;

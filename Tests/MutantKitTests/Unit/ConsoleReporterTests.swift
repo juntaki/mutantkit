@@ -70,6 +70,38 @@ struct ConsoleReporterTests {
         #expect(coloured.contains("\u{001B}[31m"))
     }
 
+    /// A diff-scoped score must not read as the whole project's.
+    @Test("The score says it covers only the diff when mutants were outside it")
+    func diffScopedScoreIsLabelled() throws {
+        let point = try makeAnchoredPoint()
+        let outside = try makeAnchoredPoint(file: "Sources/Outside.swift")
+        let results = [makeResult(point: point, outcome: .survived)]
+        let skipped = SkippedMutation(id: outside.id, file: outside.file, reason: .outsideDiff, detail: nil)
+
+        let scoped = try ConsoleReporter(colorEnabled: false)
+            .render(makeReport(plan: makePlan(mutations: [point], skipped: [skipped]), results: results))
+        let whole = try ConsoleReporter(colorEnabled: false)
+            .render(makeReport(plan: makePlan(mutations: [point]), results: results))
+
+        #expect(scoped.contains("Diff scope only: 1 mutant(s) outside the diff are not scored."))
+        #expect(!whole.contains("Diff scope only"))
+    }
+
+    @Test("The score says how many mutants the include filter left out")
+    func includeNarrowedScoreIsLabelled() throws {
+        let point = try makeAnchoredPoint()
+        let excluded = try makeAnchoredPoint(file: "Sources/Excluded.swift")
+        let skipped = SkippedMutation(id: excluded.id, file: excluded.file, reason: .notIncluded, detail: nil)
+
+        let output = try ConsoleReporter(colorEnabled: false).render(makeReport(
+            plan: makePlan(mutations: [point], skipped: [skipped]),
+            results: [makeResult(point: point, outcome: .survived)]
+        ))
+
+        #expect(output.contains("Include filter: 1 mutant(s) not included are not scored."))
+        #expect(output.contains("notIncluded: 1"))
+    }
+
     /// Every section is rendered, in order, every time — even when it is empty.
     /// A missing section is a silent formatting regression; the survivor
     /// section is the most consequential one to drop.

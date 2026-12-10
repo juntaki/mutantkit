@@ -142,12 +142,12 @@ public enum SharedBaselineEstablisher {
             testCommand: record.testCommand,
             buildDurationSeconds: record.buildDurationSeconds,
             testDurationSeconds: record.testDurationSeconds,
-            profilingDurationSeconds: measured.profilingDurationSeconds,
-            coverageReused: measured.reusedFromCache ? true : nil
+            profilingDurationSeconds: measured.profilingDurationSeconds, coverageReused: measured.reusedFromCache ? true : nil
         )
 
         var established = EstablishedBaseline(
             record: recordWithProfiling,
+            productInventory: artifact.productInventory,
             testDurationSeconds: testDuration,
             testDurations: TimeoutController.baselineTestDurations(of: run, execution: configuration.execution),
             perTestCoverage: measured.perTestCoverage,
@@ -191,6 +191,8 @@ public enum SharedBaselineEstablisher {
 /// `SharedBaselineEstablisher`'s own doc comment for why this exists.
 public struct EstablishedBaseline: Sendable {
     public let record: BaselineRecord
+    /// `BuildArtifact.productInventory` of the baseline build `record` hashes.
+    public let productInventory: String?
     /// The real, measured wall-clock baseline test duration — carried
     /// separately from `record.testDurationSeconds` (`Double?`, for
     /// `Codable` robustness reasons unrelated to this type) so a consumer
@@ -209,10 +211,11 @@ public struct EstablishedBaseline: Sendable {
     var control: BaselineControlSource?
 
     public init(
-        record: BaselineRecord, testDurationSeconds: Double, testDurations: [String: Double]? = nil,
+        record: BaselineRecord, productInventory: String? = nil, testDurationSeconds: Double, testDurations: [String: Double]? = nil,
         perTestCoverage: PerTestCoverageMap?, coverage: CoverageMap?
     ) {
         self.record = record
+        self.productInventory = productInventory
         self.testDurationSeconds = testDurationSeconds
         self.testDurations = testDurations
         self.perTestCoverage = perTestCoverage

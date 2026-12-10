@@ -29,116 +29,44 @@ public enum XUnitParser {
         return directory.appendingPathComponent("\(stem)-swift-testing").appendingPathExtension(ext)
     }
 
-    /// Merges every report SwiftPM actually wrote.
-    ///
-    /// Returns `nil` when no report exists at all, which the caller must treat as
-    /// "no verdict" rather than as a suite of zero passing tests.
-    public static func summary(forRequestedOutput requested: URL) -> TestOutcomeSummary? {
-        let suites = candidatePaths(for: requested).compactMap { parse(contentsOf: $0) }
-        guard !suites.isEmpty else { return nil }
+    /// Reads both candidate reports, once each.
+    public static func observe(requestedOutput requested: URL) -> XUnitObservation {
+        XUnitObservation(xctest: read(requested) { $0 }, swiftTesting: readSwiftTesting(swiftTestingSiblingPath(for: requested)))
+    }
 
-        let merged = suites.reduce(into: Report()) { accumulated, report in
-            accumulated.total += report.total
-            accumulated.failed += report.failed
-            accumulated.skipped += report.skipped
-            accumulated.duration += report.duration
-            accumulated.failingTests.append(contentsOf: report.failingTests)
+    /// Reads a Swift Testing report, which can hold characters XML 1.0 forbids (see `replacingIllegalXMLCharacters`).
+    public static func readSwiftTesting(_ url: URL) -> XUnitObservation.Slot {
+        read(url, repair: replacingIllegalXMLCharacters)
+    }
+
+    /// Reads one report into its explicit state.
+    private static func read(_ url: URL, repair: (Data) -> Data) -> XUnitObservation.Slot {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            guard FileManager.default.fileExists(atPath: url.path) else { return .absent }
+            return .unreadable("\(url.lastPathComponent): \(error.localizedDescription)")
         }
-
-        // A report naming no tests is the absence of a measurement, not a
-        // measurement of zero. SwiftPM emits exactly that: it only writes the
-        // XCTest report when `--parallel` is passed, so a serial run of an
-        // XCTest suite leaves behind an empty Swift Testing report claiming
-        // `tests="0"` — while XCTest really did run and really did fail.
-        // Returning that verbatim would report "0 tests, 0 failed" for a suite
-        // that caught the mutant.
-        guard merged.total > 0 else { return nil }
-
-        return TestOutcomeSummary(
-            total: merged.total,
-            // Skipped tests neither passed nor failed. Counting them as passing
-            // would let a mutant that disables a test look like a mutant the
-            // suite tolerated.
-            passed: max(0, merged.total - merged.failed - merged.skipped),
-            failed: merged.failed,
-            failingTests: merged.failingTests.sorted(),
-            durationSeconds: merged.duration
-        )
-    }
-
-    /// Each test's share of the run's wall time, `classname/name` -> seconds (`Report.testDurations`), merged
-    /// over every report SwiftPM wrote; `nil` when none was written. Measured by the test framework around the
-    /// test body only, so a caller that bounds a process adds the cost of starting one.
-    public static func testDurations(forRequestedOutput requested: URL) -> [String: Double]? {
-        let suites = candidatePaths(for: requested).compactMap { parse(contentsOf: $0) }
-        guard !suites.isEmpty else { return nil }
-        var merged: [String: Double] = [:]
-        for report in suites {
-            for (name, seconds) in report.testDurations { merged[name, default: 0] += seconds }
+        switch parse(repair(data)) {
+        case let .success(report): return .valid(report)
+        case let .failure(defect): return .malformed("\(url.lastPathComponent): \(defect.reason)")
         }
-        return merged
     }
 
-    /// The merged *executed* count — `total` minus `skipped` — without
-    /// `summary`'s "an all-zero merge means no measurement" collapse: the
-    /// opposite fact a selected-test shortfall check needs, proof that a
-    /// real zero was recorded rather than proof that a nonzero one was.
-    /// `nil` only when *neither* candidate path parsed at all (no report of
-    /// any kind was written), which stays genuinely unknown; a parsed report
-    /// claiming zero is a real, structured zero.
-    ///
-    /// `total` alone is not enough (codex review, P12-B Phase B3): a
-    /// disabled or conditionally-skipped Swift Testing test still reports
-    /// `tests="1" skipped="1"`, so counting it as executed would let a
-    /// selected test that never actually ran satisfy the shortfall check —
-    /// exactly the false pass this check exists to prevent.
-    public static func rawExecutedCount(forRequestedOutput requested: URL) -> Int? {
-        let suites = candidatePaths(for: requested).compactMap { parse(contentsOf: $0) }
-        guard !suites.isEmpty else { return nil }
-        return suites.reduce(0) { $0 + $1.total - $1.skipped }
+    /// Swift Testing copies a failure message's control characters into the report, raw or as character
+    /// references, which makes an otherwise complete report unparsable. Only those are replaced.
+    private static func replacingIllegalXMLCharacters(in data: Data) -> Data {
+        // Bytes below 0x20 only ever encode themselves in UTF-8. A raw NUL is left to fail the parse: a zeroed
+        // block is how a damaged file looks.
+        let bytes = data.map { $0 > 0x00 && $0 < 0x20 && $0 != 0x09 && $0 != 0x0A && $0 != 0x0D ? UInt8(ascii: "?") : $0 }
+        let text = String(decoding: bytes, as: UTF8.self)
+        let illegalReference = "&#(?:0*(?:[0-8]|1[124-9]|2[0-9]|3[01])|x0*(?:[0-8bBcCeEfF]|1[0-9a-fA-F]));"
+        return Data(text.replacingOccurrences(of: illegalReference, with: "?", options: .regularExpression).utf8)
     }
 
-    /// The Swift Testing report's own executed count — `total` minus
-    /// `skipped` — reading *only* the `-swift-testing` sibling, never the
-    /// requested (XCTest) path `rawExecutedCount` also merges in.
-    ///
-    /// A claim that a narrowed, all-Swift-Testing selection really executed
-    /// is a claim about the Swift Testing report specifically: summing in
-    /// the XCTest report (as `rawExecutedCount` does, correctly, for its own
-    /// "did anything run at all" purpose) would let an unrelated XCTest
-    /// count satisfy a check that is supposed to be evidence the requested
-    /// Swift Testing test(s) themselves ran — the exact substitution a
-    /// selected-test shortfall check exists to rule out. `nil` when the
-    /// Swift Testing sibling itself was not written or did not parse, the
-    /// same "genuinely unknown" contract `rawExecutedCount` uses, scoped to
-    /// the one report this claim is actually about.
-    public static func swiftTestingExecutedCount(forRequestedOutput requested: URL) -> Int? {
-        guard let report = parse(contentsOf: swiftTestingSiblingPath(for: requested)) else { return nil }
-        return report.total - report.skipped
-    }
-
-    /// How many selected Swift Testing tests the report accounts for: every `testcase` it records,
-    /// whether the test ran or was recorded as skipped. A skipped test is explained in the report
-    /// itself (a `skipped` child), so it is not the silent shortfall the narrowed-selection check
-    /// exists to catch, whereas a selected test with no record at all is.
-    ///
-    /// The suite's `tests` attribute is not used when `testcase` elements exist: SwiftPM leaves
-    /// skipped tests out of it (`tests="3" skipped="1"` for four test cases), so subtracting
-    /// `skipped` from it counts a skipped test twice. A report with suite attributes only falls back
-    /// to `total - skipped`.
-    public static func swiftTestingAccountedCount(forRequestedOutput requested: URL) -> Int? {
-        guard let report = parse(contentsOf: swiftTestingSiblingPath(for: requested)) else { return nil }
-        return report.testcaseCount > 0 ? report.testcaseCount : report.total - report.skipped
-    }
-
-    /// How many tests the Swift Testing report records as skipped. A skipped test is reported as a
-    /// `testcase` with a `skipped` child under a suite that counts `tests="0"`, which is why the
-    /// merged summary of such a run is empty; this reads the count the report states.
-    public static func swiftTestingSkippedCount(forRequestedOutput requested: URL) -> Int? {
-        parse(contentsOf: swiftTestingSiblingPath(for: requested))?.skipped
-    }
-
-    public struct Report {
+    public struct Report: Equatable, Sendable {
+        /// The outermost suites' `tests`. XCTest counts a skipped test here; Swift Testing does not.
         public var total = 0
         public var failed = 0
         public var skipped = 0
@@ -164,21 +92,32 @@ public enum XUnitParser {
         public init() {}
     }
 
-    public static func parse(contentsOf url: URL) -> Report? {
-        guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
-        return parse(data)
+    public struct Defect: Error, Equatable {
+        public let reason: String
     }
 
-    public static func parse(_ data: Data) -> Report? {
+    /// Anything that is not a complete, self-consistent JUnit report is a `Defect`. The same test identity
+    /// may appear twice: overloads and file-private tests of one name are legal and reported that way.
+    public static func parse(_ data: Data) -> Result<Report, Defect> {
+        guard !data.isEmpty else { return .failure(Defect(reason: "empty report")) }
         let delegate = Delegate()
         let parser = XMLParser(data: data)
         parser.delegate = delegate
-        guard parser.parse() else { return nil }
-        return delegate.report
+        let wellFormed = parser.parse()
+        if let defect = delegate.defect { return .failure(defect) }
+        guard wellFormed else { return .failure(Defect(reason: "not well-formed XML (truncated or corrupt)")) }
+        if let reason = delegate.contradiction { return .failure(Defect(reason: reason)) }
+        return .success(delegate.report)
     }
 
     private final class Delegate: NSObject, XMLParserDelegate {
         var report = Report()
+        var defect: XUnitParser.Defect?
+        private var sawSuite = false
+        private var depth = 0
+        private var suiteDepth = 0
+        /// The outermost suites' `failures` + `errors`; `nil` when no suite states either.
+        private var declaredFailures: Int?
         private var currentTest: String?
         /// One test case can emit several `<failure>` elements — Swift Testing
         /// writes one per failed expectation. Counting elements would report a
@@ -190,6 +129,54 @@ public enum XUnitParser {
         /// `report.testDurations` when it closes. The first frame holds testcases outside any suite.
         private var suites: [(time: Double?, durations: [String: Double])] = [(nil, [:])]
 
+        /// Why the suites' own counts disagree with the test cases they list, if they do.
+        var contradiction: String? {
+            guard sawSuite else { return "no testsuite element" }
+            // Swift Testing leaves skipped tests out of `tests`; XCTest does not. Either way no more cases
+            // can be listed than the two counts together.
+            if report.testcaseCount > report.total + report.skipped {
+                return "\(report.testcaseCount) test cases listed for \(report.total) tests and \(report.skipped) skipped"
+            }
+            // Only zero against non-zero: Swift Testing counts issues, XCTest counts failed tests.
+            if let declaredFailures, (declaredFailures == 0) != (report.failed == 0) {
+                return "suites declare \(declaredFailures) failure(s) but \(report.failed) test case(s) record one"
+            }
+            return nil
+        }
+
+        private func reject(_ reason: String, _ parser: XMLParser) {
+            defect = XUnitParser.Defect(reason: reason)
+            parser.abortParsing()
+        }
+
+        private func openSuite(_ attributes: [String: String], _ parser: XMLParser) {
+            var counts: [String: Int] = [:]
+            for key in ["tests", "skipped", "failures", "errors"] {
+                guard let raw = attributes[key] else { continue }
+                // Bounded so that no sum of them can overflow.
+                guard let value = Int32(raw), value >= 0 else {
+                    return reject("testsuite \(key)=\"\(raw)\" is not a plausible count", parser)
+                }
+                counts[key] = Int(value)
+            }
+            guard let tests = counts["tests"] else { return reject("testsuite lacks a tests count", parser) }
+            let time = attributes["time"].flatMap(Double.init)
+            if let raw = attributes["time"], time.map({ !$0.isFinite || $0 < 0 }) ?? true {
+                return reject("testsuite time=\"\(raw)\" is not a duration", parser)
+            }
+            sawSuite = true
+            suiteDepth += 1
+            suites.append((time, [:]))
+            // A parent suite's counts already include its nested suites'.
+            guard suiteDepth == 1 else { return }
+            report.total += tests
+            report.skipped += counts["skipped"] ?? 0
+            report.duration += time ?? 0
+            if counts["failures"] != nil || counts["errors"] != nil {
+                declaredFailures = (declaredFailures ?? 0) + (counts["failures"] ?? 0) + (counts["errors"] ?? 0)
+            }
+        }
+
         func parser(
             _ parser: XMLParser,
             didStartElement elementName: String,
@@ -197,18 +184,18 @@ public enum XUnitParser {
             qualifiedName: String?,
             attributes: [String: String] = [:]
         ) {
+            if depth == 0, elementName != "testsuites", elementName != "testsuite" {
+                return reject("root element <\(elementName)> is not a JUnit report", parser)
+            }
+            depth += 1
             switch elementName {
             case "testsuite":
-                // Suite-level attributes are authoritative for counts: a suite can
-                // report more tests than it emits `<testcase>` elements for.
-                report.total += attributes["tests"].flatMap(Int.init) ?? 0
-                report.skipped += attributes["skipped"].flatMap(Int.init) ?? 0
-                report.duration += attributes["time"].flatMap(Double.init) ?? 0
-                suites.append((attributes["time"].flatMap(Double.init), [:]))
+                openSuite(attributes, parser)
 
             case "testcase":
-                let suite = attributes["classname"] ?? "?"
-                let name = attributes["name"] ?? "?"
+                guard let suite = attributes["classname"], !suite.isEmpty,
+                      let name = attributes["name"], !name.isEmpty
+                else { return reject("testcase without a classname and name", parser) }
                 currentTest = "\(suite)/\(name)"
                 currentTestFailed = false
                 report.testcaseCount += 1
@@ -234,7 +221,9 @@ public enum XUnitParser {
             namespaceURI: String?,
             qualifiedName: String?
         ) {
+            depth -= 1
             if elementName == "testsuite", suites.count > 1 {
+                suiteDepth -= 1
                 fold(suites.removeLast())
                 return
             }
@@ -262,5 +251,79 @@ public enum XUnitParser {
             let scale = frame.time.map { time in time > 0 && sum > time ? time / sum : 1 } ?? 1
             for (name, seconds) in frame.durations { report.testDurations[name, default: 0] += seconds * scale }
         }
+    }
+}
+
+/// What one run left behind: the XCTest report and its Swift Testing sibling, each in an explicit state.
+/// An `absent` report is legitimate (SwiftPM writes the XCTest one only in parallel mode); one that exists
+/// but cannot be read or parsed is a `defect` of the observation, which rules out any claim that all passed.
+public struct XUnitObservation: Equatable, Sendable {
+    public enum Slot: Equatable, Sendable {
+        case absent
+        case unreadable(String)
+        case malformed(String)
+        case valid(XUnitParser.Report)
+
+        public var report: XUnitParser.Report? {
+            if case let .valid(report) = self { report } else { nil }
+        }
+
+        var defect: String? {
+            switch self {
+            case let .unreadable(reason): "unreadable xunit report \(reason)"
+            case let .malformed(reason): "malformed xunit report \(reason)"
+            case .absent, .valid: nil
+            }
+        }
+    }
+
+    public let xctest: Slot
+    public let swiftTesting: Slot
+
+    public var defect: String? { xctest.defect ?? swiftTesting.defect }
+
+    private var readableReports: [XUnitParser.Report] { [xctest.report, swiftTesting.report].compactMap(\.self) }
+
+    /// The merged counts of the readable reports, or `nil` when they record no test run. With a `defect` these
+    /// are a lower bound: enough to show a recorded failure, never that everything passed.
+    /// SwiftPM leaves an empty Swift Testing report beside a serial XCTest run, and returning that verbatim
+    /// would claim "0 tests, 0 failed" for a suite that really ran.
+    public var summary: TestOutcomeSummary? {
+        let reports = readableReports
+        guard reports.reduce(0, { $0 + $1.total }) > 0 else { return nil }
+        // Swift Testing's `tests` leaves skipped tests out; XCTest's includes them. Skipped tests are
+        // part of the total and never of the passed count.
+        let total = reports.reduce(0) { $0 + $1.total } + (swiftTesting.report?.skipped ?? 0)
+        let skipped = reports.reduce(0) { $0 + $1.skipped }
+        let failed = reports.reduce(0) { $0 + $1.failed }
+        return TestOutcomeSummary(
+            total: total,
+            passed: max(0, total - failed - skipped),
+            failed: failed,
+            failingTests: reports.flatMap(\.failingTests).sorted(),
+            durationSeconds: reports.reduce(0) { $0 + $1.duration }
+        )
+    }
+
+    /// Each test's share of the run's wall time (`Report.testDurations`) over both reports; `nil` without a
+    /// readable report. Measured around the test body only, so a caller bounding a process adds its start cost.
+    public var testDurations: [String: Double]? {
+        let reports = readableReports
+        guard !reports.isEmpty else { return nil }
+        return reports.reduce(into: [:]) { merged, report in
+            merged.merge(report.testDurations, uniquingKeysWith: +)
+        }
+    }
+
+    /// How many selected Swift Testing tests the report accounts for, run or skipped: its `testcase`
+    /// elements, or `tests - skipped` for a report that lists none. `nil` without a readable report.
+    public var swiftTestingAccountedCount: Int? {
+        guard let report = swiftTesting.report else { return nil }
+        return report.testcaseCount > 0 ? report.testcaseCount : report.total - report.skipped
+    }
+
+    /// How many tests the Swift Testing report records as skipped.
+    public var swiftTestingSkippedCount: Int? {
+        swiftTesting.report?.skipped
     }
 }

@@ -281,6 +281,6 @@ struct ScopedCoverageAttributionTests {
     @Test("The default number of coverage workers is half the processors, from one to eight")
     func defaultWorkers() {
         let counts = [1, 3, 4, 8, 12, 16, 64]
-        #expect(counts.map { SwiftPackageMacOSAdapter.defaultCoverageWorkers(processorCount: $0) } == [1, 1, 2, 4, 6, 8, 8])
+        #expect(counts.map { ExecutionSettings().resolvedCoverageWorkerCount(cores: $0) } == [1, 1, 2, 4, 6, 8, 8])
     }
 }

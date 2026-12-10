@@ -106,6 +106,18 @@ struct FileDescriptorBudgetTests {
         #expect(auto.workers == nil)
     }
 
+    @Test("An unset coverageWorkers is clamped too: 16 cores would default to 8, a limit of 256 carries 4")
+    func applyBudgetClampsDefaultCoverageWorkers() {
+        var execution = ExecutionSettings(workers: 2)
+        let note = FileDescriptorBudget.applyBudget(to: &execution, softLimit: 256, cores: 16)
+        #expect(execution.coverageWorkers == 4)
+        #expect(note?.contains("coverageWorkers 8 -> 4") == true)
+
+        var fits = ExecutionSettings(workers: 2)
+        #expect(FileDescriptorBudget.applyBudget(to: &fits, softLimit: 256, cores: 8) == nil)
+        #expect(fits.coverageWorkers == nil)
+    }
+
     @Test("The live host reads a sane limit (read only: the raise itself is driven through a fake)")
     func liveHost() throws {
         let before = try #require(FileDescriptorBudget.Host.live.read())

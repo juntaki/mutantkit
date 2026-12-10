@@ -739,3 +739,210 @@ extension SimulatorPoolCloningTests {
         return success()
     }
 }
+
+// MARK: - Provisioning state (slice 2)
+
+/// Holds the first simctl call whose arguments contain `trigger` until `open()`.
+private actor ProcessGate {
+    let trigger: String
+    private var hit = false
+    private var opened = false
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    private var armed = false
+
+    init(trigger: String) { self.trigger = trigger }
+
+    func arm() { armed = true }
+
+    var isHeld: Bool { hit && !opened }
+
+    func passIfTriggered(_ arguments: [String]) async {
+        guard armed, !hit, arguments.contains(trigger) else { return }
+        hit = true
+        if opened { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            waiting = continuation
+        }
+    }
+
+    func open() {
+        opened = true
+        waiting?.resume()
+        waiting = nil
+    }
+}
+
+/// A flag a detached task sets, so a test can poll it with a bound instead of awaiting it.
+private actor Flag {
+    private(set) var value = false
+    private(set) var failure: String?
+    func finish(failure: String? = nil) { value = true; self.failure = failure }
+}
+
+extension SimulatorPoolCloningTests {
+    private static func gatedPool(_ simctl: FakeSimctl, gate: ProcessGate) -> SimulatorPool {
+        SimulatorPool(
+            workingDirectory: workingDirectory,
+            processRunner: { _, arguments, _, _ in
+                await gate.passIfTriggered(arguments)
+                return try await respond(to: arguments, simctl: simctl)
+            },
+            cloneLedgerDirectory: LedgerDir().url
+        )
+    }
+
+    /// Polls `condition` for at most `seconds`; a RED run must fail, never hang.
+    private static func eventually(seconds: Double = 5, _ condition: () async -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        while ContinuousClock.now < deadline {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return await condition()
+    }
+
+    /// Runs `body` in its own task and reports whether it finished in time.
+    private static func finishes(within seconds: Double = 5, _ body: @escaping @Sendable () async throws -> Void) async -> Bool {
+        let flag = Flag()
+        let task = Task {
+            do { try await body(); await flag.finish() } catch { await flag.finish(failure: "\(error)") }
+        }
+        let done = await eventually(seconds: seconds) { await flag.value }
+        if !done { task.cancel() }
+        let failure = await flag.failure
+        return done && failure == nil
+    }
+
+    @Test("a lease for the base waits while provisioning holds it, then gets it once provisioning ends")
+    func leaseWaitsForProvisioningOfBase() async throws {
+        let simctl = FakeSimctl(devices: [(Self.baseUDID, Self.baseName)], initiallyBooted: [Self.baseUDID])
+        let gate = ProcessGate(trigger: "runtimes")
+        let pool = Self.gatedPool(simctl, gate: gate)
+        _ = try await pool.availableDevices()
+        await gate.arm()
+
+        let provisioning = Task { try await pool.provisionWorkerPool(base: Self.baseDevice, count: 2) }
+        #expect(await Self.eventually { await gate.isHeld }, "provisioning must reach its first suspension")
+
+        let leased = Flag()
+        let lease = Task {
+            try await pool.withLease(udid: Self.baseUDID) { _ in await leased.finish() }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await !leased.value, "the base must not be leased while it is being provisioned")
+
+        await gate.open()
+        let devices = try await provisioning.value
+        #expect(devices.count == 2)
+        #expect(await Self.eventually { await leased.value }, "the waiting lease is served when provisioning ends")
+        try await lease.value
+        #expect(await pool.states.isEmpty)
+    }
+
+    @Test("an any-device waiter is not handed a clone that provisioning has not finished")
+    func waiterIsNotHandedHalfBuiltClone() async throws {
+        let simctl = FakeSimctl(devices: [(Self.baseUDID, Self.baseName)])
+        let gate = ProcessGate(trigger: "boot")
+        let pool = Self.gatedPool(simctl, gate: gate)
+        _ = try await pool.availableDevices()
+        await gate.arm()
+
+        let provisioning = Task { try await pool.provisionWorkerPool(base: Self.baseDevice, count: 2) }
+        #expect(await Self.eventually { await gate.isHeld }, "provisioning must reach its boot step, clones created")
+        let leased = Flag()
+        let lease = Task { try await pool.withLease { _ in await leased.finish() } }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await !leased.value, "no device is free while the base and its clone are provisioning")
+
+        await gate.open()
+        _ = try await provisioning.value
+        #expect(await Self.eventually { await leased.value })
+        try await lease.value
+        #expect(await pool.states.isEmpty)
+    }
+
+    @Test("a second provisioning of a device already being provisioned is refused and the first is unaffected")
+    func doubleProvisioningIsRefused() async throws {
+        let simctl = FakeSimctl(devices: [(Self.baseUDID, Self.baseName)])
+        let gate = ProcessGate(trigger: "runtimes")
+        let pool = Self.gatedPool(simctl, gate: gate)
+        _ = try await pool.availableDevices()
+        await gate.arm()
+
+        let first = Task { try await pool.provisionWorkerPool(base: Self.baseDevice, count: 2) }
+        #expect(await Self.eventually { await gate.isHeld })
+
+        do {
+            _ = try await pool.provisionWorkerPool(base: Self.baseDevice, count: 2)
+            Issue.record("the second provisioning must be refused")
+        } catch let error as SimulatorPoolError {
+            guard case .deviceIsProvisioning = error else {
+                Issue.record("wrong error: \(error)")
+                return
+            }
+        }
+        #expect(await simctl.cloneCallCount == 0, "the refused call must not clone")
+
+        await gate.open()
+        #expect(try await first.value.count == 2)
+        #expect(await simctl.cloneCallCount == 1)
+        #expect(await pool.states.isEmpty)
+    }
+
+    @Test("a provisioning that fails on its second clone clears every reservation and serves the waiters")
+    func rollbackClearsReservations() async throws {
+        let simctl = FakeSimctl(devices: [(Self.baseUDID, Self.baseName)])
+        await simctl.setFailCloneAfter(1)
+        let gate = ProcessGate(trigger: "runtimes")
+        let pool = Self.gatedPool(simctl, gate: gate)
+        _ = try await pool.availableDevices()
+        await gate.arm()
+
+        let provisioning = Task { try await pool.provisionWorkerPool(base: Self.baseDevice, count: 3) }
+        #expect(await Self.eventually { await gate.isHeld })
+        let leased = Flag()
+        let lease = Task { try await pool.withLease(udid: Self.baseUDID) { _ in await leased.finish() } }
+        try await Task.sleep(for: .milliseconds(100))
+
+        await gate.open()
+        await #expect(throws: (any Error).self) { _ = try await provisioning.value }
+        #expect(await simctl.deletedUDIDs.count == 1, "the first clone is rolled back")
+        #expect(await Self.eventually { await leased.value }, "the waiter is served after the rollback")
+        try await lease.value
+        #expect(await pool.states.isEmpty)
+    }
+
+    @Test("a cancelled provisioning still ends with no reservation left")
+    func cancelledProvisioningClearsState() async throws {
+        let simctl = FakeSimctl(devices: [(Self.baseUDID, Self.baseName)], initiallyBooted: [Self.baseUDID])
+        let gate = ProcessGate(trigger: "runtimes")
+        let pool = Self.gatedPool(simctl, gate: gate)
+        _ = try await pool.availableDevices()
+        await gate.arm()
+
+        let provisioning = Task { try await pool.provisionWorkerPool(base: Self.baseDevice, count: 2) }
+        #expect(await Self.eventually { await gate.isHeld })
+        provisioning.cancel()
+        await gate.open()
+        await #expect(throws: CancellationError.self) { _ = try await provisioning.value }
+
+        #expect(await pool.states.isEmpty)
+        #expect(await Self.finishes { try await pool.withLease(udid: Self.baseUDID) { _ in } }, "the base is leasable again")
+    }
+
+    @Test("deleting a device that a provisioning reserved is refused unless the caller is that provisioning")
+    func deleteRefusesProvisioningDevice() async throws {
+        let simctl = FakeSimctl(devices: [(Self.baseUDID, Self.baseName)])
+        let gate = ProcessGate(trigger: "runtimes")
+        let pool = Self.gatedPool(simctl, gate: gate)
+        _ = try await pool.availableDevices()
+        await gate.arm()
+
+        let provisioning = Task { try await pool.provisionWorkerPool(base: Self.baseDevice, count: 2) }
+        #expect(await Self.eventually { await gate.isHeld })
+        await #expect(throws: SimulatorPoolError.self) { try await pool.deleteDevice(udid: Self.baseUDID) }
+        await gate.open()
+        _ = try await provisioning.value
+    }
+}

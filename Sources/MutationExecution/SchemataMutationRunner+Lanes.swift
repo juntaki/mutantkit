@@ -234,12 +234,11 @@ extension SchemataMutationRunner {
         if await ledger.overflowed {
             // Entries a failed re-clone already reported are not started ones again.
             let started = await ledger.startedCount
-            let latestCompleted = await context.tracker.snapshot()
+            let latest = await context.ledger.snapshot()
             outcomes.append(contentsOf: hangBudgetOverflowClosure(
                 seen: Array(embeddedEntries[..<started]),
                 notStarted: await ledger.aborted ? [] : Array(embeddedEntries[started...]),
-                expectedPlacementsByMutationID: context.expectedPlacementsByMutationID,
-                completedPlacementsByMutationID: latestCompleted
+                ledger: latest
             ))
         }
         return (ChunkRunResult(outcomes: outcomes, buildFailureEvents: [], infrastructureFallbackEvents: []), finalStates)

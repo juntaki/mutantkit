@@ -85,33 +85,8 @@ struct KillAttributionReportTests {
         object["observations"] = observations
         try JSONSerialization.data(withJSONObject: object).write(to: url)
 
-        // The entry carries the current verifier version, so only the new rule
-        // can reject it: a missing execution record is never read as "inside
-        // the selection", and the entry reverifies to a non-cacheable outcome.
-        #expect(await cache.load(key, point: point, planID: "p", workUnitID: "p") == nil)
-    }
-
-    @Test("A cached kill stamped by an older verifier version is a miss even if its observation would still verify")
-    func olderVersionKillIsAMiss() async throws {
-        struct RawCacheRecord: Codable {
-            let key: MutationResultCache.Key
-            let observations: MutationObservations
-            let verificationVersion: Int
-            let executionVersion: Int
-        }
-        let fixture = try cacheFixture()
-        let (cache, root, point) = (fixture.cache, fixture.root, fixture.point)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let key = MutationResultCache.Key(mutationID: point.id, contextDigest: "older-version-kill")
-        let kill = makeObservations(point: point, outcome: .killedByAssertion, planID: "p", workUnitID: "p")
-        #expect(MutationVerdictVerifier.verify(kill, policy: .permissive).outcome == .killedByAssertion)
-
-        let record = RawCacheRecord(
-            key: key, observations: kill, verificationVersion: MutationVerdictVerifier.currentVersion - 1,
-            executionVersion: ExecutionImplementationVersion.current
-        )
-        try JSONEncoder().encode(record).write(to: cacheFile(root, key))
-
+        // A missing execution record is never read as "inside the selection",
+        // so the entry reverifies to a non-cacheable outcome.
         #expect(await cache.load(key, point: point, planID: "p", workUnitID: "p") == nil)
     }
 

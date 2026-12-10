@@ -26,7 +26,7 @@ extension SchemataMutationRunner {
         /// `SchemataFallbackReason`) — excluded entirely from
         /// `results`/`multiTargetVerdicts`: no schemata `TargetRecord` for
         /// this `MutationID`, for *any* of its target placements, was kept
-        /// (`groupByMutation`'s own all-or-nothing rule — see `run()`).
+        /// (`PlacementLedger.settlement`'s all-or-nothing rule).
         /// `SchemataRunOrchestration` re-runs each of these through
         /// isolated `MutationRunner` instead; this runner never scores
         /// them itself.
@@ -200,39 +200,6 @@ extension SchemataMutationRunner {
         }
     }
 
-    /// Concurrency-safe home for `completedPlacementsByMutationID`
-    /// (the post-hang recovery semantics(b) — see `run()`'s own doc comment above where this is
-    /// constructed for the full rationale). An `actor` rather than a plain
-    /// `var` because `run()` now fans chunks out over a bounded
-    /// `TaskGroup`: two chunks that both embed the same `MutationID` may run
-    /// concurrently and each need an accurate, up-to-date-as-of-now count of
-    /// the other's contribution when their own hang-budget-overflow check
-    /// fires, not a snapshot frozen at whichever moment they started.
-    actor CompletedPlacementsTracker {
-        private var counts: [MutationID: Int] = [:]
-
-        /// Read fresh at the exact moment a chunk's own hang-budget overflow
-        /// fires (`runEntries`, right where `hangBudgetOverflowClosure` is
-        /// called) — never once, frozen, at chunk start. A chunk-start
-        /// snapshot goes stale the instant a concurrently-running sibling
-        /// chunk folds its own contribution in later, mid-run: two chunks
-        /// embedding the same `MutationID` can each be mid-flight when the
-        /// other finishes, and by the time *this* chunk's own overflow
-        /// actually fires — however much later that is — it must see
-        /// whatever every other chunk has folded in as of *now*, not as of
-        /// whenever this chunk happened to start.
-        func snapshot() -> [MutationID: Int] { counts }
-
-        /// Folded in once per chunk, only after that chunk fully returns —
-        /// same fold-in point, same "once per `MutationID`, not once per
-        /// outcome" dedup discipline the old loop used (see `runChunkTracked`).
-        func fold(in mutationIDs: some Sequence<MutationID>) {
-            for mutationID in mutationIDs {
-                counts[mutationID, default: 0] += 1
-            }
-        }
-    }
-
     /// The worker budget split: `chunks` chunks run at once, each with `lanes` entry lanes, so `chunks * lanes` never
     /// exceeds `workers`. Fewer chunks than workers leave the rest of the budget to the lanes of the chunks that run.
     struct WorkerSplit: Sendable {
@@ -249,14 +216,12 @@ extension SchemataMutationRunner {
 
     /// The run-wide values every chunk needs besides its own program: the
     /// resolved per-mutant timeout controller, the baseline coverage, and the
-    /// cross-chunk placement bookkeeping (`tracker` is a live reference, never
-    /// a snapshot — see `CompletedPlacementsTracker.snapshot()`).
+    /// cross-chunk placement ledger (a live reference, never a snapshot).
     struct ChunkRunContext: Sendable {
         let timeoutController: TimeoutController
         let perTestCoverage: PerTestCoverageMap?
         let coverage: CoverageMap?
-        let expectedPlacementsByMutationID: [MutationID: Int]
-        let tracker: CompletedPlacementsTracker
+        let ledger: SharedPlacementLedger
         /// Chunks in flight at once, and how many entry lanes each may use.
         let split: WorkerSplit
         /// The run's reusable build sandboxes; a chunk leases one for its whole life.
@@ -303,19 +268,24 @@ extension SchemataMutationRunner {
     }
 
     /// One chunk task's contribution to the `TaskGroup` in `run()` — the
-    /// same two fields `ChunkRunResult` already carries, just `Sendable` and
+    /// events `ChunkRunResult` already carries, just `Sendable` and
     /// named for its role as a task-group element rather than as
     /// `runChunk`'s own return value (kept distinct from `ChunkRunResult`
     /// itself only because renaming that type's own long-established call
     /// sites is out of scope here).
     struct ChunkTaskOutcome: Sendable {
-        let outcomes: [EntryRunOutcome]
         let buildFailureEvents: [SharedChunkBuildFailureEvent]
         let infrastructureFallbackEvents: [SchemataInfrastructureFallbackEvent]
     }
 
+    /// A scored mutation with no record carrying its aggregate outcome, or no `MutationPoint`.
+    struct ProjectionError: Error, CustomStringConvertible {
+        let mutationID: MutationID
+        var description: String { "schemata cannot project a result for \(mutationID.rawValue)" }
+    }
+
     /// One target's own verified record, paired with which target
-    /// produced it — the raw material `groupIntoMultiTargetVerdicts` folds
+    /// produced it — the raw material `group` folds
     /// into one `MultiTargetVerdict` per mutation.
     struct TargetRecord {
         let targetIdentity: TargetExecutionIdentity

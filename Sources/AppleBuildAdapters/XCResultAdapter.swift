@@ -178,7 +178,7 @@ public struct XCResultAdapter: Sendable {
                 summary: outcomeSummary,
                 diagnosis: """
                 The test runner crashed in \(describe(crashes)). \
-                \(crashes[0].failureText)
+                \(crashes[0].crashReason)
                 """
             )
         }
@@ -940,6 +940,12 @@ struct TestSummaryJSON: Decodable {
         /// runner's console output.
         var isCrash: Bool {
             failureText.hasPrefix("Crash:") || failureText.hasPrefix("Test crashed with signal ")
+        }
+
+        /// Drops the linker's folded-code placeholder: it names no function, and a rebuild can report no frame.
+        var crashReason: String {
+            let placeholder = " at <deduplicated_symbol>"
+            return failureText.hasSuffix(placeholder) ? String(failureText.dropLast(placeholder.count)) : failureText
         }
 
         /// Whether XCTest's own native per-test execution-time allowance

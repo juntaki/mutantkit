@@ -35,8 +35,8 @@ extension RunCommand {
                 severity: .warning, kind: .evidenceArchiveIncomplete, mutationID: nil,
                 diagnosis: """
                 evidence archive holds observations for \(archived) of \(report.results.count) result(s); the rest were \
-                resumed from a checkpoint, served from the cache, or embedded by the schemata strategy, and cannot be \
-                re-verified from it
+                resumed from a checkpoint, served from the cache, or could not be written, and cannot be re-verified \
+                from it
                 """
             ))
         }

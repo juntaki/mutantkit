@@ -226,9 +226,10 @@ bump (15) means an older cached kill is re-verified under this rule. Version
 same test.
 
 Every result records the `verificationVersion` of the verifier that judged it.
-A cached result from an earlier version is never served: the cache treats it as
-a miss and the mutant is run again. A resumed checkpoint is re-judged from its
-raw observations under the current rules, never taken as stored. A result in a
+A resumed checkpoint and a cached result are both
+re-judged from their raw observations under the current rules, never taken as
+stored; a cached one that no longer verifies to a reusable verdict is a miss.
+Neither is reused across a change to how observations are gathered. A result in a
 finished report keeps the version it was judged under, which is why `trust`
 cannot call an older report `trustworthy` (exit code `5`) and a fresh run is
 needed. None of this changes a stored report's contents or can produce a wrong

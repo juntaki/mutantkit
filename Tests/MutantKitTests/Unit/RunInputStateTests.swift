@@ -51,7 +51,7 @@ struct RunInputStateTests {
     static func externalDigest(_ fixture: Fixture) throws -> String {
         let closure = try closure(fixture)
         try #require(closure.roots.dropFirst().map(\.containerRelativePath) == ["SwiftMapper"])
-        return closure.digest(excludingProjectRelativePaths: [])
+        return try closure.digest(excludingProjectRelativePaths: [])
     }
 
     @Test("An external root in no repository is digested from its files, without git")

@@ -115,26 +115,56 @@ actor BaselineControlSource {
 actor BaselineControlMemo {
     static let maximumAttempts = 3
 
-    private var runs: [String: Task<BaselineControlObservation, Never>] = [:]
+    private struct Finished: Sendable {
+        let observation: BaselineControlObservation
+        let cancelled: Bool
+    }
+
+    private var runs: [String: Task<Finished, Never>] = [:]
     private var attempts: [String: Int] = [:]
     private var started = 0
 
-    /// How many control runs were started, including bounded retries.
+    /// How many control runs were started, including bounded retries, not counting cancelled ones.
     var startedCount: Int { started }
 
+    /// Cancelling any caller waiting on a run cancels that run. A cancelled run
+    /// says nothing about the build, so it is neither kept nor counted: its
+    /// cancelled callers get `nil`, and any other caller runs the control again.
     func observation(
         key: String, produce: @escaping @Sendable () async -> BaselineControlObservation
-    ) async -> BaselineControlObservation {
-        if let existing = runs[key] { return await existing.value }
-        let task = Task { await produce() }
-        runs[key] = task
+    ) async -> BaselineControlObservation? {
+        while true {
+            let task = runs[key] ?? start(key: key, produce: produce)
+            let finished = await withTaskCancellationHandler {
+                await task.value
+            } onCancel: {
+                task.cancel()
+            }
+            if !finished.cancelled { return finished.observation }
+            if Task.isCancelled { return nil }
+        }
+    }
+
+    private func start(
+        key: String, produce: @escaping @Sendable () async -> BaselineControlObservation
+    ) -> Task<Finished, Never> {
         attempts[key, default: 0] += 1
         started += 1
-        let observation = await task.value
-        if observation.isTransientlyNotEstablished, attempts[key, default: 0] < Self.maximumAttempts {
-            runs[key] = nil
+        // The task settles its own entry, so no caller ever finds a finished run that should not be kept.
+        let task = Task {
+            let observation = await produce()
+            let cancelled = Task.isCancelled
+            if cancelled {
+                runs[key] = nil
+                attempts[key, default: 0] -= 1
+                started -= 1
+            } else if observation.isTransientlyNotEstablished, attempts[key, default: 0] < Self.maximumAttempts {
+                runs[key] = nil
+            }
+            return Finished(observation: observation, cancelled: cancelled)
         }
-        return observation
+        runs[key] = task
+        return task
     }
 }
 

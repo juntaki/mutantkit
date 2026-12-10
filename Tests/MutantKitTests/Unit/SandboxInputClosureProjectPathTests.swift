@@ -71,11 +71,11 @@ struct SandboxInputClosureProjectPathTests {
         try write("mutantkit.yml", "workers: 4")
         let afterConfig = try SandboxInputClosure.capture(layout: layout)
         #expect(before.digest != afterConfig.digest)
-        #expect(before.digest(excludingProjectRelativePaths: ["mutantkit.yml"])
+        #expect(try before.digest(excludingProjectRelativePaths: ["mutantkit.yml"])
             == afterConfig.digest(excludingProjectRelativePaths: ["mutantkit.yml"]))
         try write("Sources/a.swift", "b")
         let afterSource = try SandboxInputClosure.capture(layout: layout)
-        #expect(before.digest(excludingProjectRelativePaths: ["mutantkit.yml"])
+        #expect(try before.digest(excludingProjectRelativePaths: ["mutantkit.yml"])
             != afterSource.digest(excludingProjectRelativePaths: ["mutantkit.yml"]))
     }
 }

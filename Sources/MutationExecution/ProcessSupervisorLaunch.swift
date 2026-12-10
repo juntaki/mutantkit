@@ -209,23 +209,26 @@ enum ProcessLaunch {
             defer { posix_spawnattr_destroy(&attributes) }
 
             // The child leads its own process group (pgid == pid): the basis for
-            // killing its whole subtree. SIGTERM is forced deliverable and
-            // default-disposition because the supervising thread may have it
-            // blocked, and a blocked/ignored SIGTERM is inherited across exec,
-            // silently defeating the TERM -> grace -> KILL escalation
-            // (see ProcessSupervisorSpawnedProcessSignalStateTests).
+            // killing its whole subtree. SIGTERM, SIGINT and SIGHUP are forced
+            // deliverable and default-disposition: the supervising thread may
+            // have one blocked, a run ignores all three while it handles them, and
+            // both states are inherited across exec. An ignored SIGTERM silently
+            // defeats the TERM -> grace -> KILL escalation (see
+            // ProcessSupervisorSpawnedProcessSignalStateTests).
             var signalMask = sigset_t()
             try check("pthread_sigmask(query)") { pthread_sigmask(0, nil, &signalMask) }
-            sigdelset(&signalMask, SIGTERM)
-            var sigtermOnly = sigset_t()
-            sigemptyset(&sigtermOnly)
-            sigaddset(&sigtermOnly, SIGTERM)
+            var resetSignals = sigset_t()
+            sigemptyset(&resetSignals)
+            for number in [SIGTERM, SIGINT, SIGHUP] {
+                sigdelset(&signalMask, number)
+                sigaddset(&resetSignals, number)
+            }
             try check("posix_spawnattr_setflags") {
                 posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF))
             }
             try check("posix_spawnattr_setpgroup") { posix_spawnattr_setpgroup(&attributes, 0) }
             try check("posix_spawnattr_setsigmask") { posix_spawnattr_setsigmask(&attributes, &signalMask) }
-            try check("posix_spawnattr_setsigdefault") { posix_spawnattr_setsigdefault(&attributes, &sigtermOnly) }
+            try check("posix_spawnattr_setsigdefault") { posix_spawnattr_setsigdefault(&attributes, &resetSignals) }
 
             var pid: pid_t = 0
             let argv = CStringArray([executable] + arguments)

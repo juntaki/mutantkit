@@ -19,10 +19,15 @@ extension MutationVerdictVerifier {
     ) -> (Classification, [ConfirmationStep]) {
         var folded = classification
         var chain: [ConfirmationStep] = []
+        var earlierRunIDs: Set<RunID> = []
         for confirmation in confirmations {
             let before = folded.outcome
             let primaryRun = folded.decidingRun
-            folded = confirm(folded, confirmation: confirmation, primaryApplicationEvidence: primaryApplicationEvidence)
+            folded = confirm(
+                folded, confirmation: confirmation, primaryApplicationEvidence: primaryApplicationEvidence,
+                earlierRunIDs: earlierRunIDs
+            )
+            if let runID = confirmation.schemataObservation?.expectation.runID { earlierRunIDs.insert(runID) }
             chain.append(ConfirmationStep(
                 kind: confirmation.kind.stepName, outcomeBefore: before, outcomeAfter: folded.outcome,
                 confirmingStatus: confirmation.run.status.rawValue,

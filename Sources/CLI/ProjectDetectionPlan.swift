@@ -37,6 +37,10 @@ enum ProjectDetectionPlan {
         let xcodeTestTargets: [String]
         let destination: String?
         let destinationDiscoveryFailed: Bool
+        /// Why `kind` is `nil`, in the detector's own words: nothing
+        /// recognized, an ambiguous container and an unreadable directory
+        /// each need a different fix.
+        var detectionFailure: String?
     }
 
     struct Result {
@@ -67,7 +71,13 @@ enum ProjectDetectionPlan {
         // we do not recognise. That is not a reason to refuse to write a
         // config; it is a reason to write one the user has to finish, and to
         // say so.
-        let detection = try? await ProjectDetector.detect(in: root)
+        var detection: ProjectDetection?
+        var detectionFailure: String?
+        do {
+            detection = try await ProjectDetector.detect(in: root)
+        } catch {
+            detectionFailure = "\(error)"
+        }
         let (swiftPMTestTargets, swiftPMSourcesInclude) = await detectedSwiftPMTestTargetsAndSources(
             kind: detection?.kind, projectRoot: root
         )
@@ -88,7 +98,8 @@ enum ProjectDetectionPlan {
             schemeCandidates: xcodeDetection.schemeCandidates,
             xcodeTestTargets: xcodeDetection.testTargets,
             destination: xcodeDetection.destination,
-            destinationDiscoveryFailed: xcodeDetection.destinationDiscoveryFailed
+            destinationDiscoveryFailed: xcodeDetection.destinationDiscoveryFailed,
+            detectionFailure: detectionFailure
         ))
     }
 
@@ -107,6 +118,9 @@ enum ProjectDetectionPlan {
         if let kind, let reason {
             lines.append("Detected: \(kind.rawValue) — \(reason)")
         } else {
+            if let failure = input.detectionFailure {
+                lines.append("Project detection failed: \(failure)")
+            }
             lines.append("Could not detect the project kind. Writing a template with `kind: auto`.")
             lines.append("Run `mutantkit doctor` to see what is missing.")
         }

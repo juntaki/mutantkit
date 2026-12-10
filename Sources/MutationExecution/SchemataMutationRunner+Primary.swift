@@ -264,7 +264,7 @@ extension SchemataMutationRunner {
     /// unchanged in content, order, or meaning from the original function's
     /// tail, only reading `run`/`dispatch`'s fields where it used to read
     /// locals of the same name. Deletes `dispatch.evidenceDirectory`
-    /// itself, after reading the transcript from it (`schemataObservation`)
+    /// itself, after reading the transcript from it (`SchemataEvidenceCollector.observation`)
     /// — the same lifetime the original function's `defer` gave it, just no
     /// longer expressible as a `defer` once `run` can arrive from a batch
     /// lookup made by a *different* function than the one that created
@@ -279,7 +279,9 @@ extension SchemataMutationRunner {
             mutationID: entry.mutationID, compilationUnitID: dispatch.compilationUnitID, sourceEmbeddingID: dispatch.sourceEmbeddingID,
             selectorToken: dispatch.token, runID: dispatch.runID
         )
-        let observation = schemataObservation(transcriptPath: dispatch.transcriptPath, expectation: expectation, receipt: state.receipt)
+        let observation = SchemataEvidenceCollector.observation(
+            transcriptPath: dispatch.transcriptPath, expectation: expectation, receipt: state.receipt
+        )
 
         let sourceLevel = sourceLevelEvidence(for: dispatch.point)
         let evidence = MutationEvidence(

@@ -136,7 +136,8 @@ public enum AppleAdapterFactory {
         for context: ResolvedInvocationContext,
         configuration: Configuration,
         workerDevicesByWorkspace: [String: SimulatorDevice]? = nil,
-        sandboxLayout: SandboxLayout? = nil
+        sandboxLayout: SandboxLayout? = nil,
+        simulators: SimulatorPool? = nil
     ) -> any ProjectAdapter {
         switch context.kind {
         case .swiftPackageMacOS:
@@ -151,7 +152,8 @@ public enum AppleAdapterFactory {
                 projectRoot: context.projectRoot,
                 resolvedDestination: context.resolvedDestination,
                 workerDevicesByWorkspace: workerDevicesByWorkspace,
-                sandboxLayout: sandboxLayout
+                sandboxLayout: sandboxLayout,
+                simulators: simulators
             )
 
         case .auto:

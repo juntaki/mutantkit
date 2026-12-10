@@ -58,9 +58,8 @@ public struct OperationalIssue: Codable, Sendable, Hashable {
         /// re-verified offline.
         case evidenceArchiveWriteFailed
         /// The evidence archive covers fewer results than the report holds:
-        /// results resumed from a checkpoint, served from the cross-run cache
-        /// or embedded by the schemata strategy have no observations to
-        /// archive in this run.
+        /// results resumed from a checkpoint or served from the cross-run cache
+        /// have no observations to archive in this run.
         case evidenceArchiveIncomplete
         /// Evidence retention (`evidence.keep`) could not list or remove archives or result artifacts,
         /// or left legacy archives of unknown age in place. Never affects a verdict.

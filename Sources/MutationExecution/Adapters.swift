@@ -4,6 +4,20 @@ import SwiftFrontend
 
 // MARK: - Build
 
+/// The identity of a build product's executable code.
+public struct ProductFingerprint: Hashable, Sendable {
+    /// Digest over every image's identity and code.
+    public let content: String
+    /// Digest over the image identities alone. Two products whose inventories
+    /// differ are not comparable: their `content` differs whatever the code did.
+    public let inventory: String
+
+    public init(content: String, inventory: String) {
+        self.content = content
+        self.inventory = inventory
+    }
+}
+
 /// A built, testable product.
 ///
 /// `productHash` is load-bearing: comparing a mutant's product against the
@@ -16,6 +30,8 @@ public struct BuildArtifact: Sendable {
     /// Content hash over the test binaries. `nil` only when the adapter cannot
     /// identify them — which the integrity check will then treat as unproven.
     public let productHash: String?
+    /// `ProductFingerprint.inventory` of the same hash.
+    public let productInventory: String?
     /// `.xctestrun` path for `xcodebuild test-without-building`. Located, never guessed.
     public let xctestrunPath: URL?
     public let command: CommandRecord
@@ -23,11 +39,13 @@ public struct BuildArtifact: Sendable {
     public init(
         productsDirectory: URL,
         productHash: String?,
+        productInventory: String? = nil,
         xctestrunPath: URL?,
         command: CommandRecord
     ) {
         self.productsDirectory = productsDirectory
         self.productHash = productHash
+        self.productInventory = productInventory
         self.xctestrunPath = xctestrunPath
         self.command = command
     }

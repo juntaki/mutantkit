@@ -48,26 +48,55 @@ public struct SimulatorLease: Sendable {
     /// label taken from its runtime's `platform` field.
     public let destination: String
 
-    public init(device: SimulatorDevice, destination: String) {
+    /// Proves ownership: only the pool's matching state accepts this lease's release.
+    let token: LeaseToken
+
+    init(device: SimulatorDevice, destination: String, token: LeaseToken = LeaseToken()) {
         self.device = device
         self.destination = destination
+        self.token = token
     }
+}
+
+/// Opaque identity of one lease grant, unforgeable outside this module.
+struct LeaseToken: Hashable, Sendable {
+    private let id = UUID()
+}
+
+/// Opaque identity of one `provisionWorkerPool` call; only that call clears the reservations it made.
+public struct ProvisionToken: Hashable, Sendable {
+    private let id = UUID()
+}
+
+/// What the pool knows about a device it is not free to hand out; absent = available.
+enum DeviceState: Equatable {
+    case leased(LeaseToken)
+    case deleting
+    /// Reserved by one `provisionWorkerPool` (its base, and each clone as soon as its UDID is known):
+    /// busy to leases, refused by every other provision and delete, until that call clears it.
+    case provisioning(ProvisionToken)
+}
+
+/// A caller queued for any one of `candidates` (catalog order); `token` is the lease it will be granted.
+struct LeaseWaiter {
+    let token: LeaseToken
+    let candidates: [CatalogDevice]
+    /// What the caller asked for, for the `noneAvailable` report.
+    let hint: String?
+    let continuation: CheckedContinuation<SimulatorLease, Error>
 }
 
 public enum SimulatorPoolError: Error, CustomStringConvertible {
     case simctlFailed(detail: String)
     case noneAvailable(runtimeHint: String?)
     case bootFailed(detail: String)
-    /// A caller tried to delete or otherwise dispose of a device this same
-    /// pool instance currently has leased out to a mutant's test run. Purely
-    /// defense-in-depth: the realistic caller (`RunCommand`'s
-    /// `provisionSimulatorWorkerPoolIfNeeded`) uses a dedicated,
-    /// never-leased `SimulatorPool` instance just for provisioning/cleanup,
-    /// so `leased` is always empty on it — but nothing in the public API
-    /// enforces that separation, so a future caller that reused one pool
-    /// for both leasing and cleanup must not be able to silently delete a
-    /// device out from under an in-flight test.
+    /// A caller tried to delete or provision over a device this pool currently has leased
+    /// out to a mutant's test run; it would be pulled out from under an in-flight test.
     case deviceIsLeased(udid: String)
+    /// Another provisioning on this pool holds the device (as base or clone).
+    case deviceIsProvisioning(udid: String)
+    /// A delete of the device is already running, so it cannot be provisioned from.
+    case deviceIsBeingDeleted(udid: String)
     /// A delete was asked for a device the clone ledger does not prove this tool created.
     case notOwnedClone(udid: String)
 
@@ -84,7 +113,11 @@ public enum SimulatorPoolError: Error, CustomStringConvertible {
         case let .bootFailed(detail):
             "Could not boot the simulator: \(detail)"
         case let .deviceIsLeased(udid):
-            "Refusing to delete \(udid): it is currently leased to an in-flight test run."
+            "Refusing to delete or provision \(udid): it is currently leased to an in-flight test run."
+        case let .deviceIsProvisioning(udid):
+            "Refusing to touch \(udid): it is being provisioned as a worker simulator."
+        case let .deviceIsBeingDeleted(udid):
+            "Refusing to provision from \(udid): it is being deleted."
         case let .notOwnedClone(udid):
             "Refusing to delete \(udid): this tool has no record of creating it."
         }
@@ -126,14 +159,13 @@ public actor SimulatorPool {
     /// The one source of truth for discovered devices; `devices` is a view of it.
     var catalog = SimulatorRuntimeCatalog(runtimes: [])
     var devices: [SimulatorDevice] { catalog.devices.map(\.device) }
-    var leased: Set<String> = []
-    /// UDIDs a `deleteDevice` is in the middle of removing: reserved from before its
-    /// first `await`, so no lease can be granted on a device that is being deleted.
-    var deleting: Set<String> = []
-    /// The one `simctl delete` running per UDID in `deleting`; a second caller awaits it.
+    /// Every device that is leased, being deleted or being provisioned, by UDID. A `deleteDevice` reserves
+    /// `.deleting` before its first `await`, so no lease is granted on a device being deleted.
+    var states: [String: DeviceState] = [:]
+    /// The one `simctl delete` running per UDID in `states` as `.deleting`; a second caller awaits it.
     var inFlightDeletes: [String: Task<Void, Error>] = [:]
-    /// Callers waiting for a device to come back.
-    var waiters: [CheckedContinuation<Void, Never>] = []
+    /// Callers waiting for a device to come back, first come first served.
+    var waiters: [LeaseWaiter] = []
     var loaded = false
     /// Bumped by every `invalidate()` and `deleteDevice`; a load started under an
     /// older generation is stale and its result is never committed.
@@ -361,7 +393,7 @@ public actor SimulatorPool {
     /// necessarily the latest. Callers that already know exactly which device a
     /// run resolved to — see `DestinationResolver` — should use `lease(udid:)`
     /// instead, which has no such ambiguity to resolve.
-    public func lease(matching runtimeHint: String? = nil) async throws -> SimulatorLease {
+    func lease(matching runtimeHint: String? = nil) async throws -> SimulatorLease {
         try await loadIfNeeded()
 
         let candidates = catalog.devices.filter { device in
@@ -382,10 +414,10 @@ public actor SimulatorPool {
     /// Unlike `lease(matching:)`, there is nothing to disambiguate: the
     /// caller already resolved which device it wants (see
     /// `DestinationResolver`), and this either has that UDID or it doesn't.
-    public func lease(udid: String) async throws -> SimulatorLease {
+    func lease(udid: String) async throws -> SimulatorLease {
         try await loadIfNeeded()
 
-        guard !deleting.contains(udid), let device = catalog.devices.first(where: { $0.udid == udid }) else {
+        guard states[udid] != .deleting, let device = catalog.devices.first(where: { $0.udid == udid }) else {
             throw SimulatorPoolError.noneAvailable(runtimeHint: udid)
         }
 
@@ -393,28 +425,92 @@ public actor SimulatorPool {
     }
 
     private func waitForLease(among candidates: [CatalogDevice], hint: String?) async throws -> SimulatorLease {
-        while true {
-            // Also after waking from a release: a cancelled waiter must not take it.
-            try Task.checkCancellation()
-            // A candidate deleted while we waited is gone for good: don't wait for it.
-            let present = candidates.filter { candidate in catalog.devices.contains { $0.udid == candidate.udid } }
-            if present.isEmpty { throw SimulatorPoolError.noneAvailable(runtimeHint: hint) }
-            if let free = present.first(where: { !leased.contains($0.udid) && !deleting.contains($0.udid) }) {
-                leased.insert(free.udid)
-                return SimulatorLease(device: free.device, destination: free.destination)
+        try Task.checkCancellation()
+        if let lease = grantIfFree(among: candidates) { return lease }
+        if !candidates.contains(where: isInCatalog) { throw SimulatorPoolError.noneAvailable(runtimeHint: hint) }
+
+        // Every match is busy: queue. A release (or a delete) hands a device straight to the
+        // first waiter that wants it; cancellation removes this waiter without waiting for either.
+        let token = LeaseToken()
+        let lease: SimulatorLease
+        do {
+            lease = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<SimulatorLease, Error>) in
+                    enqueue(LeaseWaiter(token: token, candidates: candidates, hint: hint, continuation: continuation))
+                }
+            } onCancel: {
+                Task { await self.cancelWaiter(token) }
             }
-            // Every match is busy. Suspend until a release wakes us; the actor
-            // serialises this, so no two callers can claim the same device.
-            await withCheckedContinuation { waiters.append($0) }
+        } catch {
+            // A cancelled caller reports cancellation, whichever failure reached it first.
+            if Task.isCancelled { throw CancellationError() }
+            throw error
+        }
+        // Granted but cancelled meanwhile: a cancelled caller must not take the device.
+        if Task.isCancelled {
+            release(lease)
+            throw CancellationError()
+        }
+        return lease
+    }
+
+    private func isInCatalog(_ candidate: CatalogDevice) -> Bool {
+        catalog.devices.contains { $0.udid == candidate.udid }
+    }
+
+    /// Marks the first free, still-listed candidate leased to a fresh token.
+    private func grantIfFree(among candidates: [CatalogDevice]) -> SimulatorLease? {
+        guard let free = candidates.first(where: { isInCatalog($0) && states[$0.udid] == nil }) else { return nil }
+        let token = LeaseToken()
+        states[free.udid] = .leased(token)
+        return SimulatorLease(device: free.device, destination: free.destination, token: token)
+    }
+
+    /// Runs on the actor with no suspension since the free-device check, so no release can slip in
+    /// between. A cancellation that already happened is seen here; a later one reaches `cancelWaiter`.
+    private func enqueue(_ waiter: LeaseWaiter) {
+        if Task.isCancelled {
+            waiter.continuation.resume(throwing: CancellationError())
+        } else {
+            waiters.append(waiter)
         }
     }
 
-    /// Returns a leased device to the pool. Must be called for every `lease`,
-    /// including on the failure paths, or the pool leaks capacity.
-    public func release(_ lease: SimulatorLease) {
-        leased.remove(lease.device.udid)
-        for waiter in waiters { waiter.resume() }
-        waiters.removeAll()
+    /// Whichever of this and `serveWaiters` removes the waiter first owns its continuation.
+    private func cancelWaiter(_ token: LeaseToken) {
+        guard let index = waiters.firstIndex(where: { $0.token == token }) else { return }
+        waiters.remove(at: index).continuation.resume(throwing: CancellationError())
+    }
+
+    /// After a device is freed: each waiter, in arrival order, takes a free device it wants, or
+    /// fails if every device it wanted has left the catalog. Waiters whose devices are all still
+    /// busy stay queued, untouched.
+    func serveWaiters() {
+        var index = 0
+        while index < waiters.count {
+            let waiter = waiters[index]
+            if let device = waiter.candidates.first(where: { isInCatalog($0) && states[$0.udid] == nil }) {
+                states[device.udid] = .leased(waiter.token)
+                waiters.remove(at: index)
+                waiter.continuation.resume(returning: SimulatorLease(
+                    device: device.device, destination: device.destination, token: waiter.token
+                ))
+            } else if !waiter.candidates.contains(where: isInCatalog) {
+                waiters.remove(at: index)
+                waiter.continuation.resume(throwing: SimulatorPoolError.noneAvailable(runtimeHint: waiter.hint))
+            } else {
+                index += 1
+            }
+        }
+    }
+
+    /// Returns a leased device to the pool and hands it to the first waiter that wants it. Must be
+    /// called for every `lease`, including on the failure paths, or the pool leaks capacity. A lease
+    /// that is not the device's current one (released already, or from another pool) does nothing.
+    func release(_ lease: SimulatorLease) {
+        guard states[lease.device.udid] == .leased(lease.token) else { return }
+        states[lease.device.udid] = nil
+        serveWaiters()
     }
 
     /// Leases a device, runs `body`, and always returns the device.
@@ -476,6 +572,8 @@ public actor SimulatorPool {
             guard startedAt == generation, !loaded else { continue }
             catalog = built
             loaded = true
+            // A reload can drop or restore devices a queued waiter is waiting on.
+            serveWaiters()
         }
         // A warm pool, or a loop left by a stale failure, never saw the caller's
         // cancellation: a cancelled caller must not proceed to lease or boot.

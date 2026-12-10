@@ -69,7 +69,7 @@ public extension SimulatorPool {
     /// device call `prepare(udid:)` afterward, same as any other device —
     /// cloning and booting are kept as separate steps for the same reason
     /// leasing and booting already are (see this type's own doc comment).
-    func cloneDevice(from source: SimulatorDevice, label: String) async throws -> SimulatorDevice {
+    func cloneDevice(from source: SimulatorDevice, label: String, owner: ProvisionToken? = nil) async throws -> SimulatorDevice {
         let ledger = try openedCloneLedger()
         let name = ledger.nextName(prefix: Self.clonePrefix, label: label)
         // Durable before the clone exists: whatever happens next (cancellation, lost or
@@ -88,17 +88,17 @@ public extension SimulatorPool {
             )
         } catch is CancellationError {
             // The client was killed; the service may still finish the clone.
-            _ = await reclaimUncancelled(name: name, in: ledger)
+            _ = await reclaimUncancelled(name: name, in: ledger, owner: owner)
             throw CancellationError()
         } catch {
-            _ = await reclaimUncancelled(name: name, in: ledger)
+            _ = await reclaimUncancelled(name: name, in: ledger, owner: owner)
             throw SimulatorCloneError.cloneFailed(source: source.udid, detail: "\(error)")
         }
 
         guard result.succeededWithCompleteOutput else {
             // Only a clean, complete non-zero exit proves nothing was created.
             let definitive = !result.timedOut && result.terminatingSignal == nil && result.outputComplete
-            let reclaimed = await reclaimUncancelled(name: name, in: ledger, absentMeansGone: definitive)
+            let reclaimed = await reclaimUncancelled(name: name, in: ledger, absentMeansGone: definitive, owner: owner)
             throw SimulatorCloneError.cloneFailed(
                 source: source.udid,
                 detail: OutputRedactor.redactAndTruncate(result.combinedOutput, limit: 400)
@@ -110,6 +110,19 @@ public extension SimulatorPool {
         let reported = String(decoding: result.standardOutput, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
+        // The provisioning call owns the clone from the moment its UDID is known, before the
+        // catalog shows it: a queued waiter must not be handed a half-built clone.
+        if let owner, !reported.isEmpty {
+            guard states[reported] == nil else {
+                // Held by something else (a lease, a delete, another provisioning): not ours to hand out.
+                _ = await reclaimUncancelled(name: name, in: ledger, owner: owner)
+                throw SimulatorCloneError.ownershipUnavailable(
+                    detail: "simctl clone reported UDID \(reported), which this pool already holds for another use"
+                )
+            }
+            states[reported] = .provisioning(owner)
+        }
+
         // Force a fresh `simctl list` — the clone did not exist at the last load.
         // The reported UDID is trusted only once the catalog shows a device with that
         // UDID *and* the unique name registered above. If the catalog is unavailable
@@ -119,13 +132,15 @@ public extension SimulatorPool {
         do {
             try await loadIfNeeded()
         } catch {
-            if error is CancellationError { _ = await reclaimUncancelled(name: name, in: ledger) }
+            if error is CancellationError { _ = await reclaimUncancelled(name: name, in: ledger, owner: owner) }
             throw error
         }
 
         guard let device = devices.first(where: { $0.udid == reported && $0.name == name }) else {
             let udidExists = devices.contains { $0.udid == reported }
-            _ = await reclaimUncancelled(name: name, in: ledger)
+            // Not a device this call proved it created: release the reservation.
+            if let owner, states[reported] == .provisioning(owner) { states[reported] = nil }
+            _ = await reclaimUncancelled(name: name, in: ledger, owner: owner)
             throw udidExists
                 ? SimulatorCloneError.cloneIdentityMismatch(udid: reported, expectedName: name)
                 : SimulatorCloneError.cloneNotFound(udid: reported)
@@ -133,7 +148,7 @@ public extension SimulatorPool {
         do {
             try ledger.bind(name: name, udid: device.udid)
         } catch {
-            _ = await reclaimUncancelled(name: name, in: ledger)
+            _ = await reclaimUncancelled(name: name, in: ledger, owner: owner)
             throw SimulatorCloneError.ownershipUnavailable(detail: "\(error)")
         }
         return device
@@ -165,18 +180,18 @@ public extension SimulatorPool {
     /// timed-out `simctl clone` the service may still register the clone a moment later, so
     /// the record stays and recovery drops it once the device is confirmed absent.
     internal func reclaimUncancelled(
-        name: String, in ledger: SimulatorCloneLedger, absentMeansGone: Bool = false
+        name: String, in ledger: SimulatorCloneLedger, absentMeansGone: Bool = false, owner: ProvisionToken? = nil
     ) async -> Bool {
-        await Task { await self.reclaim(name: name, in: ledger, absentMeansGone: absentMeansGone) }.value
+        await Task { await self.reclaim(name: name, in: ledger, absentMeansGone: absentMeansGone, owner: owner) }.value
     }
 
-    private func reclaim(name: String, in ledger: SimulatorCloneLedger, absentMeansGone: Bool) async -> Bool {
+    private func reclaim(name: String, in ledger: SimulatorCloneLedger, absentMeansGone: Bool, owner: ProvisionToken?) async -> Bool {
         invalidate()
         do { try await loadIfNeeded() } catch { return false }
         let matches = devices.filter { $0.name == name }
         if matches.isEmpty, !absentMeansGone { return false }
         for device in matches {
-            do { try await deleteDevice(udid: device.udid) } catch { return false }
+            do { try await deleteDevice(udid: device.udid, owner: owner) } catch { return false }
         }
         do { try ledger.remove(name: name) } catch { return false }
         return true
@@ -194,19 +209,19 @@ public extension SimulatorPool {
 
     /// Deletes a device this pool's ledger proves it created, and its record.
     /// Rollback uses `deleteUncancelled`, which runs even when the caller is cancelled.
-    internal func deleteOwnedClone(udid: String) async throws {
+    internal func deleteOwnedClone(udid: String, owner: ProvisionToken? = nil) async throws {
         guard let ledger = cloneLedger, let record = ledger.all.first(where: { $0.udid == udid }) else {
             throw SimulatorPoolError.notOwnedClone(udid: udid)
         }
-        try await deleteDevice(udid: udid)
+        try await deleteDevice(udid: udid, owner: owner)
         // A record that outlives its device is dropped by the next recovery.
         try? ledger.remove(name: record.name)
     }
 
     /// `deleteOwnedClone` as an unstructured `Task`, so the process supervisor does not
     /// kill `simctl delete` on a cancelled caller and leak the device. `false` = not deleted.
-    internal func deleteUncancelled(udid: String) async -> Bool {
-        await Task { (try? await self.deleteOwnedClone(udid: udid)) != nil }.value
+    internal func deleteUncancelled(udid: String, owner: ProvisionToken? = nil) async -> Bool {
+        await Task { (try? await self.deleteOwnedClone(udid: udid, owner: owner)) != nil }.value
     }
 
     /// Raw `simctl delete`. It cannot tell whose device this is: every caller
@@ -217,27 +232,37 @@ public extension SimulatorPool {
     /// rethrows its failure), so it never reports success — or drops a ledger record —
     /// for a device that is still there. The delete runs to completion even if a
     /// caller is cancelled, as teardown must.
-    internal func deleteDevice(udid: String) async throws {
-        guard !leased.contains(udid) else {
+    ///
+    /// A device reserved by a provisioning is refused unless `owner` is that provisioning (its rollback).
+    internal func deleteDevice(udid: String, owner: ProvisionToken? = nil) async throws {
+        switch states[udid] {
+        case .leased:
             throw SimulatorPoolError.deviceIsLeased(udid: udid)
+        case let .provisioning(holder) where holder != owner:
+            throw SimulatorPoolError.deviceIsProvisioning(udid: udid)
+        default:
+            break
         }
         if let running = inFlightDeletes[udid] {
             return try await running.value
         }
         // Reserve before the first suspension: `shutdown`/`delete` below await, and
         // a lease granted in between would be deleted out from under its holder.
-        deleting.insert(udid)
-        let work = Task { try await self.performDelete(udid: udid) }
+        // A provisioning's own reservation survives a failed delete (restored, not freed), so its
+        // device is not handed to a waiter before that provisioning ends.
+        let previous = states[udid]
+        states[udid] = .deleting
+        let work = Task { try await self.performDelete(udid: udid, restoring: previous) }
         inFlightDeletes[udid] = work
         try await work.value
     }
 
-    private func performDelete(udid: String) async throws {
+    private func performDelete(udid: String, restoring previous: DeviceState?) async throws {
+        var deleted = false
         defer {
-            deleting.remove(udid)
+            states[udid] = deleted ? nil : previous
             inFlightDeletes[udid] = nil
-            for waiter in waiters { waiter.resume() }
-            waiters.removeAll()
+            serveWaiters()
         }
 
         // Best-effort shutdown first: `simctl delete` has been observed to
@@ -257,6 +282,7 @@ public extension SimulatorPool {
                     .trimmingCharacters(in: .whitespacesAndNewlines)
             )
         }
+        deleted = true
         catalog = catalog.removing(udid: udid)
         // A load already in flight may still list the device; discard it.
         generation += 1
@@ -297,13 +323,14 @@ public extension SimulatorPool {
     func provisionWorkerPool(base: SimulatorDevice, count: Int) async throws -> [SimulatorDevice] {
         guard count > 1 else { return [base] }
 
-        // Defense-in-depth, matching `deleteDevice`'s own guard: this call
-        // is about to shut `base` down out from under whatever holds it, so
-        // it must not proceed if this same pool instance has `base` leased
-        // to an in-flight test right now.
-        guard !leased.contains(base.udid) else {
-            throw SimulatorPoolError.deviceIsLeased(udid: base.udid)
-        }
+        // This call is about to shut `base` down out from under whatever holds it, so it
+        // reserves `base` first, before its first suspension: a lease cannot be granted
+        // meanwhile (it waits), and a device already leased, being deleted or being
+        // provisioned by another call refuses this one (fail closed, nothing touched).
+        let token = ProvisionToken()
+        try reserveBase(base.udid, for: token)
+        // Success or rollback, this call's reservations end here and waiters are served.
+        defer { clearProvisioning(token) }
 
         // `base.isBooted` (the caller's own copy) is not trusted here: the
         // realistic caller (`RunCommand`) resolves its `SimulatorDevice`
@@ -330,7 +357,7 @@ public extension SimulatorPool {
                 }
             }
             for index in 1 ..< count {
-                let clone = try await cloneDevice(from: base, label: "worker\(index)")
+                let clone = try await cloneDevice(from: base, label: "worker\(index)", owner: token)
                 // Recorded *before* `prepare`, not after: a boot failure
                 // must still roll this clone back. Appending only on
                 // success left a booted-but-failed clone permanently
@@ -354,7 +381,7 @@ public extension SimulatorPool {
             }
             // Only this call's own clones (past index 0), each proven by the ledger.
             var undeleted: [String] = []
-            for created in provisioned.dropFirst() where !(await deleteUncancelled(udid: created.udid)) {
+            for created in provisioned.dropFirst() where !(await deleteUncancelled(udid: created.udid, owner: token)) {
                 undeleted.append(created.udid)
             }
             if undeleted.isEmpty, baseRestored { throw error }
@@ -372,6 +399,23 @@ public extension SimulatorPool {
         }
 
         return provisioned
+    }
+
+    private func reserveBase(_ udid: String, for token: ProvisionToken) throws {
+        switch states[udid] {
+        case .leased: throw SimulatorPoolError.deviceIsLeased(udid: udid)
+        case .provisioning: throw SimulatorPoolError.deviceIsProvisioning(udid: udid)
+        case .deleting: throw SimulatorPoolError.deviceIsBeingDeleted(udid: udid)
+        case nil: states[udid] = .provisioning(token)
+        }
+    }
+
+    /// Drops exactly the reservations `token`'s provisioning made, then serves the waiters they blocked.
+    private func clearProvisioning(_ token: ProvisionToken) {
+        for (udid, state) in states where state == .provisioning(token) {
+            states[udid] = nil
+        }
+        serveWaiters()
     }
 
     /// Deletes every clone of `devices` this pool's ledger proves it created — never

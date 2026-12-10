@@ -53,6 +53,7 @@ extension MutationVerdictVerifier {
 
     enum SchemataChainError: Error, CustomStringConvertible {
         case noBuildReceipt
+        case unreadableTranscript(String)
         case nonUniqueCompilationUnit
         case nonUniqueBuiltImage
         case noStartup
@@ -65,6 +66,8 @@ extension MutationVerdictVerifier {
             switch self {
             case .noBuildReceipt:
                 "the build-time compilation-unit-to-image mapping could not be proven"
+            case let .unreadableTranscript(cause):
+                "the runtime transcript could not be read: \(cause)"
             case .nonUniqueCompilationUnit:
                 "the build receipt does not name exactly one compilation unit matching this mutation's own identity"
             case .nonUniqueBuiltImage:
@@ -108,6 +111,8 @@ extension MutationVerdictVerifier {
     /// comment), so uniqueness is enforced per process, not across the
     /// whole raw transcript.
     static func verifySchemataChain(_ observation: SchemataExecutionObservation) throws -> VerifiedSchemataChain {
+        // Before any absence is classified: an unread transcript is not a `.noStartup`.
+        if let failure = observation.transcriptFailure { throw SchemataChainError.unreadableTranscript(failure) }
         guard let receipt = observation.buildReceipt else { throw SchemataChainError.noBuildReceipt }
         let expectation = observation.expectation
 

@@ -121,9 +121,14 @@ extension XcodeBuildAdapter: TestSelecting {
     ) async -> PerTestCoverageMap? {
         let baselineBundle = resultBundlePath(in: workspace, label: "baseline")
         let inventory = await Self.enumerateTestIdentifiers(inBundle: baselineBundle, tool: resultReader.tool)
-            .reconciled(withConfiguredTargets: configuration.tests.targets)
+            .reconciled(withOnlyTestingSelectors: configuration.tests.targets)
         // An unproven inventory is no attribution at all (whole-suite fallback), never a narrower one.
-        guard let proven = inventory.tests else { return nil }
+        guard let proven = inventory.tests else {
+            if let reason = inventory.unknownReason, !Task.isCancelled {
+                StderrDiagnostics.warning("per-test coverage was not measured: \(reason)")
+            }
+            return nil
+        }
         let tests = proven.sorted { ($0.target, $0.qualifiedName) < ($1.target, $1.qualifiedName) }
 
         // The loop, the retry policy and what becomes of a test that cannot
@@ -156,11 +161,9 @@ extension XcodeBuildAdapter: TestSelecting {
     }
 
     /// Walks `xcresulttool get test-results tests` for one bundle, pulling
-    /// out every `Test Case` leaf and the `Unit test bundle` ancestor that
-    /// names its target — the two things `-only-testing:` needs. A `Test
-    /// Case` node's own `nodeIdentifier` is already shaped `Class/method()`
-    /// (confirmed against a real bundle), so no separate class-name
-    /// tracking is needed; only the trailing `()` is stripped.
+    /// out every `Test Case` leaf and the test bundle ancestor that names its
+    /// target — the two things `-only-testing:` needs. The identifier's own
+    /// shape is described on `parseTestIdentifiers`.
     static func enumerateTestIdentifiers(
         inBundle bundle: URL,
         tool: ScaledReadOnlyTool = .hostLoadScaled(name: "xcresulttool", baseSeconds: ToolBudgets.readOnlyToolSeconds)
@@ -187,25 +190,10 @@ extension XcodeBuildAdapter: TestSelecting {
     /// for tests so a captured document can drive the walk without a
     /// toolchain or a real bundle.
     ///
-    /// `qualifiedName`'s own doc comment describes `"<Class>/<method>"` —
-    /// true for XCTest, whose `nodeIdentifier` is exactly that shape
-    /// (`"AddTests/testAdd()"`, confirmed by `XcodeTestIdentifierEnumerationTests`'
-    /// own captured fixture). A Swift Testing `nodeIdentifier` is shaped
-    /// differently — confirmed by direct reproduction against a real
-    /// Xcode/iOS-Simulator Swift Testing target: it is
-    /// `"<Target>/<method>()"` (the *target* name, never the enclosing
-    /// `@Suite`'s own name, which never appears in the identifier at all)
-    /// — so `qualifiedName` for a Swift Testing test ends up
-    /// `"<Target>/<method>"`, not `"<Class>/<method>"`. This looks
-    /// unusual next to the XCTest case, but it is exactly what makes
-    /// `onlyTestingArgument` (`target + "/" + qualifiedName + "()"`)
-    /// produce the one filter shape `xcodebuild -only-testing:` actually
-    /// matches for a Swift Testing function — empirically, that shape is
-    /// `<Target>/<Target>/<method>()` (the target name doubled), not
-    /// `<Target>/<SuiteName>/<method>()` as the XCTest-shaped convention
-    /// would suggest. See `TestIdentifier.onlyTestingArgument`'s own doc
-    /// comment for the full account, including why this was previously
-    /// silently broken (missing `()`, not this target-doubling shape).
+    /// A `Test Case` node's `nodeIdentifier` is `<Suite>/<method>()` for XCTest and Swift Testing
+    /// alike. Swift Testing uses the suite *type* names (all of them when nested, never a `@Suite`
+    /// display name), gives a function outside any suite just `<method>()`, and a parameterized one
+    /// `<method>(label:)`. The target is not part of it (Swift Testing shapes captured on macOS).
     static func parseTestIdentifiers(_ data: Data) -> TestInventory {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let testNodes = root["testNodes"] as? [[String: Any]]

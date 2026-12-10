@@ -47,6 +47,44 @@ struct TestInventoryTests {
     }
 }
 
+@Suite("TestInventory: -only-testing selectors")
+struct TestInventorySelectorTests {
+    private let add = TestIdentifier(target: "AppTests", qualifiedName: "AddTests/testAdd")
+    private let carry = TestIdentifier(target: "AppTests", qualifiedName: "AddTests/testAddWithCarry")
+    private let sub = TestIdentifier(target: "AppTests", qualifiedName: "SubTests/testSub")
+    private let other = TestIdentifier(target: "UITests", qualifiedName: "AddTests/testAdd")
+
+    private func reconciled(_ selectors: [String]) -> TestInventory {
+        TestInventory.complete([add, carry, sub, other]).reconciled(withOnlyTestingSelectors: selectors)
+    }
+
+    @Test("Target, class and method selectors keep exactly what they select")
+    func selectorsScopeByPathComponent() {
+        #expect(reconciled([]) == .complete([add, carry, sub, other]))
+        #expect(reconciled(["AppTests"]) == .complete([add, carry, sub]))
+        #expect(reconciled(["AppTests/AddTests"]) == .complete([add, carry]))
+        #expect(reconciled(["AppTests/AddTests/testAdd"]) == .complete([add]))
+        #expect(reconciled(["AppTests/AddTests/testAdd()"]) == .complete([add]))
+        #expect(reconciled(["AppTests/SubTests", "UITests"]) == .complete([sub, other]))
+        #expect(reconciled(["AppTests/AddTests", "AppTests"]) == .complete([add, carry, sub]))
+    }
+
+    @Test("A selector that matches no test makes the inventory unknown and is named")
+    func unmatchedSelectorIsUnknown() {
+        // Components match whole: `Add` is not the class `AddTests`.
+        let inventory = reconciled(["AppTests/SubTests", "AppTests/Add"])
+        #expect(inventory == .unknown(.configuredTargetsMissing(["AppTests/Add"])))
+        #expect(inventory.unknownReason?.description.contains("AppTests/Add") == true)
+    }
+
+    @Test("An empty selector selects nothing, and an unknown inventory stays unknown")
+    func degenerateInputsStayUnknown() {
+        #expect(reconciled([""]) == .unknown(.configuredTargetsMissing([""])))
+        #expect(TestInventory.unknown(.noTests).reconciled(withOnlyTestingSelectors: ["AppTests"])
+            == .unknown(.noTests))
+    }
+}
+
 @Suite("XCTestInvocationService: fresh result bundle")
 struct FreshResultBundleTests {
     /// Fails `removeItem`, as a bundle that cannot be deleted would.
