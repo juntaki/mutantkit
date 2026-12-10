@@ -1,5 +1,3 @@
-import Foundation
-
 /// One build of a mutant whose compiler crash is being confirmed, as the verifier needs to see it: the command
 /// that ran (with its exit status and the sandbox it ran in), the hash of the mutated source it compiled, and
 /// the crash signature taken from that build's own output.

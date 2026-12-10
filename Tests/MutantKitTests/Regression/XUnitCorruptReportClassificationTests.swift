@@ -65,6 +65,18 @@ struct XUnitCorruptReportClassificationTests {
         #expect(outcome.status == .infrastructureFailure)
     }
 
+    /// A test process that ends early leaves its report unfinished (macOS) or without any suite (Linux).
+    @Test("exit 1 with only an unfinished report says no test is named, and which report was unreadable", arguments: [
+        "<testsuites><testsuite name=\"x\" tests=\"3\"", "<testsuites></testsuites>"
+    ])
+    func unfinishedReportAloneNamesNoTest(report: String) throws {
+        let outcome = try classify(exit: 1, ["report-swift-testing.xml": report])
+        #expect(outcome.status == .infrastructureFailure)
+        #expect(outcome.diagnosis.contains("names any test"), "\(outcome.diagnosis)")
+        #expect(outcome.diagnosis.contains("malformed xunit report report-swift-testing.xml"), "\(outcome.diagnosis)")
+        #expect(outcome.resultArtifactPath != nil)
+    }
+
     @Test("Control characters in a Swift Testing failure message do not lose the kill")
     func controlCharactersInFailureMessage() throws {
         // The shape Swift Testing writes: a raw control byte and a reference to another.

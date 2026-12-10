@@ -114,8 +114,13 @@ extension SwiftPackageMacOSAdapter {
         // failure recorded elsewhere, but not the kill a readable report records.
         if let defect = observation?.defect,
            result.exitCode == 0 || (result.exitCode == 1 && (summary?.failed ?? 0) == 0) {
+            // A process that ends early leaves its report unfinished, so an exit 1 whose reports name no
+            // test says that first and then which report could not be read.
+            let namesNoTest = result.exitCode == 1 && summary == nil && xctestReportRequested && xunitOutput != nil
             return untrustedReportResult(
-                "swift test exited \(result.exitCode), but \(defect). Not trusted as a pass or as an assertion kill.",
+                namesNoTest
+                    ? "\(noTestNamedDiagnosis) A report also could not be read, as when the test process ends early: \(defect)."
+                    : "swift test exited \(result.exitCode), but \(defect). Not trusted as a pass or as an assertion kill.",
                 command: command, xunitOutput: xunitOutput, cleanup: result
             )
         }
@@ -371,6 +376,11 @@ extension SwiftPackageMacOSAdapter {
         return exitOneWithoutXUnitRecord(summary: summary, command: command, cleanup: cleanup)
     }
 
+    private static let noTestNamedDiagnosis = """
+    swift test exited 1 (failure), but no readable XCTest or Swift Testing xunit report names any test, \
+    so no test is recorded as having caught this mutant. Not trusted as an assertion kill.
+    """
+
     /// Exit 1 with no xunit report naming any test, from a run that requested
     /// both frameworks' reports. Nothing structured records a failing test:
     /// the test process may have ended before either framework wrote its
@@ -386,11 +396,7 @@ extension SwiftPackageMacOSAdapter {
             summary: nil,
             command: command,
             resultArtifactPath: nil,
-            diagnosis: """
-            swift test exited 1 (failure), but neither its XCTest nor its Swift Testing xunit report \
-            names any test, so no test is recorded as having caught this mutant. Not trusted as an \
-            assertion kill.
-            """,
+            diagnosis: noTestNamedDiagnosis,
             cleanupVerified: cleanup.cleanupVerified, cleanupDiagnosis: cleanup.cleanupDiagnosis
         )
     }
