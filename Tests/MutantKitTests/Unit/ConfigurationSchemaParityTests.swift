@@ -123,6 +123,21 @@ struct ConfigurationSchemaParityTests {
         #expect(fileCanonical == embeddedCanonical)
     }
 
+    @Test("The documented coverageWorkers default names the formula and the open-file cap")
+    func documentedCoverageWorkersDefault() throws {
+        let documented = try String(
+            contentsOf: Acceptance.packageRoot.appendingPathComponent("docs/configuration.md"), encoding: .utf8
+        )
+        for text in [documented, ConfigurationJSONSchema.document] {
+            #expect(text.contains("active processors"))
+            #expect(text.contains("open-file limit"))
+        }
+        #expect(!documented.contains("the default is 1"))
+        let unset = ExecutionSettings()
+        #expect(unset.resolvedCoverageWorkerCount(cores: 1) == 1)
+        #expect(unset.resolvedCoverageWorkerCount(cores: 64) == 8)
+    }
+
     /// A schema whose root alone rejects unknown keys still lets an editor
     /// silently accept a typo'd nested key (e.g. `execution.workerz`) —
     /// exactly the gap a hosted, editor-facing schema exists to close. This
