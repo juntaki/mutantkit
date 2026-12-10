@@ -586,7 +586,7 @@ public enum ConfigurationJSONSchema {
             "cleanSubtreeCloning": { "type": "boolean" },
             "profileCoverageSkip": { "type": "boolean" },
             "coverageGranularity": { "enum": ["test", "suite"] },
-            "coverageWorkers": { "type": ["integer", "null"], "minimum": 1, "maximum": 256, "description": "Concurrent per-test coverage measurements, 1 to 256. Unset: half the host's processors, from one to eight." }
+            "coverageWorkers": { "type": ["integer", "null"], "minimum": 1, "maximum": 256, "description": "Concurrent per-test coverage measurements, 1 to 256. Unset: half the host's active processors, from one to eight. Set or unset, lowered when the open-file limit cannot carry it." }
           }
         },
         "timeouts": {

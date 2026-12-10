@@ -344,6 +344,28 @@ struct DocumentedVersionPinConsistencyTests {
         )
     }
 
+    @Test("Release notes, plugin manifests and the Japanese README name the declared release")
+    func releaseArtifactsMatchTheDeclaredRelease() throws {
+        let root = Self.repositoryRoot
+        func read(_ path: String) throws -> String {
+            try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+        }
+        let declared = try #require(Self.declaredLatestRelease(in: try read("README.md")))
+
+        let notes = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Release-Notes").path)
+        let newest = notes.filter { $0.hasSuffix(".md") }.map { String($0.dropLast(".md".count)) }
+            .max { $0.compare($1, options: .numeric) == .orderedAscending }
+        #expect(newest == declared, "the newest Release-Notes file and README's latest release disagree")
+
+        for manifest in [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"] {
+            let json = try JSONSerialization.jsonObject(with: Data(try read(manifest).utf8)) as? [String: Any]
+            #expect(json?["version"] as? String == String(declared.dropFirst()), "\(manifest) is stale")
+        }
+
+        let japanese = Self.versionReferences(in: try read("README.ja.md"), file: "README.ja.md")
+        #expect(!japanese.isEmpty && japanese.allSatisfy { $0.version == declared }, "README.ja.md is stale")
+    }
+
     // MARK: - The scanner itself is tested, not assumed
 
     @Test("The scan catches the exact shape of the bug it exists to prevent")

@@ -123,7 +123,10 @@ execution:
   # classified `noCoverage` from that map.
   selectCoveringTests: true
   # Swift packages (macOS) only. How many runs of the one-time per-test
-  # measurement above may be in flight at once (1 to 256); the default is 1. Each extra
+  # measurement above may be in flight at once (1 to 256). Unset, it is half the
+  # host's active processors, at least 1 and at most 8. Set or unset, the count is
+  # lowered when the open-file limit cannot carry it (about 44 descriptors per
+  # run, after 80 for mutantkit itself; the run says so on stderr). Each extra
   # run works on its own clone of the build products, so runs never share
   # coverage output, and the attribution has the same shape as the serial
   # one. Measured on the mutantkit package (3245 tests, 4 workers): 14m53s
