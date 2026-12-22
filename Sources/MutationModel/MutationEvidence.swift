@@ -275,9 +275,9 @@ public struct TestAttemptEvidence: Codable, Sendable, Hashable {
         status: String,
         summary: TestOutcomeSummary?,
         command: CommandRecord?,
-        resultArtifact: String?,
+        resultArtifact: String? = nil,
         resultArtifactDigest: String? = nil,
-        waveIndex: Int?
+        waveIndex: Int? = nil
     ) {
         self.selectedTests = selectedTests
         self.status = status
@@ -338,7 +338,8 @@ public struct MutationEvidence: Codable, Sendable, Hashable {
     /// an older record; never a claim that a confirmation happened.
     public let confirmationChain: [ConfirmationStep]
     /// Every test invocation this mutant went through before its final
-    /// verdict. Empty outside wave-based early kill — see
+    /// verdict, so a report can name the tests that ran. Empty only for a
+    /// mutant that never ran a test, or an older record — see
     /// `TestAttemptEvidence`.
     public let testAttempts: [TestAttemptEvidence]
 

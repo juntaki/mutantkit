@@ -148,8 +148,8 @@ public struct SarifReporter: Reporter {
             executionSuccessful: false,
             toolExecutionNotifications: [
                 SarifNotification(
-                    level: .error,
-                    message: SarifMultiformatMessage(text: "\(FailClosed.headline). \(FailClosed.explanation)")
+                    level: report.isInterruptionOnly ? .warning : .error,
+                    message: SarifMultiformatMessage(text: "\(FailClosed.headline(for: report)). \(FailClosed.explanation(for: report))")
                 )
             ]
         )

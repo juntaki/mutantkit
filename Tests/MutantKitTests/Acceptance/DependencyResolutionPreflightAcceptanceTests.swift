@@ -41,7 +41,7 @@ import Testing
     .enabled(if: Acceptance.isEnabled), .subprocessExclusive
 )
 struct DependencyResolutionPreflightAcceptanceTests {
-    private func stagePristinePackageWithRealDependency() throws -> URL {
+    static func stagePristinePackageWithRealDependency() throws -> URL {
         let directory = TestTemp.root
             .appendingPathComponent("mutantkit-dep-resolve-preflight-\(UUID().uuidString)")
         let sourcesDirectory = directory.appendingPathComponent("Sources/DepResolvePreflightFixture")
@@ -68,7 +68,7 @@ struct DependencyResolutionPreflightAcceptanceTests {
 
     @Test("retestKilledMutants: true resolves a pristine project's dependencies up front, writing Package.resolved into projectRoot")
     func preflightResolvesUpFrontForAPristineProject() async throws {
-        let projectDirectory = try stagePristinePackageWithRealDependency()
+        let projectDirectory = try Self.stagePristinePackageWithRealDependency()
         defer { try? FileManager.default.removeItem(at: projectDirectory) }
 
         let resolvedManifestPath = projectDirectory.appendingPathComponent("Package.resolved")
@@ -97,30 +97,6 @@ struct DependencyResolutionPreflightAcceptanceTests {
         #expect(
             resolvedContents.contains("swift-numerics"),
             "must be a genuine resolution of the real declared dependency, not an incidental empty file: \(resolvedContents)"
-        )
-    }
-
-    @Test("retestKilledMutants: false never resolves — a project with no confirmation retest in its future stays untouched")
-    func noPreflightWhenRetestKilledMutantsIsOff() async throws {
-        let projectDirectory = try stagePristinePackageWithRealDependency()
-        defer { try? FileManager.default.removeItem(at: projectDirectory) }
-
-        let resolvedManifestPath = projectDirectory.appendingPathComponent("Package.resolved")
-        let configuration = Configuration(execution: ExecutionSettings(retestKilledMutants: false))
-        let adapter = SwiftPackageMacOSAdapter(configuration: configuration)
-
-        try await RunCommand.resolveDependenciesForConfirmationRetestIfNeeded(
-            configuration, testAdapter: adapter,
-            context: ResolvedInvocationContext(
-                projectRoot: projectDirectory, projectPath: nil,
-                detection: ProjectDetection(kind: .swiftPackageMacOS, reason: "test", projectFile: nil),
-                scheme: nil, resolvedDestination: nil
-            )
-        )
-
-        #expect(
-            !FileManager.default.fileExists(atPath: resolvedManifestPath.path),
-            "must be a true no-op when nothing downstream could ever trigger a confirmation retest against projectRoot"
         )
     }
 }

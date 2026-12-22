@@ -74,7 +74,7 @@ public struct GitHubActionsReporter: Reporter {
         )
 
         for violation in report.integrity.violations {
-            var message = "\(FailClosed.headline): \(violation.kind.rawValue) — \(violation.detail)"
+            var message = "\(FailClosed.headline(for: report)): \(FailClosed.violationText(violation, in: report))"
             if let id = violation.mutationID {
                 message += " — run `mutantkit inspect \(id.rawValue)` for details."
             }
@@ -87,7 +87,7 @@ public struct GitHubActionsReporter: Reporter {
                 // file/line properties at all, unlike XcodeReporter, which
                 // has no equivalent "properties are optional" affordance and
                 // must fabricate a `1:1` anchor instead.
-                lines.append(command("error", file: nil, line: nil, column: nil, message: message))
+                lines.append(command(report.isInterruptionOnly ? "warning" : "error", file: nil, line: nil, column: nil, message: message))
             }
         }
         return lines

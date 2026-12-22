@@ -11,7 +11,7 @@ import Testing
 /// dependency declared. `Acceptance.simulatorEnabled` gates them exactly
 /// the way every other real-Xcode/simulator suite in this directory is
 /// gated, and the CI matrix entry that runs this suite explicitly declares
-/// `simulator: "1"` (see `ci.yml`'s `xcode-config-detector` fixture).
+/// `simulator: "1"` (see `ci.yml`'s `cli-commands` fixture).
 ///
 /// `selectDestination(from:)`'s pure selection logic and the XML-parsing
 /// tests stayed in the unit suite — they take a hand-built device list or

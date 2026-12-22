@@ -7,12 +7,11 @@ import SwiftCoreOperators
 import SwiftFrontend
 import Testing
 
-/// The real gate before `RelationalOperatorReplacementSchemataLowerer` can be
-/// promoted (`SchemataLowererRegistry.builtIn`): the exact same
-/// `MutationPoint`s, discovered once from one fixture, run to completion
-/// under both `MutationRunner` (isolated) and `SchemataMutationRunner`
-/// (schemata, invoked directly — the lowerer is not registered), and must
-/// agree on every mutation's outcome, scorability, and failing tests.
+/// The exact same `MutationPoint`s, discovered once from one fixture, run to
+/// completion under both `MutationRunner` (isolated) and
+/// `SchemataMutationRunner` (schemata, driven directly with
+/// `RelationalOperatorReplacementSchemataLowerer`), must agree on every
+/// mutation's outcome, scorability, and failing tests.
 ///
 /// Covers the operand shapes issue #3 and the lowerer's own eligibility
 /// rules both care about: `Int` (the ordinary case), `Decimal` (the real
@@ -186,10 +185,8 @@ struct RORSchemataIsolatedDifferentialAcceptanceTests {
         configuration: Configuration = Configuration(),
         policy: MutationVerdictVerifier.VerdictVerificationPolicy = defaultVerificationPolicy
     ) async throws -> [MutationResult] {
-        // Invoked directly, never through `SchemataLowererRegistry`: this
-        // lowerer is deliberately not registered there (the scoring gate
-        // this whole validation branch exists to eventually open), the
-        // same way its own unit/acceptance suites already exercise it.
+        // The lowerer is driven directly, so the chunks are exactly the
+        // groups built here rather than whatever chunk planning would pick.
         let lowerer = RelationalOperatorReplacementSchemataLowerer()
         let programs = try Self.nonOverlappingGroups(points).enumerated().map { index, group -> SchemataProgram in
             let chunk = SchemataChunk(
@@ -293,35 +290,21 @@ struct RORSchemataIsolatedDifferentialAcceptanceTests {
             }
         }
         #expect(disagreements.isEmpty, "\(disagreements.joined(separator: "\n"))")
-    }
 
-    /// The exact regression case, isolated from the rest of the fixture:
-    /// `Decimal`'s `>=` compiled through `Comparable`'s default
-    /// implementation is what `MachOCodeHash` v1 could not distinguish from
-    /// baseline (issue #3). Both backends must agree it is killed, by name,
-    /// not merely "some result was produced".
-    @Test("Both backends kill the Decimal >= boundary mutants — the real issue #3 shape")
-    func decimalBoundaryMutantsAreKilledByBothBackends() async throws {
-        let projectDirectory = try stagePackage()
-        defer { try? FileManager.default.removeItem(at: projectDirectory) }
-
-        let points = try discoverPoints().filter { $0.enclosingDeclaration.path.last == "decimalAtLeastTen(_:)" }
-        #expect(points.count == 2)
-
-        let scratch = try scratchDirectories()
-        defer {
-            try? FileManager.default.removeItem(at: scratch.isolated)
-            try? FileManager.default.removeItem(at: scratch.schemata)
-        }
-
-        let isolatedResults = try await runIsolated(projectDirectory: projectDirectory, points: points, scratchRoot: scratch.isolated)
-        let schemataResults = try await runSchemata(projectDirectory: projectDirectory, points: points, scratchRoot: scratch.schemata)
-
-        for result in isolatedResults {
-            #expect(result.outcome == .killedByAssertion, "isolated: \(result.point.originalText)->\(result.point.replacementText): \(result.diagnosis)")
-        }
-        for result in schemataResults {
-            #expect(result.outcome == .killedByAssertion, "schemata: \(result.point.originalText)->\(result.point.replacementText): \(result.diagnosis)")
+        // The exact regression case, named: `Decimal`'s `>=` compiled through
+        // `Comparable`'s default implementation is what `MachOCodeHash` v1
+        // could not distinguish from baseline (issue #3). Agreement alone would
+        // also hold if both backends let it survive, so both must kill it.
+        let decimalPoints = points.filter { $0.enclosingDeclaration.path.last == "decimalAtLeastTen(_:)" }
+        #expect(decimalPoints.count == 2)
+        for point in decimalPoints {
+            for (backend, results) in [("isolated", isolatedByID), ("schemata", schemataByID)] {
+                let result = try #require(results[point.id])
+                #expect(
+                    result.outcome == .killedByAssertion,
+                    "\(backend): \(point.originalText)->\(point.replacementText): \(result.diagnosis)"
+                )
+            }
         }
     }
 }

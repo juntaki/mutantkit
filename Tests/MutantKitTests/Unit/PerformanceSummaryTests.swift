@@ -276,4 +276,99 @@ struct PerformanceSummaryTests {
         #expect(other >= 0)
         #expect(other == 10)
     }
+
+    // MARK: - Per-mutant statistics
+
+    /// Skipped and no-coverage results never ran a test, so their durations
+    /// must not enter the per-mutant statistics; the median and p95 of an even
+    /// count interpolate between neighbours instead of picking one.
+    @Test("Per-mutant statistics cover only executed mutants and interpolate percentiles")
+    func perMutantStatisticsExcludeUnexecutedAndInterpolate() throws {
+        let outcomes: [(MutationOutcome, Double)] = [
+            (.survived, 1), (.survived, 2), (.survived, 3), (.survived, 10),
+            (.skipped, 100), (.noCoverage, 50)
+        ]
+        let points = try outcomes.indices.map { try makeAnchoredPoint(file: "Sources/Stat\($0).swift") }
+        let results = zip(points, outcomes).map { point, entry in
+            makeResult(point: point, outcome: entry.0, durationSeconds: entry.1)
+        }
+        let report = makeReport(plan: makePlan(mutations: points), results: results)
+
+        let summary = PerformanceSummary(report: report)
+
+        #expect(summary.executedMutants == 4)
+        #expect(summary.totalMutantSeconds == 16)
+        #expect(summary.averageMutantSeconds == 4)
+        #expect(summary.medianMutantSeconds == 2.5)
+        let p95 = try #require(summary.p95MutantSeconds)
+        #expect(abs(p95 - 8.95) < 1e-9)
+    }
+
+    /// A whole-number percentile position takes the exact-index branch rather
+    /// than interpolating.
+    @Test("Percentiles of a single executed mutant equal its duration")
+    func singleExecutedMutantPercentilesEqualItsDuration() throws {
+        let point = try makeAnchoredPoint()
+        let report = makeReport(
+            plan: makePlan(mutations: [point]),
+            results: [makeResult(point: point, outcome: .survived, durationSeconds: 6)]
+        )
+
+        let summary = PerformanceSummary(report: report)
+
+        #expect(summary.executedMutants == 1)
+        #expect(summary.medianMutantSeconds == 6)
+        #expect(summary.p95MutantSeconds == 6)
+        #expect(summary.averageMutantSeconds == 6)
+    }
+
+    @Test("Per-mutant statistics are unavailable when no mutant executed")
+    func perMutantStatisticsAreNilWithoutExecutedMutants() throws {
+        let point = try makeAnchoredPoint()
+        let report = makeReport(
+            plan: makePlan(mutations: [point]),
+            results: [makeResult(point: point, outcome: .noCoverage, durationSeconds: 7)]
+        )
+
+        let summary = PerformanceSummary(report: report)
+
+        #expect(summary.executedMutants == 0)
+        #expect(summary.averageMutantSeconds == nil)
+        #expect(summary.medianMutantSeconds == nil)
+        #expect(summary.p95MutantSeconds == nil)
+    }
+
+    @Test("Without fixed-cost timing the chunk-build figures are unavailable")
+    func chunkBuildFiguresAreNilWithoutFixedCostTiming() throws {
+        let point = try makeAnchoredPoint()
+        let report = makeReport(plan: makePlan(mutations: [point]), results: [makeResult(point: point, outcome: .survived)])
+
+        let summary = PerformanceSummary(report: report)
+
+        #expect(summary.chunkBuildCount == nil)
+        #expect(summary.chunkBuildSumSeconds == nil)
+        #expect(summary.chunkBuildWallSeconds == nil)
+    }
+
+    @Test("The text reporter prints batch counts as integers and n/a when unbatched")
+    func reporterPrintsBatchCounts() throws {
+        let points = try (0 ..< 2).map { try makeAnchoredPoint(file: "Sources/Rep\($0).swift") }
+        let plan = makePlan(mutations: points)
+        let results = points.map { makeResult(point: $0, outcome: .survived, testDurationSeconds: 5) }
+        let batched = RunReport(
+            planID: plan.planID, startedAt: Date(timeIntervalSince1970: 0),
+            finishedAt: Date(timeIntervalSince1970: 100), projectRoot: plan.projectRoot, toolchain: makeToolchain(),
+            baseline: makeBaseline(), ledger: makeLedger(results),
+            integrity: IntegrityChecker.check(plan: plan, ledger: makeLedger(results), baselinePassed: true),
+            batchExecution: BatchExecutionSummary(batchCount: 3, totalConfigurations: 7, batchDurations: [1, 2, 3])
+        )
+
+        let text = try PerformanceReporter().render(batched)
+        #expect(text.contains("batch count:           3\n"))
+        #expect(text.contains("total configurations:  7\n"))
+
+        let plain = try PerformanceReporter().render(makeReport(plan: plan, results: results))
+        #expect(plain.contains("batch count:           n/a\n"))
+        #expect(plain.contains("total configurations:  n/a\n"))
+    }
 }

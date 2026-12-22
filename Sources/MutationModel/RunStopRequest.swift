@@ -76,6 +76,16 @@ public final class RunStopRequest: @unchecked Sendable {
     }
 }
 
+public extension RunReport {
+    /// What a reader of a partial report is told to do next. The schemata strategy keeps no checkpoint: what
+    /// finished is in the report and nothing is saved for a later run.
+    var partialRunGuidance: String {
+        executionStrategy?.requested == .schemata
+            ? "Nothing is saved for resume; run the command again to start over."
+            : "Resume the run to finish it."
+    }
+}
+
 /// Recorded on a `RunReport` that covers only part of its plan because the run
 /// was interrupted. Its presence is the whole "this is partial" statement; the
 /// report's integrity record independently lists every unfinished mutant, so

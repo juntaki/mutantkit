@@ -1,7 +1,7 @@
 # Using MutantKit with coding agents
 
 MutantKit ships a ready-to-use skill file at
-[`skills/mutantkit/SKILL.md`](../skills/mutantkit/SKILL.md) — practical
+[`plugins/mutantkit/skills/mutantkit/SKILL.md`](../plugins/mutantkit/skills/mutantkit/SKILL.md) — practical
 operating knowledge for an agent driving the CLI: setup-first discipline,
 how to read `integrity` before trusting a score, how to tell a real
 survivor from an unkillable OS/hardware boundary, the suppression and
@@ -14,8 +14,8 @@ output every session.
 
 This repo is itself a self-hosted plugin marketplace
 ([`.claude-plugin/marketplace.json`](../.claude-plugin/marketplace.json)) for a
-single plugin ([`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json))
-that wraps the same `skills/mutantkit/SKILL.md` — no separate copy of the
+single plugin ([`plugins/mutantkit/.claude-plugin/plugin.json`](../plugins/mutantkit/.claude-plugin/plugin.json))
+that wraps the same `plugins/mutantkit/skills/mutantkit/SKILL.md` — no separate copy of the
 skill is maintained. Add the marketplace once, then install:
 
 ```bash
@@ -46,19 +46,19 @@ marketplace — e.g. a one-off personal copy, or a locally-edited variant:
 ```bash
 # personal — available in every project
 mkdir -p ~/.claude/skills/mutantkit
-cp skills/mutantkit/SKILL.md ~/.claude/skills/mutantkit/SKILL.md
+cp plugins/mutantkit/skills/mutantkit/SKILL.md ~/.claude/skills/mutantkit/SKILL.md
 
 # project-scoped — this repo only, commit it if the whole team should have it
 mkdir -p .claude/skills/mutantkit
-cp skills/mutantkit/SKILL.md .claude/skills/mutantkit/SKILL.md
+cp plugins/mutantkit/skills/mutantkit/SKILL.md .claude/skills/mutantkit/SKILL.md
 ```
 
 ## Codex — plugin (recommended)
 
 This repo is also a self-hosted Codex plugin marketplace
 ([`.agents/plugins/marketplace.json`](../.agents/plugins/marketplace.json)) for
-a single plugin ([`.codex-plugin/plugin.json`](../.codex-plugin/plugin.json))
-whose `skills` field points at the same `./skills/` directory used above, so
+a single plugin ([`plugins/mutantkit/.codex-plugin/plugin.json`](../plugins/mutantkit/.codex-plugin/plugin.json))
+whose `skills` field points at the same `plugins/mutantkit/skills/` directory used above, so
 there is still only one copy of `SKILL.md`. Add the marketplace once, then
 install:
 
@@ -84,9 +84,9 @@ contents in directly, or keep it as a separate file and reference it:
 
 ```bash
 mkdir -p .codex   # if you keep project-local Codex config here
-cat skills/mutantkit/SKILL.md >> AGENTS.md
+cat plugins/mutantkit/skills/mutantkit/SKILL.md >> AGENTS.md
 # or, to keep it separate and just point Codex at it:
-echo "See skills/mutantkit/SKILL.md for MutantKit usage." >> AGENTS.md
+echo "See plugins/mutantkit/skills/mutantkit/SKILL.md for MutantKit usage." >> AGENTS.md
 ```
 
 The file itself has no Claude- or Codex-specific syntax beyond the YAML

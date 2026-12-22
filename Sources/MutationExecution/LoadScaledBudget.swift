@@ -2,7 +2,7 @@ import Foundation
 
 /// A wall-clock budget grown with host load: the one rule behind every
 /// load-scaled deadline (the post-SIGKILL process-table re-check and the
-/// read-only Xcode tools).
+/// read-only Xcode tools, including the simulator listings).
 ///
 /// On an oversubscribed machine a tool or the kernel's own teardown finishes
 /// later than on an idle one, so a fixed budget kills healthy work. The budget

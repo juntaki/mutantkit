@@ -155,6 +155,38 @@ struct ConsoleReporterTests {
         #expect(mixedOutput.contains("operatorDisabled: 1"))
     }
 
+    /// A whitespace-only line is invisible noise in terminals and logs. The
+    /// Integrity breakdown used to print one when nothing was skipped.
+    @Test("No section prints a whitespace-only line")
+    func noWhitespaceOnlyLines() throws {
+        let killed = try makeAnchoredPoint(file: "Sources/A.swift")
+        let survived = try makeAnchoredPoint(file: "Sources/B.swift")
+        let skipped = try makeAnchoredPoint(file: "Sources/C.swift")
+        let unskipped = makeReport(
+            plan: makePlan(mutations: [killed, survived]),
+            results: [
+                makeResult(point: killed, outcome: .killedByAssertion),
+                makeResult(point: survived, outcome: .survived)
+            ]
+        )
+        let mixed = makeReport(
+            plan: makePlan(
+                mutations: [killed],
+                skipped: [
+                    SkippedMutation(id: skipped.id, file: skipped.file, reason: .budgetExceeded),
+                    SkippedMutation(id: survived.id, file: survived.file, reason: .operatorDisabled)
+                ]
+            ),
+            results: [makeResult(point: killed, outcome: .killedByAssertion)]
+        )
+        for report in [unskipped, mixed] {
+            let output = try ConsoleReporter(colorEnabled: false).render(report)
+            let offending = output.split(separator: "\n", omittingEmptySubsequences: false)
+                .filter { !$0.isEmpty && $0.allSatisfy(\.isWhitespace) }
+            #expect(offending.isEmpty, "whitespace-only lines: \(offending.map { "\"\($0)\"" })")
+        }
+    }
+
     @Test("An empty run is still a valid report")
     func emptyRunIsRendered() throws {
         let plan = makePlan(mutations: [])

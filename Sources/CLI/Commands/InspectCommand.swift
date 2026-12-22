@@ -38,7 +38,7 @@ struct InspectCommand: AsyncParsableCommand {
 
     func run() async throws {
         let root = common.resolvedProjectRoot
-        let loadedPlan = try MutationPlan.decode(from: Data(contentsOf: URL(fileURLWithPath: plan)))
+        let loadedPlan = try PlanFile.load(path: plan)
         let id = MutationID(rawValue: mutationID)
 
         guard let point = loadedPlan.mutations.first(where: { $0.id == id }) else {
@@ -268,11 +268,12 @@ extension InspectCommand {
             if let detail = skip.detail { print("  detail: \(detail)") }
             return
         }
+        let message = MissingMutationMessage.text(id: id, plan: loadedPlan, planPath: plan, reportPath: report)
         if json {
-            try JSONOutput.emit(ErrorJSON(error: "No mutation \(id) in \(plan)."))
+            try JSONOutput.emit(ErrorJSON(error: message))
         } else {
             // v0.5 Stable Contracts: diagnostics go to stderr, not stdout.
-            StderrDiagnostics.note("No mutation \(id) in \(plan).")
+            StderrDiagnostics.note(message)
         }
         throw ExitCode(MutantKitExit.operationalError)
     }
@@ -297,13 +298,15 @@ extension InspectCommand {
             guard let loaded = try InspectReportBinding.load(at: reportURL, explicit: report != nil) else { return nil }
             return try InspectReportBinding.bind(report: loaded, plan: loadedPlan, point: point)
         } catch let failure as InspectReportBinding.Failure {
+            var message = failure.description
+            if case .planMismatch = failure {
+                // The ids above mean nothing to a reader; say which two files disagree.
+                message += " Report: \(reportURL.path); plan: \(plan)."
+            }
             if json {
-                try JSONOutput.emitError(
-                    code: failure.code, message: failure.description,
-                    remedy: failure.remedy
-                )
+                try JSONOutput.emitError(code: failure.code, message: message, remedy: failure.remedy)
             } else {
-                StderrDiagnostics.note("\(failure.description)")
+                StderrDiagnostics.note(message)
             }
             throw ExitCode(MutantKitExit.operationalError)
         }

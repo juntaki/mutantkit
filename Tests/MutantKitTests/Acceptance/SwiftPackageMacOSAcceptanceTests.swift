@@ -158,19 +158,39 @@ struct SwiftPackageMacOSAcceptanceTests {
 
     /// "Hash differs → activated" only means something if "hash differs" never
     /// happens on its own. Three independent sandboxes, same unmutated source,
-    /// same configuration — if the toolchain embedded anything sandbox-specific
+    /// same build settings — if the toolchain embedded anything sandbox-specific
     /// (a timestamp, an absolute path of different length, a UUID unrelated to
     /// code), this is where it would show up as a false "activated" on every
     /// mutant, silently, since a real mutation always changes the hash too and
     /// the two causes are indistinguishable from a single run.
+    ///
+    /// The first sandbox is the shared run's own baseline, so the hash the
+    /// pipeline reports is one of the three; the other two only build the
+    /// baseline, which is all this claim reads.
     @Test("Building the same source three times in separate sandboxes yields the same hash")
-    func baselineHashIsRepeatableAcrossSandboxes() throws {
-        let hashes = try (0 ..< 3).map { _ -> String in
-            let run = try Acceptance.planAndRun(fixture: "SwiftPackageMacOS", configuration: Self.configuration)
-            defer { run.cleanUp() }
-            return try #require(run.report.baseline.buildProductHash, "baseline hash missing")
+    func baselineHashIsRepeatableAcrossSandboxes() async throws {
+        var hashes = [try #require(try run().report.baseline.buildProductHash, "baseline hash missing")]
+        for _ in 0 ..< 2 {
+            hashes.append(try await Self.baselineHashInFreshSandbox())
         }
         #expect(Set(hashes).count == 1, "\(hashes)")
+    }
+
+    /// The sandbox sits where `run` puts its own, under a staged copy named
+    /// like the shared run's: the hash is path-independent only across sandbox
+    /// paths of the same length.
+    private static func baselineHashInFreshSandbox() async throws -> String {
+        let staged = try Acceptance.stageFixture("SwiftPackageMacOS")
+        defer { try? FileManager.default.removeItem(at: staged) }
+        // Spelled as the `mutantkit` process derives its project root from its working directory.
+        let directory = URL(fileURLWithPath: try #require(CanonicalPath.resolve(staged.path))).standardizedFileURL
+        let workspaces = try WorkspaceManager(
+            projectRoot: directory, scratchRoot: directory.appendingPathComponent(".mutantkit/sandboxes")
+        )
+        let sandbox = try await workspaces.createSandbox(id: "baseline")
+        let adapter = SwiftPackageMacOSAdapter(configuration: Configuration())
+        let baseline = try await adapter.buildBaseline(in: sandbox.workspaceRoot)
+        return try #require(baseline.productHash, "baseline hash missing")
     }
 
     /// `verify` is the cheap pre-flight that catches a stale plan before an hour of

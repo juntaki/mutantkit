@@ -114,7 +114,7 @@ struct SchemataConfirmationBindingTests {
     @Test("a confirmation that never launched needs no proof and earns no scorable verdict", arguments: scorable)
     func launchFailure(status: TestRunStatus, kind: ConfirmationObservation.Kind) throws {
         let result = try outcome(status, [confirmation(kind, .infrastructureFailure)])
-        #expect(result == (kind == .timeout ? .infrastructureFailure : .flaky))
+        #expect(result == .infrastructureFailure)
         #expect(!result.isScorable)
     }
 }

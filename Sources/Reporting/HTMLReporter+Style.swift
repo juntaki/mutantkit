@@ -34,12 +34,15 @@ extension HTMLReporter {
     .score .formula, .detail { color: var(--muted); margin: 0.15rem 0; font-size: 0.85rem; }
     .fail-closed { border: 2px solid var(--bad); }
     .fail-closed h2 { color: var(--bad); }
+    .partial { border: 2px solid var(--warn); }
+    .partial h2 { color: var(--warn); }
     .badge {
       font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
       padding: 0.15rem 0.45rem; border-radius: 5px; vertical-align: 0.15em;
     }
     .badge.ok { background: var(--ok); color: #fff; }
     .badge.bad { background: var(--bad); color: #fff; }
+    .badge.warn { background: var(--warn); color: #fff; }
     table { border-collapse: collapse; width: 100%; }
     td, th { text-align: left; padding: 0.3rem 0.5rem; border-bottom: 1px solid var(--line); }
     th { color: var(--muted); font-weight: 500; }
@@ -48,6 +51,7 @@ extension HTMLReporter {
     .outcomes tr.bad td:first-child { color: var(--bad); }
     .violations li { margin-bottom: 0.5rem; }
     .violations strong { color: var(--bad); }
+    .not-run li { margin-bottom: 0.5rem; }
     .excluded { border-left: 3px solid var(--warn); }
     .survivor { border-left: 3px solid var(--bad); }
     .meta-line { margin: 0.3rem 0 0.6rem; }

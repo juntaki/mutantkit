@@ -102,7 +102,12 @@ extension SchemataMutationRunner {
             let slot = SchemataBuildSlot(lease: lease, pool: context.buildSandboxes)
             do {
                 let sandbox = try await session.workspaces.createSandbox(id: lease.id)
-                if lease.isWarm { try await session.workspaces.discardRunResidue(in: sandbox) }
+                if lease.isWarm {
+                    // The pool only reuses a slot whose post-build state was recorded; without it nothing can be vouched for.
+                    guard let recorded = lease.recordedBuildState else { throw SchemataBuildSlotError.warmSlotWithoutRecord }
+                    try await session.workspaces.discardRunResidue(in: sandbox)
+                    try await session.workspaces.pruneBuildState(in: sandbox, keeping: recorded)
+                }
                 return (slot, sandbox)
             } catch {
                 await release(slot, tainted: true)
@@ -249,7 +254,10 @@ extension SchemataMutationRunner {
         let chunkBuildStart = GateTimingRecorder.shared.now()
         do {
             artifact = try await build.buildSchemataChunk(loweredSources: program.loweredSources, in: sandbox)
-            await GateTimingRecorder.shared.record("chunk.build", chunkID: program.chunkID, start: chunkBuildStart)
+            await GateTimingRecorder.shared.record(
+                FixedCostTiming.chunkBuildSpan, chunkID: program.chunkID,
+                target: embeddedEntries.first(where: \.isEmbedded)?.target, start: chunkBuildStart
+            )
             // Receipt resolution launches resolver processes, so a chunk
             // build that tripped the run-level abort stops here as an
             // infrastructure failure.
@@ -354,6 +362,12 @@ extension SchemataMutationRunner {
                 for: Array(uniqueRequestsByUnit.values), artifact: artifact, in: sandbox, context: receiptContext
             )
             await GateTimingRecorder.shared.record("chunk.receipt", chunkID: program.chunkID, start: receiptStart)
+            // What the build state holds before any test ran in it: the next chunk's reuse prunes what is not here.
+            do {
+                await slot.pool.recordBuildState(slot.lease, try await session.workspaces.recordBuildState(in: container))
+            } catch {
+                await slot.pool.taint(slot.lease)
+            }
             return .ready(ChunkExecutionState(container: container, artifact: artifact, receipt: receipt, buildSlot: slot))
         } catch {
             return .failed(
@@ -461,6 +475,21 @@ extension SchemataMutationRunner {
         confirmations: [ConfirmationObservation] = [],
         infrastructureFailureDiagnosis: String? = nil
     ) -> VerifiedMutationRecord {
+        finalizeObserved(
+            point: point, sourceApplication: sourceApplication, build: build, test: test, confirmations: confirmations,
+            infrastructureFailureDiagnosis: infrastructureFailureDiagnosis
+        ).record
+    }
+
+    /// `finalize`, also returning the observations the record was verified from, for the result cache.
+    func finalizeObserved(
+        point: MutationPoint,
+        sourceApplication: SourceApplicationOutcome? = nil,
+        build: BuildObservation? = nil,
+        test: SingleTestObservation? = nil,
+        confirmations: [ConfirmationObservation] = [],
+        infrastructureFailureDiagnosis: String? = nil
+    ) -> (record: VerifiedMutationRecord, observations: MutationObservations) {
         let ref = PlannedMutationRef.forPoint(point, planID: planID, workUnitID: workUnitID)
         let observations = MutationObservations(
             plannedMutation: ref,
@@ -477,7 +506,7 @@ extension SchemataMutationRunner {
             RunContainmentMonitor.current?.observe(unverified)
         }
         archive(observations)
-        return MutationVerdictVerifier.verify(observations, policy: session.policy)
+        return (MutationVerdictVerifier.verify(observations, policy: session.policy), observations)
     }
 
     /// Writes `observations` to the run's evidence archive, when one was

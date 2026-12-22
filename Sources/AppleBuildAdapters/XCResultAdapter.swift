@@ -220,7 +220,7 @@ public struct XCResultAdapter: Sendable {
             return Outcome(
                 status: .passed,
                 summary: outcomeSummary,
-                diagnosis: "All \(summary.passedTests) of \(summary.totalTestCount) tests passed."
+                diagnosis: summary.passDiagnosis
             )
         case "Failed":
             // The bundle says failed but names no failing test: the run died outside
@@ -497,7 +497,7 @@ extension XCResultAdapter {
             // The device's own count is real — `xcresulttool` reports it
             // directly per configuration — but this configuration's own
             // nodes in the tree name no failing test. Confirmed against a
-            // real batch of complexity `XcodeBatchTestingAcceptanceTests`'s
+            // real batch of complexity `XcodeWaveEarlyKillAcceptanceTests`'s
             // tiny fixture never approaches: a configuration can fail for a
             // reason that produces no test-identifier at all (the same
             // "test runner failed to install or launch" shape

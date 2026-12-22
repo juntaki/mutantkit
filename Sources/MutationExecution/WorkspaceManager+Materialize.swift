@@ -191,6 +191,59 @@ extension WorkspaceManager {
         }
     }
 
+    /// The build-state directories (at the project root and at the package root) a build writes and a reused sandbox
+    /// keeps: the part of a sandbox in which tests can leave files SwiftPM and Xcode do not track.
+    static let buildStateRoots = [".build", "DerivedData", "Build", ".mutantkit"]
+
+    /// Every path under the sandbox's build-state directories, relative to the sandbox root. Taken right after a
+    /// chunk's build and receipt, it is what the build state consists of before any test ran in the sandbox.
+    /// Symbolic links are listed, not followed.
+    public func recordBuildState(in sandbox: Sandbox) throws -> Set<String> {
+        var listing: Set<String> = []
+        for relative in buildStateRelativeRoots() {
+            let directory = sandbox.workspaceRoot.appendingPathComponent(relative)
+            guard try existingType(at: directory) == .typeDirectory else { continue }
+            listing.insert(relative)
+            let names: [String]
+            do {
+                names = try fileManager.subpathsOfDirectory(atPath: directory.path)
+            } catch {
+                throw WorkspaceError.unreadable(path: directory.path, underlying: error.localizedDescription)
+            }
+            for name in names { listing.insert(relative + "/" + name) }
+        }
+        return listing
+    }
+
+    /// Removes whatever a previous chunk's tests left in a reused sandbox's build-state directories: every path that
+    /// is not in `recorded` (the listing taken after that chunk's build). Build output the next build regenerates
+    /// is recorded when that build finishes, so only what a test wrote since is removed.
+    public func pruneBuildState(in sandbox: Sandbox, keeping recorded: Set<String>) throws {
+        for relative in buildStateRelativeRoots() {
+            let directory = sandbox.workspaceRoot.appendingPathComponent(relative)
+            guard try existingType(at: directory) != nil else { continue }
+            guard recorded.contains(relative) else { try removeIfPresent(directory); continue }
+            // A test that replaced the directory with a link or a file leaves nothing a build may write through.
+            guard try existingType(at: directory) == .typeDirectory else { try removeIfPresent(directory); continue }
+            let names: [String]
+            do {
+                names = try fileManager.subpathsOfDirectory(atPath: directory.path)
+            } catch {
+                throw WorkspaceError.unreadable(path: directory.path, underlying: error.localizedDescription)
+            }
+            // Parents come before their children; `removeIfPresent` of a parent already removed the child.
+            for name in names where !recorded.contains(relative + "/" + name) {
+                try removeIfPresent(directory.appendingPathComponent(name))
+            }
+        }
+    }
+
+    private func buildStateRelativeRoots() -> [String] {
+        var roots = Self.buildStateRoots
+        if !packageRelativePath.isEmpty { roots += Self.buildStateRoots.map { packagePath($0) } }
+        return roots
+    }
+
     func existingType(at url: URL) throws -> FileAttributeType? {
         guard (try? fileManager.destinationOfSymbolicLink(atPath: url.path)) == nil else { return .typeSymbolicLink }
         return (try? fileManager.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType

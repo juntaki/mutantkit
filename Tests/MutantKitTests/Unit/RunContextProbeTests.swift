@@ -1,5 +1,6 @@
 @testable import CLI
 import Foundation
+import MutationExecution
 import MutationModel
 import XCTest
 
@@ -60,6 +61,61 @@ final class RunContextProbeTests: XCTestCase {
 
         let after = try await RunContextProbe.worktreeContentState(in: repo)
         XCTAssertEqual(before, after, "tool-owned output must not enter the digest")
+    }
+
+    // MARK: - untracked paths the sandbox copy omits
+
+    func testUntrackedBuildOutputDoesNotChangeDigestWithoutGitignore() async throws {
+        let (repo, before) = try await committedBaseline()
+        defer { try? FileManager.default.removeItem(at: repo) }
+
+        // What the run's own `swift package describe` / `resolve` leave in a root without a `.gitignore`.
+        try write("{}", at: makeParent(repo, ".build").appendingPathComponent("workspace-state.json"))
+        try write("x", at: makeParent(repo, "DerivedData/Logs").appendingPathComponent("a.txt"))
+        try write("log\n", at: repo.appendingPathComponent("run.log"))
+        for _ in 0 ..< 3 {
+            let after = try await RunContextProbe.worktreeContentState(in: repo)
+            XCTAssertEqual(before, after, "untracked output the sandbox never copies must not enter the digest")
+        }
+    }
+
+    func testUntrackedNestedRepoUnderBuildAndNestedProjectRootAreSkipped() async throws {
+        let repo = try makeGitRepo()
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let project = repo.appendingPathComponent("pkg")
+        try write("let x = 1\n", at: project.appendingPathComponent("Sources/App/Foo.swift"))
+        try git(["add", "."], in: repo)
+        try git(["commit", "-m", "baseline"], in: repo)
+        let before = try await RunContextProbe.worktreeContentState(in: project)
+
+        // A resolved dependency checkout is an untracked nested repository (`?? dir/`).
+        let checkout = try makeParent(project, ".build/checkouts/dep")
+        try write("x", at: checkout.appendingPathComponent("a.swift"))
+        try git(["init", "-q"], in: checkout)
+        let after = try await RunContextProbe.worktreeContentState(in: project)
+        XCTAssertEqual(before, after)
+    }
+
+    func testTrackedBuildOutputStillEntersDigest() async throws {
+        let (repo, before) = try await committedBaseline()
+        defer { try? FileManager.default.removeItem(at: repo) }
+
+        try write("1", at: makeParent(repo, ".build").appendingPathComponent("tracked.txt"))
+        try git(["add", "-f", ".build/tracked.txt"], in: repo)
+        let one = try await RunContextProbe.worktreeContentState(in: repo)
+        XCTAssertNotEqual(before, one)
+        try write("2", at: repo.appendingPathComponent(".build/tracked.txt"))
+        let two = try await RunContextProbe.worktreeContentState(in: repo)
+        XCTAssertNotEqual(one, two, "a tracked file below an excluded root is kept (conservative)")
+    }
+
+    func testCopyOmitsMatchesTheSandboxRule() {
+        XCTAssertTrue(WorkspaceManager.copyOmits(relativePath: ".build/x/y"))
+        XCTAssertTrue(WorkspaceManager.copyOmits(relativePath: "Carthage/Build/a"))
+        XCTAssertTrue(WorkspaceManager.copyOmits(relativePath: "Sub/DerivedData/a"))
+        XCTAssertTrue(WorkspaceManager.copyOmits(relativePath: "run.log"))
+        XCTAssertFalse(WorkspaceManager.copyOmits(relativePath: "Sources/App/Foo.swift"))
+        XCTAssertFalse(WorkspaceManager.copyOmits(relativePath: ".buildx/a"))
     }
 
     // MARK: - worktreeContentState must still move on real changes
@@ -201,6 +257,40 @@ final class RunContextProbeTests: XCTestCase {
             oneWorkerDigest, fourWorkerDigest,
             "a coverage-cache entry must be shared across runs that differ only in execution.workers"
         )
+    }
+
+    /// `execution.coverageWorkers` (configured or lowered by the open-file
+    /// budget) is parallelism only, like `workers`: both purposes must share
+    /// one digest across it. Other execution settings must still move it.
+    func testCoverageWorkersDoesNotAffectDigestButOtherExecutionDoes() async throws {
+        let (repo, _) = try await committedBaseline()
+        defer { try? FileManager.default.removeItem(at: repo) }
+
+        func digest(
+            _ purpose: String,
+            scope: RunContextProbe.IdentityScope = .wholeConfiguration,
+            _ edit: (inout Configuration) -> Void
+        ) async throws -> String {
+            var configuration = Configuration()
+            edit(&configuration)
+            return try await RunContextProbe.computeContextDigest(
+                inputState: .forProject(repo), configuration: configuration, toolchain: makeToolchain(),
+                purpose: purpose, identityScope: scope
+            )
+        }
+        for (purpose, scope) in [
+            ("coverageProfileCache", RunContextProbe.IdentityScope.coverageAttribution),
+            ("resultCache", .wholeConfiguration)
+        ] {
+            let base = try await digest(purpose, scope: scope) { _ in }
+            let two = try await digest(purpose, scope: scope) { $0.execution.coverageWorkers = 2 }
+            let eight = try await digest(purpose, scope: scope) { $0.execution.coverageWorkers = 8 }
+            XCTAssertEqual(two, eight, purpose)
+            XCTAssertEqual(base, two, purpose)
+        }
+        let base = try await digest("resultCache") { _ in }
+        let other = try await digest("resultCache") { $0.timeouts.baselineSeconds = 777 }
+        XCTAssertNotEqual(base, other, "a verdict-relevant setting must still move the digest")
     }
 
     // MARK: - P4 cache-soundness gap 2: build SDK / destination runtime identity

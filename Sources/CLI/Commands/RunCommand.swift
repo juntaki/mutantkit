@@ -73,11 +73,12 @@ struct RunCommand: AsyncParsableCommand {
 
     private func runInContainmentScope() async throws {
         let root = common.resolvedProjectRoot
+        try validateOptionCombinations()
         var settings = try loadedSettings(projectRoot: root)
 
         try ConfigurationPreflight.run(settings, projectRoot: root)
 
-        settings.reports = try Self.resolvedFinalReports(configured: settings.reports, report: report, alsoReport: alsoReport)
+        settings.reports = try finalReports(configured: settings.reports)
 
         let planURL = URL(fileURLWithPath: plan)
         guard FileManager.default.fileExists(atPath: planURL.path) else {
@@ -85,7 +86,7 @@ struct RunCommand: AsyncParsableCommand {
             StderrDiagnostics.note("No plan at \(planURL.path). Run `mutantkit plan` first.")
             throw ExitCode(MutantKitExit.operationalError)
         }
-        let suppliedPlan = try MutationPlan.decode(from: Data(contentsOf: planURL))
+        let suppliedPlan = try PlanFile.load(path: planURL.path)
 
         let runDirectory = root.appendingPathComponent(".mutantkit")
 
@@ -129,6 +130,7 @@ struct RunCommand: AsyncParsableCommand {
         if let statusLine = await ExecutionProfileSupport.resolveProfile(
             settings: &settings, plan: loadedPlan, resolution: resolution
         ) { print(statusLine) }
+        Self.capWorkersToMutantCount(&settings, mutantCount: loadedPlan.mutations.count)
 
         // After the lock, not before: this run's own lock file is on disk by
         // now, so `runLockFilesPresent` counting one is "as expected, solo,"
@@ -372,11 +374,11 @@ struct RunCommand: AsyncParsableCommand {
             plan: loadedPlan, configuration: settings.resolved, projectRoot: root,
             adapter: resolution.adapter, testAdapter: testAdapter, toolchain: toolchain, priorityStore: runnerPriorityStore,
             coverageCache: coverageCache, coverageCacheKey: coverageCacheKey, evidenceArchive: evidenceArchive,
-            artifactsRoot: artifacts
+            artifactsRoot: artifacts, stop: stop, resultCache: resultCache, resultCacheDigest: resultCacheDigest
         )
         let isolatedOptions = HybridExecutionEngine.IsolatedRunOptions(
             checkpoints: checkpoints, resultCache: resultCache, resultCacheDigest: resultCacheDigest,
-            priorityStore: runnerPriorityStore, progress: progress, stop: stop
+            priorityStore: runnerPriorityStore, progress: progress
         )
         let executed = try await Self.withInterruptHandling(stop: stop, hasGracefulStage: strategy == .isolated) {
             try await Self.execute(
@@ -388,6 +390,7 @@ struct RunCommand: AsyncParsableCommand {
         await progress.finish()
         let sealedReport = Self.sealEvidenceArchive(evidenceArchive, in: executed, retention: settings.resolved.evidence)
             .recordingRuntimeConfigurationHash(runtimeIdentity)
+            .recordingFixedCostTiming(FixedCostTiming(spans: await GateTimingRecorder.shared.snapshot()))
         let report = Self.pruneResultArtifacts(
             in: artifacts, plan: loadedPlan, keep: settings.resolved.evidence?.keep, report: sealedReport
         )
@@ -415,7 +418,8 @@ struct RunCommand: AsyncParsableCommand {
         // any mutant has a result), say how to resume, and exit with a code of
         // its own. No history entry — a partial run is not a data point.
         if let summary = Self.interruptionSummary(
-            report: report, stop: stop, checkpointURL: checkpointURL, arguments: CommandLine.arguments
+            report: report, stop: stop, checkpointURL: checkpointURL, checkpointed: settings.execution.strategy == .isolated,
+            arguments: CommandLine.arguments
         ) {
             if report.interruption != nil { try emit(report, settings: settings, runDirectory: runDirectory) }
             print(summary)

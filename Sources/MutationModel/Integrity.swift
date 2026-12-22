@@ -210,6 +210,7 @@ public enum IntegrityChecker {
         plan: MutationPlan,
         ledger: ResultLedger<MutationResult>,
         baselinePassed: Bool,
+        baselineDiagnosis: String? = nil,
         interruptedBy interruption: RunInterruption? = nil
     ) -> IntegrityReport {
         var violations = validatePlan(plan)
@@ -217,7 +218,8 @@ public enum IntegrityChecker {
         if !baselinePassed {
             violations.append(IntegrityViolation(
                 kind: .baselineMismatch,
-                detail: "The unmutated baseline did not pass. No mutant outcome can be trusted against it."
+                detail: baselineDiagnosis
+                    ?? "The unmutated baseline did not pass. No mutant outcome can be trusted against it."
             ))
         }
 
@@ -247,7 +249,10 @@ public enum IntegrityChecker {
         // Invariant: planned = classified + skipped. A planned mutation that
         // silently vanished is exactly the failure mode we refuse to tolerate.
         let unfinished = plannedIDs.subtracting(resultIDs).sorted()
-        if let interruption, !unfinished.isEmpty {
+        if !baselinePassed, ledger.mutationIDs.isEmpty {
+            // A red baseline stops the run before any mutant is attempted; the
+            // baselineMismatch above is the one violation that says why nothing ran.
+        } else if let interruption, !unfinished.isEmpty {
             // One line instead of one per mutant. Still a violation, so the
             // score stays withheld and the partial report cannot pass as complete.
             violations.append(IntegrityViolation(

@@ -277,6 +277,46 @@ struct SchemataMutationRunnerEntryLanesTests {
         #expect(outcome.isolatedFallbacks.isEmpty)
     }
 
+    /// Hands the run task to a hook that fires inside the adapter, so a test can cancel the run at an exact entry.
+    private final class RunTaskBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var task: Task<SchemataMutationRunner.Outcome, Error>?
+        func set(_ task: Task<SchemataMutationRunner.Outcome, Error>) { lock.withLock { self.task = task } }
+        func cancel() { lock.withLock { task }?.cancel() }
+    }
+
+    /// Runs `f` and cancels the run task as entry 0 starts; returns the tokens whose runs were ever spawned.
+    private func tokensSpawnedAfterCancellingAtFirstEntry(_ f: Fixture, workers: Int) async throws -> Set<SchemataSelectorToken> {
+        let box = RunTaskBox()
+        f.adapter.beforeNextRun[f.token(0)] = { box.cancel() }
+        let task = Task { try await self.run(f, workers: workers) }
+        box.set(task)
+        _ = try? await task.value
+        return Set(f.adapter.workspacesSeenByToken.keys)
+    }
+
+    @Test("entries still queued in lanes are not dispatched once the run is cancelled", .enabled(if: Self.volumeClones))
+    func cancelledRunDispatchesNoMoreEntriesInLanes() async throws {
+        let f = try fixture(count: 4)
+        for index in 0 ..< 4 { f.adapter.delayNanosecondsBeforeRun[f.token(index)] = 50_000_000 }
+
+        let spawned = try await tokensSpawnedAfterCancellingAtFirstEntry(f, workers: 2)
+
+        #expect(spawned.contains(f.token(0)))
+        #expect(!spawned.contains(f.token(2)))
+        #expect(!spawned.contains(f.token(3)))
+    }
+
+    @Test("a cancelled serial chunk dispatches no further entry")
+    func cancelledRunDispatchesNoMoreEntriesSerially() async throws {
+        let f = try fixture(count: 4)
+
+        let spawned = try await tokensSpawnedAfterCancellingAtFirstEntry(f, workers: 1)
+
+        #expect(spawned.contains(f.token(0)))
+        #expect(spawned.subtracting([f.token(0)]).isEmpty)
+    }
+
     @Test("a lock leaves reads working and is undone on unlock")
     func lockThenUnlock() throws {
         let root = Self.makeTempDir("lock")

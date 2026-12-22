@@ -47,6 +47,10 @@ struct NextCommand: ParsableCommand {
             throw ExitCode(MutantKitExit.operationalError)
         }
 
+        try OptionRules.enforce(asJSON: json, [OptionRules.ignored(
+            "--format", wasGiven: format != nil, noEffectBecause: json, reason: "with --json",
+            remedy: "Drop --format for JSON output, or drop --json."
+        )])
         let runReport = try RunReport.load(path: report, json: json)
         let next = NextFixRecommendation.build(from: runReport)
 

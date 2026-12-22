@@ -4,7 +4,6 @@ import Yams
 
 enum ConfigurationError: Error, CustomStringConvertible {
     case notFound(searched: [String])
-    case unreadable(path: String, underlying: String)
     case malformed(path: String, underlying: String)
     case unsupportedVersion(path: String, found: Int, expected: Int)
     /// A key the published schema does not declare (a typo, a removed setting,
@@ -28,8 +27,6 @@ enum ConfigurationError: Error, CustomStringConvertible {
             \(searched.map { "  \($0)" }.joined(separator: "\n"))
             Run `mutantkit init` to create one, or `mutantkit doctor` to check the environment first.
             """
-        case let .unreadable(path, underlying):
-            "Could not read \(path): \(underlying)"
         case let .malformed(path, underlying):
             "\(path) is not valid configuration: \(underlying)"
         case let .unsupportedVersion(path, found, expected):
@@ -83,12 +80,10 @@ enum ConfigurationLoader {
     ) throws -> Configuration {
         let url = try locate(explicitPath: explicitPath, projectRoot: projectRoot)
 
-        let data: Data
-        do {
-            data = try Data(contentsOf: url)
-        } catch {
-            throw ConfigurationError.unreadable(path: url.path, underlying: error.localizedDescription)
-        }
+        let data = try UserFile.data(
+            at: url.path, role: "configuration",
+            remedy: "Run `mutantkit init` to create a mutantkit.yml, or pass --config <path to one>."
+        )
 
         return try resolve(decode(data, sourceDescription: url.path), environment: environment)
     }

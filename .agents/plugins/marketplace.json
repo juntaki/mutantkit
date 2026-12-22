@@ -8,7 +8,7 @@
       "name": "mutantkit",
       "source": {
         "source": "local",
-        "path": "./"
+        "path": "./plugins/mutantkit"
       },
       "policy": {
         "installation": "AVAILABLE",

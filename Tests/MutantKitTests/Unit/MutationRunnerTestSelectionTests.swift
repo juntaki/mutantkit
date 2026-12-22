@@ -2,6 +2,7 @@ import Foundation
 import MutationExecution
 import MutationModel
 import MutationPlanner
+import Reporting
 import SwiftFrontend
 import Testing
 
@@ -49,6 +50,7 @@ struct MutationRunnerTestSelectionTests {
         failingTestOverride: String? = nil,
         baselineDurations: [String: Double]? = nil,
         earlyAbortSelectedTests: Bool = false,
+        wrapInPrioritizingAdapter: Bool = false,
         mutantSequence: [TestRunStatus]
     ) async throws -> (RunReport, ScriptedSelectiveTestAdapter) {
         try writeSingleMutantProject()
@@ -84,11 +86,40 @@ struct MutationRunnerTestSelectionTests {
             configuration: configuration,
             projectRoot: root,
             build: StubBuildAdapter(),
-            test: adapter,
+            test: wrapInPrioritizingAdapter
+                ? PrioritizingTestAdapter(
+                    base: adapter,
+                    priorityStore: TestPriorityStore(url: scratchRoot.appendingPathComponent("priority.json"))
+                )
+                : adapter,
             workspaces: workspaces
         )
         let report = try await runner.run()
         return (report, adapter)
+    }
+
+    @Test("A survivor of a narrowed run reaches the survivor report with the tests it ran, not `unknown`")
+    func survivorReportNamesTheNarrowedTests() async throws {
+        let (report, _) = try await run(
+            selectCoveringTests: true, attribution: .some([addTest]), mutantSequence: [.passed]
+        )
+
+        #expect(report.results.first?.outcome == .survived)
+        let actionability = SurvivorActionabilityReport.build(from: report)
+        let cluster = try #require(actionability.groups.first?.clusters.first)
+        #expect(cluster.reason == .coveredButNotCaught(testScope: .narrowed([addTest.onlyTestingArgument])))
+    }
+
+    @Test("An early-abort survivor records one attempt per test it ran, not a further one for the whole selection")
+    func earlyAbortSurvivorRecordsOneAttemptPerTest() async throws {
+        let (report, _) = try await run(
+            selectCoveringTests: true, attribution: .some([addTest]),
+            earlyAbortSelectedTests: true, wrapInPrioritizingAdapter: true, mutantSequence: [.passed]
+        )
+
+        #expect(report.results.first?.outcome == .survived)
+        let attempts = try #require(report.results.first?.evidence?.testAttempts)
+        #expect(attempts.map(\.selectedTests) == [[addTest.onlyTestingArgument]])
     }
 
     @Test("selectCoveringTests on, attribution known: the mutant runs only against the attributed tests")

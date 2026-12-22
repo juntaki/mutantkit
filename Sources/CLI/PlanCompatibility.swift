@@ -59,8 +59,11 @@ enum PlanCompatibilityValidator {
 
         do {
             // `run` applies its mutant limit to the plan itself, so a plan made
-            // under any of `otherMaxMutants` needs no re-planning either.
-            let matches = try ([configuration.execution.budget.maxMutants] + otherMaxMutants).contains { maxMutants in
+            // under any of `otherMaxMutants`, or under its own recorded
+            // `--max-mutants`, needs no re-planning either.
+            var limits = [configuration.execution.budget.maxMutants] + otherMaxMutants
+            if let recorded = plan.maxMutantsOverride { limits.append(recorded) }
+            let matches = try limits.contains { maxMutants in
                 var candidate = configuration
                 candidate.execution.budget.maxMutants = maxMutants
                 return try candidate.planningHash == plan.planningHash

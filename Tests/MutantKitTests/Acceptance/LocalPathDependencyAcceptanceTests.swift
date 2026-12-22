@@ -100,6 +100,13 @@ struct LocalPathDependencyAcceptanceTests {
 
     // MARK: - The reported case
 
+    /// One default-configuration run, read by both tests that need one.
+    private static let plainRun = Result {
+        let (staged, core) = try stageCore()
+        defer { try? FileManager.default.removeItem(at: staged) }
+        return try planAndRun(in: core)
+    }
+
     @Test("dry-run builds and tests the unmutated project with its sibling dependencies")
     func dryRunSucceeds() throws {
         let (staged, core) = try Self.stageCore()
@@ -114,10 +121,7 @@ struct LocalPathDependencyAcceptanceTests {
 
     @Test("run gives every mutant a real outcome, including through the transitive sibling")
     func runSucceeds() throws {
-        let (staged, core) = try Self.stageCore()
-        defer { try? FileManager.default.removeItem(at: staged) }
-
-        try Self.expectRealOutcomes(Self.planAndRun(in: core))
+        try Self.expectRealOutcomes(Self.plainRun.get())
     }
 
     /// The confirmation retest runs in the real project location, where the
@@ -125,12 +129,10 @@ struct LocalPathDependencyAcceptanceTests {
     /// would surface as one it could not confirm.
     @Test("With retestKilledMutants on, every kill is confirmed and the killed set is unchanged")
     func confirmationRetestIsConsistent() throws {
-        let (plainStaged, plainCore) = try Self.stageCore()
-        defer { try? FileManager.default.removeItem(at: plainStaged) }
         let (retestStaged, retestCore) = try Self.stageCore(configuration: Self.configuration(retestKilledMutants: true))
         defer { try? FileManager.default.removeItem(at: retestStaged) }
 
-        let plain = try Self.planAndRun(in: plainCore)
+        let plain = try Self.plainRun.get()
         let retest = try Self.planAndRun(in: retestCore)
 
         let plainReport = try #require(plain.report, "no report was written: \(plain.run.output)")

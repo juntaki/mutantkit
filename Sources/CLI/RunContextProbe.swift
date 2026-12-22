@@ -98,7 +98,25 @@ enum RunContextProbe {
             throw RunContextProbeError.incompleteToolchainIdentity
         }
 
-        let components = [
+        let components = try checkpointComponents(
+            inputState: inputState, configuration: configuration, toolchain: toolchain,
+            workUnitID: workUnitID, executionVersion: executionVersion
+        )
+
+        return RunContextFingerprint(value: ContentHash.of(components.joined(separator: "\u{1F}")))
+    }
+
+    /// The named parts the checkpoint fingerprint hashes, one `name=value`
+    /// entry each. The fingerprint is their digest; a later run compares
+    /// them part by part to say what changed (`CheckpointInputsRecord`).
+    static func checkpointComponents(
+        inputState: RunInputState,
+        configuration: Configuration,
+        toolchain: ToolchainFingerprint,
+        workUnitID: String,
+        executionVersion: Int = ExecutionImplementationVersion.current
+    ) throws -> [String] {
+        return [
             "workUnitID=\(workUnitID)",
             "configurationHash=\(try configuration.configurationHash)",
             "swiftVersion=\(toolchain.swiftVersion)",
@@ -108,8 +126,6 @@ enum RunContextProbe {
             "destinationRuntimeIdentity=\(toolchain.destinationRuntimeIdentity ?? "unknown")"
         ] + ProducerIdentity(release: toolchain, executionVersion: executionVersion).components
             + inputState.identityComponents
-
-        return RunContextFingerprint(value: ContentHash.of(components.joined(separator: "\u{1F}")))
     }
 
     /// Which MutantKit implementation produced a persisted artifact: the one
@@ -139,7 +155,7 @@ enum RunContextProbe {
     /// `computeContextDigest`'s "Identity scope" section for why this is
     /// not one answer for both caches.
     enum IdentityScope {
-        /// Everything (bar `execution.workers`, and `qualityGate`, which
+        /// Everything (bar the worker counts, and `qualityGate`, which
         /// `configurationHash` zeroes itself). The conservative default: a
         /// setting added later is folded in without anyone having to
         /// remember to, and an input that turns out not to matter costs only
@@ -247,7 +263,9 @@ enum RunContextProbe {
     /// implements is a claim this build cannot check. Bumping the shared
     /// marker rather than each `purpose` tag is exact — the change is to the
     /// scheme both purposes share, not to what makes either one's payload
-    /// trustworthy.
+    /// trustworthy. Leaving `execution.workers`/`coverageWorkers` out of
+    /// `configurationHash` only widens which entries are equal, so existing
+    /// `v4` entries stay valid and need no bump.
     ///
     /// What the run's inputs are is versioned separately, inside
     /// `inputState` (`RunInputState.closureVersion`); the checkpoint
@@ -283,18 +301,10 @@ enum RunContextProbe {
             throw RunContextProbeError.incompleteToolchainIdentity
         }
 
-        // `execution.workers` bounds chunk/mutant-level *parallelism* only —
-        // it has no bearing on what a baseline build produces, what per-test
-        // coverage attribution measures, or what any single mutant's own
-        // build/test outcome is (both purposes this digest serves). Zeroed
-        // out here, mirroring `Configuration.configurationHash`'s own
-        // `qualityGate` zeroing, so a coverage-cache or result-cache entry
-        // written by a `workers: 1` run is still served to an otherwise-
-        // identical run configured with `workers: 4` (or left unset) —
-        // `resolvedWorkerCount()` picks a different fan-out either way, but
-        // measures/produces the identical thing.
+        // `execution.workers` and `execution.coverageWorkers` bound parallelism
+        // only; `Configuration.configurationHash` leaves both out, so a cache
+        // entry written under one worker count is served to any other.
         var scopedConfiguration = configuration
-        scopedConfiguration.execution.workers = nil
         identityScope.narrow(&scopedConfiguration)
 
         let components = [
@@ -362,12 +372,21 @@ enum RunContextProbe {
     /// reaching this digest. Apart from such files, equal digests imply
     /// equal bytes for every file the build and the tests can reach.
     ///
-    /// The excluded-from-sandbox roots (`.build`, `DerivedData`, `Pods`, …)
-    /// are deliberately **not** subtracted here even though subtracting them
-    /// would also be sound. `WorkspaceManager.init` lets a caller override
-    /// `excludes`, so subtracting the default list would silently couple this
-    /// digest to a value that is not guaranteed to be the one in force.
-    /// Keeping them is conservative, and conservative costs only hit rate.
+    /// ## Untracked paths the sandbox copy omits
+    ///
+    /// An *untracked* path that `WorkspaceManager.defaultExcludes` omits from the copy (`.build`,
+    /// `DerivedData`, `Pods`, `*.log`, …) is not hashed. The run's own SwiftPM calls (`package describe`,
+    /// `dump-package`, `resolve`) create `.build/` in the project root, so in a project whose `.gitignore`
+    /// does not name it, that directory is untracked, non-ignored, and used to enter the digest: the
+    /// first run changed what the second run hashed, and both caches missed for good.
+    ///
+    /// Sound because: (1) the only manager a run builds (`LocalPackageLayout.workspaceManager`) passes no
+    /// `excludes`, so `defaultExcludes` is the list in force, and `WorkspaceManager.copyOmits` is the very
+    /// rule its walk applies; (2) a path the copy omits is not in any sandbox, so no build, test or
+    /// verdict can read it; (3) only untracked paths are subtracted, so a tracked file below such a root
+    /// still enters the digest (conservative; it also draws a warning). If a caller ever passes other
+    /// excludes to the manager, this subtraction must follow it. `RunInputState` also folds in the sandbox
+    /// input closure digest, taken over exactly what the copy walk carries, as an independent second layer.
     ///
     /// Tool-owned output (`.mutantkit/`, `.mutare/`) *is* stripped: the
     /// digest must not depend on its own output. A run creates its run lock,
@@ -414,6 +433,7 @@ enum RunContextProbe {
         }
 
         var paths = Set<String>()
+        var untrackedPaths = Set<String>()
         // A path in a merge conflict is listed once per stage; the set
         // collapses those, and the worktree file is hashed either way.
         for path in tracked.split(separator: "\0", omittingEmptySubsequences: true) {
@@ -424,20 +444,46 @@ enum RunContextProbe {
             // tracked path, modified or not, already came from `ls-files`.
             guard entry.hasPrefix("?? ") else { continue }
             paths.insert(String(entry.dropFirst(3)))
+            untrackedPaths.insert(String(entry.dropFirst(3)))
         }
+        // A tracked path is never "untracked": `ls-files` wins.
+        untrackedPaths.subtract(tracked.split(separator: "\0", omittingEmptySubsequences: true).map(String.init))
 
         let toolOwnedPrefix = projectRelativePrefix(of: root, within: toplevel)
         var entries: [String] = []
         entries.reserveCapacity(paths.count)
+        var buildStatePaths: [String] = []
         for path in paths.sorted() where !isToolOwned(repositoryRelativePath: path, projectPrefix: toolOwnedPrefix)
             && !isExcluded(repositoryRelativePath: path, projectPrefix: toolOwnedPrefix, excluded: excluded) {
+            if let projectRelative = projectRelativePath(path, projectPrefix: toolOwnedPrefix),
+               WorkspaceManager.copyOmits(relativePath: projectRelative) {
+                if untrackedPaths.contains(path) { continue }
+                if buildStatePaths.count < 3, isBuildStatePath(projectRelative) { buildStatePaths.append(projectRelative) }
+            }
             let identity = try contentIdentity(
                 of: toplevel.appendingPathComponent(path), path: path, gitlinkOID: gitlinkOIDs[path]
             )
             entries.append("\(path)=\(identity)")
         }
 
+        if !buildStatePaths.isEmpty {
+            StderrDiagnostics.note(
+                "Warning: build output is tracked by git and is part of the cache key "
+                    + "(\(buildStatePaths.joined(separator: ", "))). It changes whenever you build, so the result and "
+                    + "coverage caches will miss. Remove it from git and add it to .gitignore."
+            )
+        }
         return entries.joined(separator: "\u{1F}")
+    }
+
+    private static func projectRelativePath(_ path: String, projectPrefix: String?) -> String? {
+        guard let projectPrefix else { return nil }
+        if projectPrefix.isEmpty { return path }
+        return path.hasPrefix(projectPrefix) ? String(path.dropFirst(projectPrefix.count)) : nil
+    }
+
+    private static func isBuildStatePath(_ path: String) -> Bool {
+        path.split(separator: "/").contains { [".build", "DerivedData"].contains(String($0)) }
     }
 
     /// Where the project root sits inside its repository, as a

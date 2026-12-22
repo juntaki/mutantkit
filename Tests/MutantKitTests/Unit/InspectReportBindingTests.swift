@@ -104,6 +104,28 @@ struct InspectReportBindingTests {
         expectMismatch(fixture.report(configurationHash: "other-configuration"), fixture, field: "configuration hash")
     }
 
+    @Test("shown() hands over the toolchain only together with a bound result")
+    func shownWithholdsToolchainWithoutResult() throws {
+        let fixture = try makeFixture()
+        let report = fixture.matched
+
+        let withResult = InspectReportBinding.shown(.bound(report: report, result: fixture.result))
+        #expect(withResult.result != nil)
+        #expect(withResult.toolchain == report.toolchain)
+        #expect(withResult.notVerifiable == nil)
+
+        let withoutResult = InspectReportBinding.shown(.bound(report: report, result: nil))
+        #expect(withoutResult.result == nil)
+        #expect(withoutResult.toolchain == nil)
+
+        let withheld = InspectReportBinding.shown(.notVerifiable(reason: "legacy report"))
+        #expect(withheld.notVerifiable == "legacy report")
+        #expect(withheld.result == nil && withheld.toolchain == nil)
+
+        let none = InspectReportBinding.shown(nil)
+        #expect(none.result == nil && none.toolchain == nil && none.notVerifiable == nil)
+    }
+
     @Test("A result whose point content differs from the plan's point with the same ID is refused")
     func differentPointContentRefused() throws {
         let fixture = try makeFixture()

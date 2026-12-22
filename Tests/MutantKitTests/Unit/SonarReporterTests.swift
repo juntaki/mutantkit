@@ -178,6 +178,42 @@ struct SonarReporterTests {
 
     // MARK: - Helpers
 
+    /// The payload is diffed and re-imported by CI, so its array order must be a
+    /// pure function of content: rules by id, issues by file, then line, then rule.
+    @Test("Rules are sorted by id and issues by file then line, whatever order the survivors arrive in")
+    func payloadArraysAreSorted() throws {
+        let source = """
+        struct Example {
+            func a() -> Bool { return true }
+            func b() -> Bool { return false }
+            func c(_ x: Int) -> Bool { return x < 3 }
+        }
+        """
+        let bools = try discover(source, path: "Sources/B.swift", using: Operators.boolLiteral)
+        let relational = try discover(source, path: "Sources/A.swift", using: Operators.relational)
+        #expect(bools.count == 2)
+        let lateBool = try #require(bools.max { $0.line < $1.line })
+        let earlyBool = try #require(bools.min { $0.line < $1.line })
+        let rel = try #require(relational.first)
+        // Deliberately the reverse of the expected order.
+        let points = [lateBool, earlyBool, rel]
+        let report = makeReport(
+            plan: makePlan(mutations: points),
+            results: points.map { makeResult(point: $0, outcome: .survived) }
+        )
+
+        let payload = try Self.renderAndDecode(report)
+
+        #expect(payload.rules.count == 2)
+        #expect(payload.rules.map(\.id) == payload.rules.map(\.id).sorted())
+        let locations = payload.issues.map { "\($0.primaryLocation.filePath):\($0.primaryLocation.textRange.startLine)" }
+        #expect(locations == [
+            "Sources/A.swift:\(rel.line)",
+            "Sources/B.swift:\(earlyBool.line)",
+            "Sources/B.swift:\(lateBool.line)"
+        ])
+    }
+
     private static func renderAndDecode(_ report: RunReport) throws -> SonarPayload {
         let json = try SonarReporter().render(report)
         return try MutationPlan.decoder().decode(SonarPayload.self, from: Data(json.utf8))

@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "mutantkit",
-      "source": "./",
+      "source": "./plugins/mutantkit",
       "displayName": "MutantKit",
       "description": "Mutation testing for Swift and Apple-platform projects: plan, run, and gate CI on real test-suite strength rather than line coverage.",
       "homepage": "https://github.com/juntaki/mutantkit",

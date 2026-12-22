@@ -64,6 +64,8 @@ extension SchemataMutationRunner {
         /// an `.isolatedFallback(reason: .buildReceiptUnavailable)` when the
         /// rebuild succeeded but its own receipt could not be resolved.
         func rebuild(protecting remainingEntries: [SchemataPlanEntry], from current: ChunkExecutionState) async -> ChunkExecutionState? {
+            // A cancelled run takes no further entry and confirms nothing, so a rebuild would protect nothing.
+            if Task.isCancelled { return nil }
             switch await rebuildChunkState(program: program, entries: remainingEntries, state: current) {
             case let .failed(failureOutcomes, buildFailureEvent, infrastructureFallbackEvent):
                 results.append(contentsOf: failureOutcomes)
@@ -85,6 +87,8 @@ extension SchemataMutationRunner {
 
         var index = 0
         while index < embeddedEntries.count {
+            // A cancelled run starts no further entry (see `LaneLedger.take`).
+            if Task.isCancelled { return currentResult() }
             let entry = embeddedEntries[index]
 
             let primaryOutcome = await primaryOutcomeOrPrefetched(
@@ -170,6 +174,8 @@ extension SchemataMutationRunner {
             return SettledEntry(outcome: outcome, rawTimedOut: primaryTimedOut, verifiedTimeout: false, state: state)
 
         case let .needsConfirmation(handoff):
+            // A cancelled run confirms nothing: the entry is dropped, and the run would be killed at once.
+            if Task.isCancelled { return nil }
             var state = state
             if handoff.primaryTimedOut {
                 guard let contained = await containBeforeConfirmation(state) else { return nil }
@@ -204,14 +210,16 @@ extension SchemataMutationRunner {
             let confirmedEvidence = handoff.evidence.addingRunnerConfirmations(
                 for: handoff.requirement, buildCommand: state.artifact.command, confirmingRun: confirmation.run
             )
-            let record = finalize(
+            let finalized = finalizeObserved(
                 point: handoff.point, sourceApplication: .applied(confirmedEvidence),
                 build: handoff.buildObservation, test: handoff.testObservation, confirmations: [confirmation]
             )
+            let record = finalized.record
             let outcome = EntryRunOutcome.verified(TargetRecord(
                 targetIdentity: handoff.targetIdentity, record: record,
                 durationSeconds: Date().timeIntervalSince(handoff.startedAt),
-                testDurationSeconds: Date().timeIntervalSince(handoff.testStartedAt)
+                testDurationSeconds: Date().timeIntervalSince(handoff.testStartedAt),
+                observations: finalized.observations
             ))
             return SettledEntry(
                 outcome: outcome, rawTimedOut: rawTimedOut, verifiedTimeout: record.outcome == .verifiedTimeout, state: state

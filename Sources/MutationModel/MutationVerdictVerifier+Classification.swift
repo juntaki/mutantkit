@@ -72,7 +72,7 @@ extension MutationVerdictVerifier {
         applicationEvidence: MutationApplicationEvidence?,
         coverage: CoverageObservation?
     ) -> Classification {
-        let passed = run.summary.map { "All \($0.total) tests passed" } ?? "The tests passed"
+        let passed = run.summary.map { "\($0.passingPhrase.prefix(1).uppercased())\($0.passingPhrase.dropFirst())" } ?? "The tests passed"
 
         switch applicationEvidence {
         case let .schemata(observation)?:

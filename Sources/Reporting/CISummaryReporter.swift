@@ -21,7 +21,7 @@ public struct CISummaryReporter: Reporter {
             out.append(
                 "> [!WARNING]\n> **Partial result** — interrupted by \(interruption.cause) after "
                     + "\(interruption.completedMutants) of \(interruption.plannedMutants) mutants. "
-                    + "Not a trustworthy measurement; resume the run to finish it."
+                    + "Not a trustworthy measurement. \(report.partialRunGuidance)"
             )
         }
 
@@ -44,6 +44,11 @@ public struct CISummaryReporter: Reporter {
         // Fail-closed: no number, no zero, no "0%" that a reader would skim past
         // as a bad-but-real result. The refusal is the headline.
         guard let score = report.score else {
+            // An interrupted run is already stated by the partial-result banner above; this
+            // block then only restates that there is no score, without calling for fixes.
+            if report.isInterruptionOnly {
+                return "> **\(FailClosed.headline(for: report))**\n>\n> \(FailClosed.explanation(for: report))"
+            }
             var lines = [
                 "> [!CAUTION]",
                 "> **\(FailClosed.headline)**",

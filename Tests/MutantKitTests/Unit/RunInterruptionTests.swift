@@ -4,6 +4,7 @@ import Foundation
 @testable import MutationModel
 import MutationPlanner
 import os
+import Reporting
 import SwiftFrontend
 import Testing
 
@@ -104,6 +105,47 @@ struct RunInterruptionTests {
         #expect(try await checkpoints.completedIDs(plan: plan).isEmpty, "a cut-short mutant must be re-run on resume")
     }
 
+    @Test("Finalize collects results in memory, and nothing finalized after a forced stop")
+    func finalizeCollectsOnlyBeforeForce() async throws {
+        let plan = try await makePlan()
+        let stop = RunStopRequest()
+        let assembler = MutationEvidenceAssembler(
+            plan: plan, policy: .permissive, checkpoints: nil, artifactStore: nil, resultCache: nil, resultCacheDigest: nil,
+            progress: nil, operationalIssues: OperationalIssueLog(), stop: stop
+        )
+        let points = Array(plan.mutations.prefix(3))
+
+        for point in points.prefix(2) {
+            _ = await assembler.finalize(point: point, infrastructureFailureDiagnosis: "scripted", durationSeconds: 0)
+        }
+        stop.request(signal: "SIGINT")
+        stop.request(signal: "SIGINT")
+        _ = await assembler.finalize(point: points[2], infrastructureFailureDiagnosis: "scripted", durationSeconds: 0)
+
+        let finished = await assembler.finished.all()
+        #expect(finished.map(\.id) == points.prefix(2).map(\.id).sorted())
+        #expect(stop.wasDiscarded(points[2].id))
+    }
+
+    @Test("Finalize collects nothing once the run is aborting")
+    func finalizeCollectsNothingAfterAbort() async throws {
+        let plan = try await makePlan()
+        let assembler = MutationEvidenceAssembler(
+            plan: plan, policy: .permissive, checkpoints: nil, artifactStore: nil, resultCache: nil, resultCacheDigest: nil,
+            progress: nil, operationalIssues: OperationalIssueLog()
+        )
+        let monitor = RunContainmentMonitor()
+        monitor.recordUnverifiedCleanup("scripted")
+
+        await RunContainmentMonitor.$current.withValue(monitor) {
+            _ = await assembler.finalize(
+                point: plan.mutations[0], infrastructureFailureDiagnosis: "scripted", durationSeconds: 0
+            )
+        }
+
+        #expect(await assembler.finished.all().isEmpty)
+    }
+
     @Test("A forced stop raised inside runBatch does not throw out of the batched path: the batches that ran stay recorded")
     func forcedStopInsideBatchedEvaluateKeepsRealBatchFigures() async throws {
         let plan = try await makePlan()
@@ -200,7 +242,8 @@ struct RunInterruptionTests {
         let events = LockedLog()
         let stop = RunStopRequest()
         let handler = RunSignalHandler(
-            stop: stop, onForce: { events.add("force") }, onAbort: { events.add("abort") }, log: { events.add($0) }
+            stop: stop, onForce: { events.add("force") }, onAbort: { events.add("abort") }, log: { events.add($0) },
+            now: SteppingClock.pastWindow
         )
 
         handler.handle(signalName: "SIGHUP")
@@ -246,18 +289,58 @@ struct RunInterruptionTests {
         ).run()
 
         let summary = try #require(RunCommand.interruptionSummary(
-            report: report, stop: stop, checkpointURL: checkpointURL, arguments: ["mutantkit", "run"]
+            report: report, stop: stop, checkpointURL: checkpointURL, checkpointed: true, arguments: ["mutantkit", "run"]
         ))
         #expect(summary.contains("PARTIAL"))
         #expect(summary.contains(checkpointURL.path))
         #expect(summary.contains("Resume with: mutantkit run"))
+        // An isolated partial report still tells its reader to resume.
+        #expect(try ConsoleReporter(colorEnabled: false).render(report).contains("Resume the run to finish it."))
 
         let unsaved = try #require(RunCommand.interruptionSummary(
             report: report, stop: stop,
-            checkpointURL: root.appendingPathComponent("checkpoint-x-unfingerprinted.jsonl"), arguments: ["mutantkit", "run"]
+            checkpointURL: root.appendingPathComponent("checkpoint-x-unfingerprinted.jsonl"), checkpointed: true,
+            arguments: ["mutantkit", "run"]
         ))
         #expect(!unsaved.contains("Resume with"))
-        #expect(RunCommand.interruptionSummary(report: report, stop: nil, checkpointURL: checkpointURL, arguments: []) == nil)
+        #expect(RunCommand.interruptionSummary(
+            report: report, stop: nil, checkpointURL: checkpointURL, checkpointed: true, arguments: []
+        ) == nil)
+    }
+
+    @Test("The interrupt hint states when resuming works")
+    func interruptionHintStatesTheResumeCondition() async throws {
+        let plan = try await makePlan()
+        let stop = RunStopRequest()
+        let report = try await makeRunner(
+            plan: plan, adapter: InterruptingTestAdapter(onFirstMutant: { stop.request(signal: "SIGTERM") }),
+            checkpoints: CheckpointStore(url: checkpointURL, policy: .permissive), stop: stop
+        ).run()
+
+        let summary = try #require(RunCommand.interruptionSummary(
+            report: report, stop: stop, checkpointURL: checkpointURL, checkpointed: true, arguments: ["mutantkit", "run"]
+        ))
+        #expect(summary.contains("Resuming needs the same project files (untracked ones included"))
+    }
+
+    @Test("A run without a checkpoint says its finished mutants are in the report and promises no resume")
+    func uncheckpointedSummaryPromisesNoResume() async throws {
+        let plan = try await makePlan()
+        let stop = RunStopRequest()
+        let report = try await makeRunner(
+            plan: plan, adapter: InterruptingTestAdapter(onFirstMutant: { stop.request(signal: "SIGTERM") }),
+            checkpoints: CheckpointStore(url: checkpointURL, policy: .permissive), stop: stop
+        ).run()
+
+        let summary = try #require(RunCommand.interruptionSummary(
+            report: report, stop: stop, checkpointURL: checkpointURL, checkpointed: false, arguments: ["mutantkit", "run"]
+        ))
+        #expect(summary.contains("PARTIAL"))
+        #expect(summary.contains("SIGTERM"))
+        #expect(summary.contains("in this report; nothing is saved for resume"))
+        #expect(!summary.contains("Resume with"))
+        #expect(!summary.contains(checkpointURL.path))
+        #expect(!summary.contains("checkpoint"))
     }
 
     @Test("The interruption marker survives a JSON round trip, and reports without it still decode")
@@ -422,5 +505,13 @@ private actor BatchPassingAdapter: BatchTestable {
             command: CommandRecord(executable: "swift", arguments: ["test"], workingDirectory: "/t"),
             resultArtifactPath: nil, diagnosis: "scripted pass"
         )
+    }
+}
+
+/// A clock that moves past `RunSignalHandler.repeatWindow` on every read, so consecutive signals are separate requests.
+enum SteppingClock {
+    static var pastWindow: @Sendable () -> TimeInterval {
+        let ticks = OSAllocatedUnfairLock(initialState: 0.0)
+        return { ticks.withLock { $0 += RunSignalHandler.repeatWindow + 1; return $0 } }
     }
 }

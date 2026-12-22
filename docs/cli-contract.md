@@ -16,7 +16,7 @@ everywhere rather than improvised per command:
 | `1` | `operationalError` | The tool could not do its job: bad config, unreadable plan, no project found, bad CLI input. |
 | `2` | `integrityFailure` | The run happened but its own invariants did not reconcile, so no score was produced. Kept distinct from `operationalError` because the difference matters to whoever reads the CI log — this is "the evidence doesn't add up," not "the tool crashed." |
 | `3` | `survivorsFound` | Mutants survived and the caller asked for that to fail the build (e.g. `run --fail-on-survivors`). |
-| `4` | `qualityGateFailure` | A trusted report missed an explicit CI mutation-quality threshold (`mutantkit gate`). |
+| `4` | `qualityGateFailure` | A trusted report missed an explicit CI mutation-quality threshold (`mutantkit gate`). `gate` with no threshold configured at all is not this: it checks nothing, so it exits `1` and names the flags and `qualityGate` keys to set. |
 | `5` | `notFullyVerified` | `mutantkit trust` found no mismatch but could not verify every required check (typically because the plan the report names was not found, or because the report's results were verified by an older verifier version than the current one), so it does not call the report trustworthy. Distinct from `2`, which means a check failed. |
 | `6` | `qualificationFailed` | `run --require-schemata` asked for a valid schemata measurement and the run did not deliver one: schemata was not requested, the whole run degraded, no mutation executed through schemata, or more mutations fell back to isolated execution than `--max-unexpected-fallbacks` (default `0`) allows. `buildReceiptUnavailable` and `sharedChunkBuildFailure` fallbacks always fail it. Meant for qualification, benchmarks and acceptance tests; ordinary runs should keep tolerating fallback. |
 | `7` | `interrupted` | `run` was stopped by `SIGINT`, `SIGTERM` or `SIGHUP`. Finished mutants are in the checkpoint, a report marked partial was written when any mutant had a result, and the exact resume command was printed. Never `0`: the plan was not fully measured. |
@@ -50,6 +50,19 @@ mutants never reached a test is not a measurement, and must not look green. One 
   mutant, and exits `1` with the remedy (use a released install, or set the override variable) when it is
   missing or unusable. The `isolated` strategy needs no runtime.
 
+## Passing having checked nothing
+
+A verdict command never reports success for a check that could not fail.
+
+- **`gate`** with no threshold from flags or `mutantkit.yml` exits `1` (`--json`: error code
+  `noThresholdsConfigured`) and names `--minimum-tested`, `--minimum-effective`, `--maximum-survivors`,
+  `--regression-maximum-drop`, `--new-survivors-maximum` and the `qualityGate` keys. Exit `4` stays
+  reserved for a report that missed a threshold.
+- **An empty scope** (a plan with no mutations, a report with no results) can be legitimate, for example a
+  diff-scoped run that touches no mutable line, so the verdict of `gate` and `verify` is unchanged; each
+  writes a warning on stderr that the pass checked nothing. `verify-run` and `trust` already fail a report
+  with no results.
+
 ## Interrupting `run`
 
 With the default `isolated` execution strategy, `SIGINT` (Ctrl-C), `SIGTERM` and
@@ -63,14 +76,25 @@ With the default `isolated` execution strategy, `SIGINT` (Ctrl-C), `SIGTERM` and
 3. **Third signal**: the process exits immediately. Nothing is lost: every
    finished mutant was already flushed to the checkpoint.
 
+This holds for both strategies, and for a signal during the baseline. The same signal arriving
+again within 1.5 seconds of the one just acted on counts as that same request, not the next
+step (a plain `timeout -s TERM N mutantkit run ...` delivers `SIGTERM` to the process and
+then to its process group). A different signal, or the same one after that window, escalates
+as above; a second Ctrl-C pressed within 1.5 seconds of the first is therefore ignored.
+
 Afterwards `run` writes its usual reports for the mutants that finished, prints
 the checkpoint path and the exact command to resume (the command you typed,
 without `--no-resume`), and exits with `7`. The report is **partial**:
 `report.json` carries an `interruption` object (`signal`, `completedMutants`,
 `plannedMutants`), the console and CI-summary reports say "PARTIAL RESULT", and
-the report has no score and fails integrity (every unfinished mutant is listed
-as a planned mutation without a result), so `gate`, `trust` and `verify-run`
-refuse it. A partial run is not recorded to `.mutantkit/history`. A signal that
+the report has no score and its integrity record lists the unfinished mutants
+as one collapsed planned-mutation-without-result entry, so `gate`, `trust` and `verify-run`
+refuse it. Every report format states this as a partial result (no score, how
+many planned mutants did not run), never as a broken invariant to fix, and the HTML report styles
+it as a warning rather than a failure. The `sonar` and `stryker-json` files have no field that can carry
+that statement and an empty one reads as "nothing found", so for an interrupted run they are not written
+(a leftover file from an earlier run is removed) and `run` prints a line saying so; the SARIF file carries
+it in its invocation notification. A partial run is not recorded to `.mutantkit/history`. A signal that
 arrives after the last mutant finished changes nothing: that report is complete.
 
 A signal during the baseline waits for the baseline to finish unless repeated;
@@ -80,10 +104,15 @@ checkpoint, and say so instead of printing a resume command. Such a run, and
 any `--no-resume` run, removes the old checkpoint first and exits with an
 operational error if it cannot.
 
-The `schemata` strategy, including the mutants it runs in isolation as a
-fallback, does not checkpoint, resume or reuse cached results, and says so when
-the run starts. It has no graceful stage: the first signal cancels the run,
-nothing is recorded, and the exit code is `7`.
+The `schemata` strategy does not checkpoint or resume, and says so when the
+run starts. Its schemata-scored mutants reuse cached results when the tree is
+unchanged, unless `--no-resume` is given; the mutants it runs in isolation as a
+fallback are evaluated again every run. It has no graceful stage: the first
+signal cancels the run and the exit code is `7`. The partial report holds the
+mutants that had finished, none of which is saved for a later run; every other
+planned mutant is listed as not run, and there is no score. A signal that
+arrives before any mutant had a result to keep (during the shared baseline, say)
+records nothing.
 
 ## Re-verifying a finished report: `verify-run` and `trust`
 

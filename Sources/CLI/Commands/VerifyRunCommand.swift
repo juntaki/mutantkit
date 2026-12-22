@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import MutationModel
+import Reporting
 
 /// Re-verifies what a finished `report.json` can prove on its own.
 ///
@@ -37,9 +38,13 @@ struct VerifyRunCommand: AsyncParsableCommand {
     var json = false
 
     func run() async throws {
-        let runReport = try load(path: report, role: "report", code: "report") { try RunReport.decode(from: $0) }
+        let runReport = try RunReport.load(
+            path: report,
+            json: json,
+            remedy: "Check the report path points at a real report.json written by `mutantkit run`."
+        )
         let loadedPlan = try plan.map { path in
-            try load(path: path, role: "plan", code: "plan") { try MutationPlan.decode(from: $0) }
+            try PlanFile.load(path: path, json: json)
         }
 
         let archive = try EvidenceArchiveLocator.resolve(
@@ -121,18 +126,22 @@ struct VerifyRunCommand: AsyncParsableCommand {
 
     private static func printText(_ result: VerifyRunResult) {
         print("Re-verifying report for plan \(result.planID): \(result.resultCount) result(s), verifier version \(result.verifierVersion)\n")
+        var table = TextTable(columns: [.init(), .init(), .init()], separator: " ", showsHeader: false)
         for check in result.checks {
             let mark = switch check.status {
             case .pass: "✓"
             case .fail: "✗"
             case .notVerifiable: "?"
             }
-            let label = check.name.padding(toLength: 30, withPad: " ", startingAt: 0)
-            print("\(mark) \(label) \(check.detail)")
+            table.addRow([mark, check.name, check.detail])
+        }
+        let continuation = table.offset(ofColumn: 2)
+        for (check, line) in zip(result.checks, table.render()) {
+            print(line)
             if check.status != .pass, !check.mutationIDs.isEmpty {
                 let shown = check.mutationIDs.prefix(5).joined(separator: ", ")
                 let more = check.mutationIDs.count > 5 ? ", and \(check.mutationIDs.count - 5) more" : ""
-                print("  \(String(repeating: " ", count: 30))mutations: \(shown)\(more)")
+                print("\(continuation)mutations: \(shown)\(more)")
             }
         }
         print("")
@@ -175,24 +184,6 @@ struct VerifyRunCommand: AsyncParsableCommand {
         if result.complete { return "Fully verified: every check passed." }
         return "PARTIAL: no mismatch found, but \(result.notVerifiableCount) check(s) could not be verified. " +
             "This is not a full verification."
-    }
-
-    /// Same shape as `TrustCommand`'s own decode: one JSON error document on
-    /// the `--json` path, `operationalError` either way.
-    private func load<T>(path: String, role: String, code: String, decode: (Data) throws -> T) throws -> T {
-        do {
-            return try decode(Data(contentsOf: URL(fileURLWithPath: path)))
-        } catch {
-            guard json else {
-                return try MutantKitExit.onFailure { throw error }
-            }
-            try JSONOutput.emitError(
-                code: error is DecodingError ? "\(code)Malformed" : "\(code)Unreadable",
-                message: "Could not read the \(role) at \"\(path)\" as a MutantKit JSON \(role): \(error)",
-                remedy: "Check the \(role) path points at a real \(role) written by `mutantkit`."
-            )
-            throw ExitCode(MutantKitExit.operationalError)
-        }
     }
 }
 

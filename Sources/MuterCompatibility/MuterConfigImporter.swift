@@ -77,6 +77,7 @@ public struct MuterConfigImporter: Sendable {
         let timeouts = translateTimeouts(muter, into: &entries)
         let operators = translateOperators(muter, into: &entries)
         recordUnmappable(muter, into: &entries)
+        recordUnrecognisedKeys(muter, into: &entries)
 
         // Muter's config format carries no version at all, so there is nothing
         // to translate here — but stamping ours explicitly (rather than
@@ -401,6 +402,20 @@ public struct MuterConfigImporter: Sendable {
 
     // MARK: - What we cannot carry
 
+    /// Top-level keys the importer has no translation for. Reported one by
+    /// one so nothing in the file is discarded without being named.
+    private func recordUnrecognisedKeys(
+        _ muter: MuterConfigurationFile,
+        into entries: inout [ImportReport.Entry]
+    ) {
+        entries += muter.unrecognisedKeys.map {
+            ImportReport.Entry(
+                field: $0, disposition: .dropped, muterValue: "(present)", mutantkitValue: nil,
+                detail: "Not a setting this importer translates, so it has no effect on the imported configuration."
+            )
+        }
+    }
+
     private func recordUnmappable(
         _ muter: MuterConfigurationFile,
         into entries: inout [ImportReport.Entry]
@@ -435,6 +450,15 @@ struct MuterConfigurationFile: Decodable {
     let excludeCalls: [String]
     let coverageThreshold: Double?
     let mutationTestTimeout: Double?
+    /// Top-level keys outside `CodingKeys`, sorted.
+    let unrecognisedKeys: [String]
+
+    private struct AnyKey: CodingKey {
+        let stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
 
     enum CodingKeys: String, CodingKey {
         case executable
@@ -456,6 +480,9 @@ struct MuterConfigurationFile: Decodable {
         exclude = try container.decodeIfPresent([String].self, forKey: .exclude) ?? []
         excludeCalls = try container.decodeIfPresent([String].self, forKey: .excludeCalls) ?? []
         coverageThreshold = try container.decodeIfPresent(Double.self, forKey: .coverageThreshold)
+
+        unrecognisedKeys = try decoder.container(keyedBy: AnyKey.self).allKeys
+            .map(\.stringValue).filter { CodingKeys(stringValue: $0) == nil }.sorted()
 
         // Muter accepts both a Double and an Int here, and so must we.
         if let seconds = try? container.decodeIfPresent(Double.self, forKey: .mutationTestTimeout) {

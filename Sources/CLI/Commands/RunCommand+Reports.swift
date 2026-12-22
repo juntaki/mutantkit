@@ -46,6 +46,13 @@ extension RunCommand {
 
         for (kind, contents) in rendered.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
             guard let filename = filename(for: kind) else { continue }
+            // A format that cannot say "partial" is not written for an interrupted run: an empty file reads as clean.
+            if report.isInterruptionOnly, kind.partialResultHandling == .notWritten {
+                let stale = runDirectory.appendingPathComponent(filename)
+                if FileManager.default.fileExists(atPath: stale.path) { try FileManager.default.removeItem(at: stale) }
+                print("Not written (partial result, run interrupted): \(stale.path)")
+                continue
+            }
             let url = kind == .json && output != nil
                 ? URL(fileURLWithPath: output!)
                 : runDirectory.appendingPathComponent(filename)
@@ -198,7 +205,9 @@ extension RunCommand {
     /// top *additively* — see `mergedReports` below. Called unconditionally
     /// from `run()`; both being empty is the plain "just use the config"
     /// case and returns `configured` untouched.
-    static func resolvedFinalReports(configured: [ReportKind], report: [String], alsoReport: [String]) throws -> [ReportKind] {
+    static func resolvedFinalReports(
+        configured: [ReportKind], report: [String], alsoReport: [String], output: String? = nil
+    ) throws -> [ReportKind] {
         var reports = configured
         if !report.isEmpty {
             reports = try resolvedReports(from: report)
@@ -206,7 +215,36 @@ extension RunCommand {
         if !alsoReport.isEmpty {
             reports = mergedReports(base: reports, additional: try resolvedReports(from: alsoReport))
         }
+        // `--output` is a request for the JSON report at that path, so it is produced even when the
+        // configuration lists other formats; a `--report` list that excludes it is `outputConflict`.
+        if output != nil { reports = mergedReports(base: reports, additional: [.json]) }
         return reports
+    }
+
+    /// The report kinds this run writes: `configured` as changed by `--report`, `--also-report` and `--output`.
+    func finalReports(configured: [ReportKind]) throws -> [ReportKind] {
+        try Self.resolvedFinalReports(configured: configured, report: report, alsoReport: alsoReport, output: output)
+    }
+
+    /// Options that cannot take effect in the combination given, and counts outside their bounds.
+    func validateOptionCombinations() throws {
+        try OptionRules.enforce(
+            OptionRules.integer("--max-unexpected-fallbacks", maxUnexpectedFallbacks, atLeast: 0),
+            OptionRules.ignored(
+                "--max-unexpected-fallbacks", wasGiven: maxUnexpectedFallbacks != 0, noEffectBecause: !requireSchemata,
+                reason: "without --require-schemata", remedy: "Add --require-schemata, or drop --max-unexpected-fallbacks."
+            ),
+            Self.outputConflict(output: output, report: report, alsoReport: alsoReport)
+        )
+    }
+
+    /// `--output` names the JSON report's path; an explicit `--report` list without `json` contradicts it.
+    static func outputConflict(output: String?, report: [String], alsoReport: [String] = []) -> OptionRuleViolation? {
+        guard output != nil, !report.isEmpty,
+              let kinds = try? resolvedReports(from: report + alsoReport), !kinds.contains(.json) else { return nil }
+        return OptionRuleViolation(
+            description: "--output writes the JSON report, but --report does not include json. Add json to --report, or drop --output."
+        )
     }
 
     /// `--also-report`'s entire effect: `base` with `additional` appended in

@@ -9,9 +9,9 @@ import Testing
 /// `SwiftPMCoverageExporter`) actually work together end to end against a
 /// real `swiftpm-testing-helper` invocation and real LLVM coverage tooling —
 /// not just against hand-built fixtures. Component-level (`@testable`),
-/// like `XcodePerTestProfilingFailClosedAcceptanceTests`: these types are
-/// not yet wired into `measurePerTestCoverage`'s public surface (that is a
-/// later integration step), so this suite drives them directly.
+/// like `XcodePerTestProfilingFailClosedAcceptanceTests`: `measurePerTestCoverage`
+/// reaches these types only through its fast path, so this suite drives them
+/// directly.
 ///
 /// Four widgets, one behavior each, matching the earlier F1-A1 spike
 /// criteria: `widgetAPasses`/`widgetBPasses` (valid, disjoint coverage —
@@ -62,7 +62,7 @@ struct SwiftPMDirectCoverageRunnerAcceptanceTests {
 
     """
 
-    private func stagePackage() throws -> URL {
+    private static func stagePackage() throws -> URL {
         let directory = TestTemp.root
             .appendingPathComponent("mutantkit-direct-coverage-\(UUID().uuidString)")
         let sourcesDirectory = directory.appendingPathComponent("Sources/Widgets")
@@ -84,15 +84,15 @@ struct SwiftPMDirectCoverageRunnerAcceptanceTests {
         )
         """
         try Data(packageManifest.utf8).write(to: directory.appendingPathComponent("Package.swift"))
-        try Data(Self.librarySource.utf8).write(to: sourcesDirectory.appendingPathComponent("Widgets.swift"))
-        try Data(Self.testSource.utf8).write(to: testsDirectory.appendingPathComponent("WidgetsTests.swift"))
+        try Data(librarySource.utf8).write(to: sourcesDirectory.appendingPathComponent("Widgets.swift"))
+        try Data(testSource.utf8).write(to: testsDirectory.appendingPathComponent("WidgetsTests.swift"))
         return directory
     }
 
-    /// Builds once for the whole suite's own tests (coverage-instrumented,
-    /// tests built) and resolves the one product every scenario below runs
-    /// against.
-    private func buildAndResolve() async throws -> (workspace: URL, binary: URL) {
+    /// Built once and shared by every scenario below (coverage-instrumented,
+    /// tests built), with the one product they all run against. Each scenario
+    /// only reads the build and writes into a scratch directory of its own.
+    private static let built = Task { () throws -> (workspace: URL, binary: URL) in
         let workspace = try stagePackage()
         let arguments = ["swift", "build", "--build-tests", "--enable-code-coverage"]
         let result = try await ProcessSupervisor.run(
@@ -108,48 +108,23 @@ struct SwiftPMDirectCoverageRunnerAcceptanceTests {
         return (workspace, binary)
     }
 
-    private func lineNumber(containing needle: String) throws -> Int {
-        try #require(Self.librarySource.components(separatedBy: "\n").firstIndex { $0.contains(needle) }) + 1
+    private func buildAndResolve() async throws -> (workspace: URL, binary: URL) {
+        try await Self.built.value
     }
 
-    @Test("A valid test's own coverage attributes exactly the line it covers")
-    func validTestAttributesItsOwnLine() async throws {
-        let (workspace, binary) = try await buildAndResolve()
-        defer { try? FileManager.default.removeItem(at: workspace) }
+    private func scratchDirectory(in workspace: URL) -> URL {
+        workspace.appendingPathComponent(".mutantkit-scratch-\(UUID().uuidString)", isDirectory: true)
+    }
 
-        let test = TestIdentifier(target: "WidgetsTests", qualifiedName: "WidgetsTests/widgetAPasses()")
-        let scratch = workspace.appendingPathComponent(".mutantkit-scratch", isDirectory: true)
-
-        guard case let .succeeded(outcome) = await SwiftPMDirectCoverageRunner.run(
-            testBundleBinary: binary, filter: test.swiftTestFilterArgument, expectedTestCount: 1,
-            workingDirectory: workspace, scratchDirectory: scratch, timeoutSeconds: 60
-        ) else {
-            Issue.record("expected the isolated run of \(test) to succeed")
-            return
-        }
-
-        guard case let .exported(json) = await SwiftPMCoverageExporter.export(
-            profileURL: outcome.profileURL, binaries: [binary], scratchDirectory: scratch
-        ) else {
-            Issue.record("expected coverage export to succeed")
-            return
-        }
-
-        let executed = try #require(SourceCoverageReader.parse(json, projectRoot: workspace))
-        let widgetALine = try lineNumber(containing: "widgetA()")
-        let widgetBLine = try lineNumber(containing: "widgetB()")
-
-        let widgetsFile = "Sources/Widgets/Widgets.swift"
-        #expect(executed[widgetsFile]?.contains(widgetALine) == true)
-        #expect(executed[widgetsFile]?.contains(widgetBLine) != true)
+    private func lineNumber(containing needle: String) throws -> Int {
+        try #require(Self.librarySource.components(separatedBy: "\n").firstIndex { $0.contains(needle) }) + 1
     }
 
     @Test("Two sequential isolated runs of disjoint tests produce disjoint coverage -- no contamination")
     func sequentialRunsProduceDisjointCoverage() async throws {
         let (workspace, binary) = try await buildAndResolve()
-        defer { try? FileManager.default.removeItem(at: workspace) }
+        let scratch = scratchDirectory(in: workspace)
 
-        let scratch = workspace.appendingPathComponent(".mutantkit-scratch", isDirectory: true)
         let testA = TestIdentifier(target: "WidgetsTests", qualifiedName: "WidgetsTests/widgetAPasses()")
         let testB = TestIdentifier(target: "WidgetsTests", qualifiedName: "WidgetsTests/widgetBPasses()")
 
@@ -194,9 +169,8 @@ struct SwiftPMDirectCoverageRunnerAcceptanceTests {
     @Test("An impossible filter (a test that does not exist) is unavailable, not a false empty success")
     func impossibleFilterIsUnavailable() async throws {
         let (workspace, binary) = try await buildAndResolve()
-        defer { try? FileManager.default.removeItem(at: workspace) }
+        let scratch = scratchDirectory(in: workspace)
 
-        let scratch = workspace.appendingPathComponent(".mutantkit-scratch", isDirectory: true)
         let nonexistent = TestIdentifier(target: "WidgetsTests", qualifiedName: "WidgetsTests/thisTestDoesNotExist()")
 
         let result = await SwiftPMDirectCoverageRunner.run(
@@ -212,9 +186,8 @@ struct SwiftPMDirectCoverageRunnerAcceptanceTests {
     @Test("A test that fails in isolation is unavailable, matching the serial oracle's own all-or-nothing contract")
     func failingTestIsUnavailable() async throws {
         let (workspace, binary) = try await buildAndResolve()
-        defer { try? FileManager.default.removeItem(at: workspace) }
+        let scratch = scratchDirectory(in: workspace)
 
-        let scratch = workspace.appendingPathComponent(".mutantkit-scratch", isDirectory: true)
         let testC = TestIdentifier(target: "WidgetsTests", qualifiedName: "WidgetsTests/widgetCAlwaysFails()")
 
         let result = await SwiftPMDirectCoverageRunner.run(
@@ -230,9 +203,8 @@ struct SwiftPMDirectCoverageRunnerAcceptanceTests {
     @Test("A disabled test is unavailable -- it emits testSkipped, never testStarted/testEnded")
     func disabledTestIsUnavailable() async throws {
         let (workspace, binary) = try await buildAndResolve()
-        defer { try? FileManager.default.removeItem(at: workspace) }
+        let scratch = scratchDirectory(in: workspace)
 
-        let scratch = workspace.appendingPathComponent(".mutantkit-scratch", isDirectory: true)
         let testD = TestIdentifier(target: "WidgetsTests", qualifiedName: "WidgetsTests/widgetDSkipped()")
 
         let result = await SwiftPMDirectCoverageRunner.run(

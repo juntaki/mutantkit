@@ -44,7 +44,7 @@ struct ReproduceCommand: AsyncParsableCommand {
 
         guard let point = loadedPlan.mutations.first(where: { $0.id == id }) else {
             // v0.5 Stable Contracts: diagnostics go to stderr, not stdout.
-            StderrDiagnostics.note("No mutation \(id) in \(plan).")
+            StderrDiagnostics.note(MissingMutationMessage.text(id: id, plan: loadedPlan, planPath: plan, reportPath: nil))
             throw ExitCode(MutantKitExit.operationalError)
         }
 
@@ -97,7 +97,7 @@ struct ReproduceCommand: AsyncParsableCommand {
     /// pick.
     private func loadPlan() throws -> MutationPlan {
         try MutantKitExit.onFailure {
-            try MutationPlan.decode(from: Data(contentsOf: URL(fileURLWithPath: plan)))
+            try PlanFile.load(path: plan)
         }
     }
 }

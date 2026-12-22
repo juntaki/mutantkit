@@ -96,7 +96,24 @@ struct ConfigurationResolutionTests {
             "version: 1\nproject:\n  scheme: App\nexecution:\n  workers: 3\noperators:\n  profile: stronger\n",
             environment: [:]
         )
+        // `execution.workers` no longer contributes: this pin is the hash of the
+        // same configuration without it (re-pinned when worker counts left the hash).
         let f = try full.configurationHash
-        #expect(f == "sha256:381a23a2863761e5ca3c6d2b2f64e31d84eef3bd69a36cacdf4dba8b003dc734", "\(f)")
+        #expect(f == "sha256:d6196bc772ecd7dc3762956b906f691ad73998d4b7bdf0fc851d62a0a8caff5f", "\(f)")
+    }
+}
+
+struct ConfigurationHashWorkerCountsTests {
+    /// Worker counts bound parallelism only; they must not move `configurationHash`,
+    /// while another timeouts setting still does.
+    @Test func workerCountsDoNotMoveConfigurationHash() throws {
+        let base = try Configuration().configurationHash
+        var workers = Configuration()
+        workers.execution.workers = 3
+        workers.execution.coverageWorkers = 5
+        #expect(base == (try workers.configurationHash))
+        var other = Configuration()
+        other.timeouts.baselineSeconds = 777
+        #expect(base != (try other.configurationHash))
     }
 }

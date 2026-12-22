@@ -53,7 +53,7 @@ struct ExecutionProfileCommand: AsyncParsableCommand {
             StderrDiagnostics.note("No plan at \(planURL.path). Run `mutantkit plan` first.")
             throw ExitCode(MutantKitExit.operationalError)
         }
-        let loadedPlan = try MutationPlan.decode(from: Data(contentsOf: planURL))
+        let loadedPlan = try PlanFile.load(path: planURL.path)
 
         let resolution = try await AppleAdapterFactory.resolve(configuration: settings, in: root)
         print("Project: \(resolution.detection.kind.rawValue) — \(resolution.detection.reason)")

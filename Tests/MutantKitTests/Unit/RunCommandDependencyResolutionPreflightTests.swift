@@ -23,7 +23,7 @@ import Testing
 /// own style for `resolveTestAdapter`. The real toolchain proof (a genuine
 /// `swift package resolve` writing `Package.resolved` into a pristine
 /// project root, via the actual `SwiftPackageMacOSAdapter`, through this
-/// same dispatch) lives in `SwiftPackageMacOSDependencyResolutionPreflightAcceptanceTests`.
+/// same dispatch) lives in `DependencyResolutionPreflightAcceptanceTests`.
 @Suite("RunCommand: dependency-resolution preflight for confirmation retests")
 struct RunCommandDependencyResolutionPreflightTests {
     private func configuration(retestKilledMutants: Bool) -> Configuration {
@@ -106,6 +106,30 @@ struct RunCommandDependencyResolutionPreflightTests {
         )
         let calls = await log.calls
         #expect(calls == [projectRoot.appendingPathComponent("Packages/Core")])
+    }
+
+    @Test("retestKilledMutants: false never resolves — a project with no confirmation retest in its future stays untouched")
+    func noPreflightWhenRetestKilledMutantsIsOff() async throws {
+        let projectDirectory = try DependencyResolutionPreflightAcceptanceTests.stagePristinePackageWithRealDependency()
+        defer { try? FileManager.default.removeItem(at: projectDirectory) }
+
+        let resolvedManifestPath = projectDirectory.appendingPathComponent("Package.resolved")
+        let configuration = Configuration(execution: ExecutionSettings(retestKilledMutants: false))
+        let adapter = SwiftPackageMacOSAdapter(configuration: configuration)
+
+        try await RunCommand.resolveDependenciesForConfirmationRetestIfNeeded(
+            configuration, testAdapter: adapter,
+            context: ResolvedInvocationContext(
+                projectRoot: projectDirectory, projectPath: nil,
+                detection: ProjectDetection(kind: .swiftPackageMacOS, reason: "test", projectFile: nil),
+                scheme: nil, resolvedDestination: nil
+            )
+        )
+
+        #expect(
+            !FileManager.default.fileExists(atPath: resolvedManifestPath.path),
+            "must be a true no-op when nothing downstream could ever trigger a confirmation retest against projectRoot"
+        )
     }
 
     @Test("A resolution failure propagates rather than being silently swallowed")

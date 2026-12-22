@@ -17,15 +17,15 @@ public enum ToolBudgets {
     /// Read-only tools that inspect local state: `xcodebuild -list`,
     /// target/scheme resolution (`swift package describe`/dependency graph), `xcresulttool`.
     /// These are the calls that should be grown with host load
-    /// (`LoadScaledBudget` / `ScaledReadOnlyTool`); only `xcresulttool` and the
-    /// scheme listing are today.
+    /// (`LoadScaledBudget` / `ScaledReadOnlyTool`); not every caller does yet.
     public static let readOnlyToolSeconds: Double = 120
     /// A short metadata probe (`xcrun --find`, `swift --version`, fingerprint
     /// helpers). Read-only.
     public static let quickProbeSeconds: Double = 30
     /// A bounded child that is neither a quick probe nor a long read:
     /// diagnostics, project detection, coverage export, SwiftPM manifest dumps (local-dependency resolver),
-    /// `-showdestinations`, the planner preview. Read-only except where noted
+    /// `-showdestinations`, the planner preview, `simctl list` (the one grown with
+    /// host load here, `LoadScaledBudget`). Read-only except where noted
     /// at the call site.
     public static let boundedToolSeconds: Double = 60
     /// Merging profiles and exporting coverage for every test bundle.
@@ -94,6 +94,12 @@ public enum ToolBudgets {
     public static let legacyDirectoryIdleSeconds: Double = 24 * 3600
     /// Slack when deciding that a run "landed on" its native xcodebuild timeout.
     public static let nativeTimeoutDurationToleranceSeconds: Double = 1
+
+    // MARK: Run interruption (seconds)
+
+    /// A repeat of the signal just acted on within this long is the same stop request, not an escalation
+    /// (`timeout` signals a child and then its process group).
+    public static let repeatedSignalWindowSeconds: Double = 1.5
 
     // MARK: Sleeps (microseconds / nanoseconds)
 

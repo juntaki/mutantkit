@@ -68,12 +68,17 @@ public struct Configuration: Codable, Sendable, Hashable {
     /// surprising. `qualityGate` is deliberately zeroed out first: it is pure
     /// CI merge policy, checked only at `gate` time, and must not make an
     /// otherwise-identical plan look different just because a threshold
-    /// changed.
+    /// changed. `execution.workers` and `execution.coverageWorkers` are zeroed
+    /// too: they bound parallelism only (and are lowered per host by the
+    /// open-file budget), so they must not make the same configuration look
+    /// different across hosts or limits.
     public var configurationHash: String {
         get throws {
             var hashed = self
             hashed.qualityGate = QualityGateSettings()
             hashed.evidence = nil
+            hashed.execution.workers = nil
+            hashed.execution.coverageWorkers = nil
             return try ConfigurationIdentity.hash(hashed)
         }
     }
@@ -170,8 +175,8 @@ public struct Configuration: Codable, Sendable, Hashable {
     /// it the right identity for "was this produced under the same settings"
     /// and the wrong one for "would re-planning produce a different plan".
     /// Using it for the second question means any execution-only edit
-    /// between `plan` and `run` — turning on `selectCoveringTests`, changing
-    /// `workers`, adding a report format — reports a plan/configuration
+    /// between `plan` and `run` — turning on `selectCoveringTests`, adding a
+    /// report format — reports a plan/configuration
     /// mismatch that does not exist. Observed in the field: adding
     /// `execution.selectCoveringTests: true` to `mutantkit.yml` after
     /// planning warned that the plan no longer matched the configuration,
@@ -211,7 +216,7 @@ public struct Configuration: Codable, Sendable, Hashable {
 
 // MARK: - Project
 
-public enum ProjectKind: String, Codable, Sendable {
+public enum ProjectKind: String, Codable, Sendable, CaseIterable {
     /// Detect from the directory contents. What `init` writes by default.
     case auto
     /// Swift package tested with `swift test` on the host.
@@ -222,6 +227,18 @@ public enum ProjectKind: String, Codable, Sendable {
     case swiftPackageApple
     case xcodeProject
     case xcodeWorkspace
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        guard let kind = ProjectKind(rawValue: raw) else {
+            let valid = ProjectKind.allCases.map(\.rawValue).joined(separator: ", ")
+            throw DecodingError.dataCorruptedError(
+                in: try decoder.singleValueContainer(),
+                debugDescription: "Unknown project.kind '\(raw)'. Valid kinds: \(valid)."
+            )
+        }
+        self = kind
+    }
 }
 
 public struct ProjectSettings: Codable, Sendable, Hashable {

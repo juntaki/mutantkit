@@ -63,6 +63,44 @@ struct MutationVerdictVerifierKillConfirmationTests {
         #expect(confirmation.confirmingStatus == "failed")
     }
 
+    @Test("confirmKill: a confirmation that never launched is infrastructureFailure, not flaky")
+    func confirmKillNeverLaunchedIsInfrastructureFailure() throws {
+        let record = try verify { ref in
+            MutationObservations(
+                plannedMutation: ref, sourceApplication: .applied(makeEvidence(buildProductHash: "h1", activation: provenIsolated)),
+                build: BuildObservation(outcome: .succeeded(buildProductHash: "h1", command: nil)),
+                test: SingleTestObservation(
+                    run: run(status: .failed, summary: makeTestSummary(failed: 1)),
+                    applicationEvidence: .isolated(provenIsolated),
+                    execution: wholeSuiteExecution
+                ),
+                confirmations: [ConfirmationObservation(
+                    kind: .kill, run: run(status: .infrastructureFailure),
+                    originalFailingTests: ["ExampleTests/testSomething()"], baselineControl: makePassingBaselineControl()
+                )]
+            )
+        }
+        #expect(record.outcome == .infrastructureFailure)
+        let confirmation = try #require(record.proof.evidence?.assertionKillConfirmation)
+        #expect(!confirmation.disposition.isConfirmed)
+        #expect(confirmation.confirmingStatus == "infrastructureFailure")
+    }
+
+    @Test("confirmCrash: a confirmation that never launched is infrastructureFailure, not flaky")
+    func confirmCrashNeverLaunchedIsInfrastructureFailure() throws {
+        let record = try verify { ref in
+            MutationObservations(
+                plannedMutation: ref, sourceApplication: .applied(makeEvidence(buildProductHash: "h1", activation: provenIsolated)),
+                build: BuildObservation(outcome: .succeeded(buildProductHash: "h1", command: nil)),
+                test: SingleTestObservation(run: run(status: .crashed), applicationEvidence: .isolated(provenIsolated)),
+                confirmations: [ConfirmationObservation(
+                    kind: .crash, run: run(status: .infrastructureFailure), originalDiagnosis: "diag:crashed"
+                )]
+            )
+        }
+        #expect(record.outcome == .infrastructureFailure)
+    }
+
     /// `ConfirmationObservation.originalFailingTests` is a caller-supplied
     /// duplicate of the primary run's own facts and `MutationObservations`
     /// decodes it as untrusted — a corrupted or hand-edited entry could set

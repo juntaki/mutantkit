@@ -2,14 +2,10 @@ import Foundation
 import MutationModel
 import Testing
 
-/// Phase C2 (competitive-parity program): proves SwiftPM + XCTest is real,
-/// acceptance-tested end to end — a genuine gap this program's own C0
-/// inspection found. Every SwiftPM/macOS fixture in this repo
-/// (`SwiftPackageMacOS`'s own `PricingTests`, `CoreOperatorExpansion`,
-/// `HangingMutant`) used Swift Testing exclusively; nothing proved the
-/// XCTest half of `swift test`'s own structured-output split
-/// (`xunit.xml` vs `xunit-swift-testing.xml`, see `XUnitParser`) actually
-/// works end to end, only that it exists as a code path.
+/// SwiftPM + XCTest end to end: a campaign whose only selected target is an
+/// XCTest one, so its verdicts rest on the XCTest half of `swift test`'s
+/// structured output (`xunit.xml` vs `xunit-swift-testing.xml`, see
+/// `XUnitParser`).
 ///
 /// Mirrors `SwiftPackageMacOSAcceptanceTests` exactly, but points
 /// `tests.targets` at the new `PricingXCTestTests` target instead — the

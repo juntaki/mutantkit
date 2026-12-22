@@ -51,7 +51,7 @@ struct DocumentedVersionPinConsistencyTests {
     }
 
     /// Every file a user reads before typing a version. `docs/` and
-    /// `skills/` are globbed rather than listed so a new document is
+    /// `plugins/` are globbed rather than listed so a new document is
     /// covered the day it is added, which is exactly when a stale pin is
     /// most likely to be copied into it.
     ///
@@ -74,7 +74,7 @@ struct DocumentedVersionPinConsistencyTests {
     private static var scannedFiles: [URL] {
         let root = repositoryRoot
         var files = [root.appendingPathComponent("README.md"), root.appendingPathComponent("action.yml")]
-        for directory in ["docs", "skills"] {
+        for directory in ["docs", "plugins"] {
             let base = root.appendingPathComponent(directory)
             guard let walker = FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil) else { continue }
             for case let url as URL in walker where url.pathExtension == "md" {
@@ -357,7 +357,7 @@ struct DocumentedVersionPinConsistencyTests {
             .max { $0.compare($1, options: .numeric) == .orderedAscending }
         #expect(newest == declared, "the newest Release-Notes file and README's latest release disagree")
 
-        for manifest in [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"] {
+        for manifest in ["plugins/mutantkit/.claude-plugin/plugin.json", "plugins/mutantkit/.codex-plugin/plugin.json"] {
             let json = try JSONSerialization.jsonObject(with: Data(try read(manifest).utf8)) as? [String: Any]
             #expect(json?["version"] as? String == String(declared.dropFirst()), "\(manifest) is stale")
         }

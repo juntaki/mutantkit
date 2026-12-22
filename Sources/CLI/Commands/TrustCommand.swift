@@ -49,8 +49,8 @@ struct TrustCommand: ParsableCommand {
     var json = false
 
     func run() throws {
-        let runReport = try load(path: report, role: "report", code: "report") { try RunReport.decode(from: $0) }
-        var loadedPlan = try plan.map { path in try load(path: path, role: "plan", code: "plan") { try MutationPlan.decode(from: $0) } }
+        let runReport = try RunReport.load(path: report, json: json)
+        var loadedPlan = try plan.map { path in try PlanFile.load(path: path, json: json) }
         var planSource = loadedPlan == nil ? TrustReport.VerificationSection.PlanSource.none : .supplied
         var planPath = plan
         if loadedPlan == nil {
@@ -98,28 +98,31 @@ struct TrustCommand: ParsableCommand {
     private func printText(_ trust: TrustReport, report: RunReport) {
         print("Trust summary for \(trust.planID) — \(trust.mutationCount) mutation(s)\n")
 
+        var statusRows = TextTable(columns: [.init(), .init(), .init()], separator: " ", showsHeader: false)
+        var extras: [Int: [String]] = [:]
         if trust.integrity.passed {
-            print("✓ Integrity              no violations — every invariant reconciled")
+            statusRows.addRow(["✓", "Integrity", "no violations — every invariant reconciled"])
         } else {
-            print("✗ Integrity              FAILED (\(trust.integrity.violationCount) violation(s))")
-            for violation in trust.integrity.violations {
+            statusRows.addRow(["✗", "Integrity", "FAILED (\(trust.integrity.violationCount) violation(s))"])
+            extras[0] = trust.integrity.violations.map { violation in
                 let location = violation.mutationID.map { " [\($0)]" } ?? ""
-                print("  └─ \(violation.kind.rawValue)\(location): \(violation.detail)")
+                return "  └─ \(violation.kind.rawValue)\(location): \(violation.detail)"
             }
         }
 
         let sa = trust.sourceApplication
         if sa.withoutEvidence == 0 {
-            print("✓ Source application     \(sa.withEvidence)/\(sa.total) mutation(s) carry real source-diff evidence")
+            statusRows.addRow(["✓", "Source application", "\(sa.withEvidence)/\(sa.total) mutation(s) carry real source-diff evidence"])
         } else {
-            print("✗ Source application     \(sa.withEvidence)/\(sa.total) — \(sa.withoutEvidence) mutation(s) have no proof of a real source edit")
+            statusRows.addRow(["✗", "Source application", "\(sa.withEvidence)/\(sa.total) — \(sa.withoutEvidence) mutation(s) have no proof of a real source edit"])
         }
 
         if trust.phantomMutantCount == 0 {
-            print("✓ Phantom mutants        0 — no reported result claims a mutation that never touched the source")
+            statusRows.addRow(["✓", "Phantom mutants", "0 — no reported result claims a mutation that never touched the source"])
         } else {
-            print("✗ Phantom mutants        \(trust.phantomMutantCount) — see Integrity violations above")
+            statusRows.addRow(["✗", "Phantom mutants", "\(trust.phantomMutantCount) — see Integrity violations above"])
         }
+        printRows(statusRows, extras: extras)
 
         if let verification = trust.verification {
             printVerification(verification)
@@ -128,22 +131,26 @@ struct TrustCommand: ParsableCommand {
         let ae = trust.activationEvidence
         print("")
         print("Activation evidence (does each mutant's edit provably reach the tested binary?)")
-        print("  isolated, proven          \(ae.isolatedProven)")
-        print("  isolated, NOT proven      \(ae.isolatedNotProven)  (build product identical to baseline — no-op)")
-        print("  schemata (verified)       \(ae.schemataPresent)")
-        print("  no evidence recorded      \(ae.noEvidence)  (e.g. build failure before any binary existed)")
+        var activation = TextTable(columns: [.init(), .init(), .init()], indent: "  ", showsHeader: false)
+        activation.addRow(["isolated, proven", "\(ae.isolatedProven)", ""])
+        activation.addRow(["isolated, NOT proven", "\(ae.isolatedNotProven)", "(build product identical to baseline — no-op)"])
+        activation.addRow(["schemata (verified)", "\(ae.schemataPresent)", ""])
+        activation.addRow(["no evidence recorded", "\(ae.noEvidence)", "(e.g. build failure before any binary existed)"])
+        printRows(activation)
 
         print("")
         print("Independent re-confirmation of a kill")
-        printConfirmation("killed by crash", trust.crashKills)
-        printConfirmation("killed by verified timeout", trust.timeoutKills)
-        let assertionLabel = "killed by assertion"
+        var confirmation = TextTable(columns: [.init(), .init()], indent: "  ", showsHeader: false)
+        confirmation.addRow(["killed by crash", confirmationText(trust.crashKills)])
+        confirmation.addRow(["killed by verified timeout", confirmationText(trust.timeoutKills)])
+        var confirmationExtras: [Int: [String]] = [:]
         if let assertionKills = trust.assertionKills {
-            printConfirmation(assertionLabel, assertionKills)
-            print("  \(String(repeating: " ", count: Self.confirmationLabelWidth))\(trust.assertionKillConfirmationLimitation)")
+            confirmation.addRow(["killed by assertion", confirmationText(assertionKills)])
+            confirmationExtras[2] = [confirmation.offset(ofColumn: 1) + trust.assertionKillConfirmationLimitation]
         } else {
-            print("  \(assertionLabel + String(repeating: " ", count: Self.confirmationLabelWidth - assertionLabel.count))\(trust.assertionKillConfirmationLimitation)")
+            confirmation.addRow(["killed by assertion", trust.assertionKillConfirmationLimitation])
         }
+        printRows(confirmation, extras: confirmationExtras)
 
         if let kills = trust.killEvidence {
             printKillEvidence(kills)
@@ -154,16 +161,18 @@ struct TrustCommand: ParsableCommand {
             let tested = score.killed + score.survived
             let effective = tested + score.noCoverage
             print("Score (as stored in the report; see re-verification above)")
-            print(
-                "  Tested Mutation Score     \(score.killed)/\(tested) = " +
-                    (score.tested.map { String(format: "%.2f%%", $0 * 100) } ?? "n/a")
-            )
-            print(
-                "  Effective Mutation Score  \(score.killed)/\(effective) = " +
-                    (score.effective.map { String(format: "%.2f%%", $0 * 100) } ?? "n/a")
-            )
+            var scores = TextTable(columns: [.init(), .init()], indent: "  ", showsHeader: false)
+            scores.addRow([
+                "Tested Mutation Score",
+                "\(score.killed)/\(tested) = " + (score.tested.map { String(format: "%.2f%%", $0 * 100) } ?? "n/a")
+            ])
+            scores.addRow([
+                "Effective Mutation Score",
+                "\(score.killed)/\(effective) = " + (score.effective.map { String(format: "%.2f%%", $0 * 100) } ?? "n/a")
+            ])
+            printRows(scores)
         } else {
-            print("Score                    WITHHELD — the report did not hold up, so it makes no score claim")
+            print("Score: WITHHELD — the report did not hold up, so it makes no score claim")
         }
 
         if trust.operationalIssueCount > 0 {
@@ -232,11 +241,13 @@ struct TrustCommand: ParsableCommand {
     private func printKillEvidence(_ kills: TrustReport.KillEvidenceSection) {
         print("")
         print("Which tests credited the assertion kills (\(kills.assertionKills) total)")
-        print("  inside the run's selection        \(kills.withinSelection)")
-        print("  whole suite ran, tests named      \(kills.wholeSuiteRan)")
-        print("  no failing test named             \(kills.failingTestsUnnamed)  (accepted on the run status alone)")
-        print("  attribution not recorded          \(kills.attributionNotRecorded)  (not shown to be inside the selection)")
-        print("  failure from a shared batch run   \(kills.batchAttributed)")
+        var evidence = TextTable(columns: [.init(), .init(), .init()], indent: "  ", showsHeader: false)
+        evidence.addRow(["inside the run's selection", "\(kills.withinSelection)", ""])
+        evidence.addRow(["whole suite ran, tests named", "\(kills.wholeSuiteRan)", ""])
+        evidence.addRow(["no failing test named", "\(kills.failingTestsUnnamed)", "(accepted on the run status alone)"])
+        evidence.addRow(["attribution not recorded", "\(kills.attributionNotRecorded)", "(not shown to be inside the selection)"])
+        evidence.addRow(["failure from a shared batch run", "\(kills.batchAttributed)", ""])
+        printRows(evidence)
         if kills.cascadeConfirmations > 0 {
             print("  results with a cascade of confirmations: \(kills.cascadeConfirmations)")
         }
@@ -255,44 +266,17 @@ struct TrustCommand: ParsableCommand {
         }
     }
 
-    private func printConfirmation(_ label: String, _ section: TrustReport.ConfirmationSection) {
-        let padded = label.count < Self.confirmationLabelWidth
-            ? label + String(repeating: " ", count: Self.confirmationLabelWidth - label.count)
-            : label + " "
-        guard section.killed > 0 else {
-            print("  \(padded)none this run")
-            return
-        }
-        print(
-            "  \(padded)\(section.killed) total — " +
-                "\(section.confirmed) independently reconfirmed, \(section.unconfirmed) accepted on a single observation"
-        )
+    private func confirmationText(_ section: TrustReport.ConfirmationSection) -> String {
+        guard section.killed > 0 else { return "none this run" }
+        return "\(section.killed) total — " +
+            "\(section.confirmed) independently reconfirmed, \(section.unconfirmed) accepted on a single observation"
     }
 
-    /// Wide enough for the longest confirmation label this command prints
-    /// ("killed by verified timeout", 27 characters) plus a separating
-    /// space — `String.padding(toLength:)` would instead *truncate* a
-    /// longer label to fit, which silently mangled that exact line before
-    /// this was measured explicitly rather than guessed.
-    private static let confirmationLabelWidth = 28
-
-    /// Same shape as `GateCommand`/`SurvivorsCommand`'s own decode: a
-    /// structured `--json` error instead of thrown prose when an input is
-    /// missing or malformed, and the same operational-error exit code on the
-    /// text path.
-    private func load<T>(path: String, role: String, code: String, decode: (Data) throws -> T) throws -> T {
-        do {
-            return try decode(Data(contentsOf: URL(fileURLWithPath: path)))
-        } catch {
-            guard json else {
-                return try MutantKitExit.onFailure { throw error }
-            }
-            try JSONOutput.emitError(
-                code: error is DecodingError ? "\(code)Malformed" : "\(code)Unreadable",
-                message: "Could not read the \(role) at \"\(path)\" as a MutantKit JSON \(role): \(error)",
-                remedy: "Check --\(role) points at a real \(role) written by `mutantkit`."
-            )
-            throw ExitCode(MutantKitExit.operationalError)
+    /// Prints a table; `extras[row]` are whole lines printed right after that row.
+    private func printRows(_ table: TextTable, extras: [Int: [String]] = [:]) {
+        for (index, line) in table.render().enumerated() {
+            print(line)
+            for extra in extras[index] ?? [] { print(extra) }
         }
     }
 }

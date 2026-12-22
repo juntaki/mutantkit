@@ -108,6 +108,35 @@ struct SarifReporterTests {
         #expect(log.runs[0].tool.driver.rules.count == 1, "both mutants came from the same operator and should share a rule")
     }
 
+    @Test("Results are ordered by file, then line, then rule, and rules by id, whatever order the plan listed them in")
+    func resultsAndRulesAreOrdered() throws {
+        let source = """
+        struct S {
+            func f(a: Int, b: Int) -> Bool { return a == b }
+            func g() -> Bool { return true }
+        }
+        """
+        // Planned in reverse file order so the plan order is the wrong order.
+        let points = try ["Sources/Z.swift", "Sources/A.swift"].flatMap { try discover(source, path: $0) }
+        let report = makeReport(plan: makePlan(mutations: points), results: points.map { makeResult(point: $0, outcome: .survived) })
+
+        let log = try Self.renderAndDecode(report)
+
+        let results = log.runs[0].results
+        let keys = results.map { result -> [String] in
+            let location = result.locations[0].physicalLocation
+            return [location.artifactLocation.uri, String(format: "%06d", location.region.startLine), result.ruleId]
+        }
+        #expect(results.count == points.count)
+        #expect(keys == keys.sorted { $0.lexicographicallyPrecedes($1) })
+        #expect(results.first?.locations[0].physicalLocation.artifactLocation.uri.hasSuffix("A.swift") == true)
+        #expect(results.last?.locations[0].physicalLocation.artifactLocation.uri.hasSuffix("Z.swift") == true)
+
+        let ruleIDs = log.runs[0].tool.driver.rules.map(\.id)
+        #expect(ruleIDs.count >= 2)
+        #expect(ruleIDs == ruleIDs.sorted())
+    }
+
     /// Same fail-closed reasoning as `SonarReporterTests
     /// .integrityFailureProducesNoIssues`: a `.survived` verdict from a run
     /// whose integrity failed is not a trustworthy claim and must not

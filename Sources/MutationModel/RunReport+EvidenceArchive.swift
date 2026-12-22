@@ -7,7 +7,7 @@ public extension RunReport {
     ) -> RunReport {
         RunReport(
             copying: self, evidenceArchive: reference, operationalIssues: operationalIssues + additionalIssues,
-            runtimeConfigurationHash: runtimeConfigurationHash
+            runtimeConfigurationHash: runtimeConfigurationHash, fixedCostTiming: fixedCostTiming
         )
     }
 
@@ -22,13 +22,21 @@ public extension RunReport {
     func recordingRuntimeConfigurationHash(_ hash: String) -> RunReport {
         RunReport(
             copying: self, evidenceArchive: evidenceArchive, operationalIssues: operationalIssues,
-            runtimeConfigurationHash: hash
+            runtimeConfigurationHash: hash, fixedCostTiming: fixedCostTiming
+        )
+    }
+
+    /// This report with the run's fixed-cost timing recorded; nothing else changes.
+    func recordingFixedCostTiming(_ timing: FixedCostTiming?) -> RunReport {
+        RunReport(
+            copying: self, evidenceArchive: evidenceArchive, operationalIssues: operationalIssues,
+            runtimeConfigurationHash: runtimeConfigurationHash, fixedCostTiming: timing
         )
     }
 
     private init(
         copying other: RunReport, evidenceArchive: EvidenceArchiveReference?, operationalIssues: [OperationalIssue],
-        runtimeConfigurationHash: String?
+        runtimeConfigurationHash: String?, fixedCostTiming: FixedCostTiming?
     ) {
         schemaVersion = other.schemaVersion
         planID = other.planID
@@ -50,5 +58,6 @@ public extension RunReport {
         self.operationalIssues = operationalIssues
         self.evidenceArchive = evidenceArchive
         interruption = other.interruption
+        self.fixedCostTiming = fixedCostTiming
     }
 }

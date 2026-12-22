@@ -100,12 +100,13 @@ public enum MutationVerdictVerifier {
     /// another missing one), so the same observations that were `.killedByCrash` can now be `.flaky`. Bumped to 27: a
     /// confirmed compiler crash is `unviable` only with its primary and confirming crash observations (same signature
     /// and mutated source, non-zero exits, separate sandboxes); the build kind alone is an infrastructure failure.
+    /// Bumped to 28: a kill or crash confirmation that never launched is an `.infrastructureFailure`, where it used to be `.flaky`.
     ///
     /// A bump does not discard stored observations: the checkpoint and the
     /// result cache re-judge them on load. A rule that needs evidence older
     /// observations do not carry is a change to what is observed, so it must
     /// bump `ExecutionImplementationVersion` too.
-    public static let currentVersion = 27
+    public static let currentVersion = 28
 
     /// `verify(_:)` alone cannot tell a primary kill/crash that skipped its
     /// confirmation because the run's own configuration never enabled one

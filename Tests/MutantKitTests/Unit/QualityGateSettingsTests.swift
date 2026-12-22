@@ -70,9 +70,9 @@ struct QualityGateSettingsTests {
 
     @Test("a non-qualityGate change still changes configurationHash")
     func configurationHashStillReflectsRealChanges() throws {
-        var a = Configuration()
+        let a = Configuration()
         var b = Configuration()
-        b.execution.workers = (a.execution.workers ?? 0) + 7
+        b.execution.selectCoveringTests = !a.execution.selectCoveringTests
 
         #expect(try a.configurationHash != b.configurationHash)
     }

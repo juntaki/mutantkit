@@ -14,6 +14,9 @@ public actor ProgressReporter {
     private let label: String
     private let startedAt: Date
     private var completed = 0
+    /// When the first unit finished. The ETA rate is measured from here, not from `startedAt`, so fixed up-front cost
+    /// (baseline, first build) is not multiplied by the number of units left.
+    private var firstCompletionAt: Date?
     private let interactive: Bool
     private var tally = OutcomeTally()
     private var lineIsOpen = false
@@ -90,6 +93,7 @@ public actor ProgressReporter {
     ///   killed/survived/... breakdown.
     public func recordCompletion(outcome: MutationOutcome? = nil, id: String? = nil, now: Date = Date()) {
         completed += 1
+        if firstCompletionAt == nil { firstCompletionAt = now }
         if let outcome { tally.add(outcome) }
         if let id, let began = inFlight.removeValue(forKey: id) {
             emit("\(prefix)finished \(id) in \(Self.formatDuration(now.timeIntervalSince(began)))\n", now: now)
@@ -178,18 +182,19 @@ public actor ProgressReporter {
 
         let elapsed = now.timeIntervalSince(startedAt)
         let percent = Int((Double(completed) / Double(total) * 100).rounded())
-        // ETA extrapolates linearly from the mean per-unit time so far —
-        // a rough estimate, not a promise; the point is "roughly how much
-        // longer", not a precise countdown. It is also the only answer a
-        // first run gets to "how long will this take", since the cost
-        // depends on the project's own suite, which nothing can know in
-        // advance of measuring it.
-        let etaText = completed > 0
-            ? Self.formatDuration(elapsed / Double(completed) * Double(total - completed))
-            : "?"
+        // ETA is the mean time between completions, measured from the first one, times what is left: the cost before
+        // the first completion (baseline, first build) is paid once, not per remaining unit. One completion gives no
+        // rate yet, so it says "estimating". A rough estimate, not a promise.
+        let etaText: String
+        if completed >= 2, let first = firstCompletionAt {
+            let perUnit = max(0, now.timeIntervalSince(first)) / Double(completed - 1)
+            etaText = "~" + Self.formatDuration(perUnit * Double(max(0, total - completed)))
+        } else {
+            etaText = "estimating"
+        }
 
         let breakdown = tally.description.map { " — \($0)" } ?? ""
-        return "\(prefix)[\(completed)/\(total)] \(percent)% — elapsed \(Self.formatDuration(elapsed)), ETA ~\(etaText)\(breakdown)\n"
+        return "\(prefix)[\(completed)/\(total)] \(percent)% — elapsed \(Self.formatDuration(elapsed)), ETA \(etaText)\(breakdown)\n"
     }
 
     private static func formatDuration(_ seconds: Double) -> String {

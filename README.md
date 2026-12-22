@@ -121,7 +121,7 @@ then analyze the survivors.
 ```
 
 The Claude Code and Codex plugins both point at the same
-`skills/mutantkit/SKILL.md`.
+`plugins/mutantkit/skills/mutantkit/SKILL.md`.
 
 See [docs/agents.md](docs/agents.md) for more on agent integration and manual setup.
 
@@ -307,7 +307,7 @@ The Quick Start plugins let an agent drive MutantKit and interpret the results f
 The skill lives in one file, used as the single source of truth by both Claude Code and Codex:
 
 ```text
-skills/mutantkit/SKILL.md
+plugins/mutantkit/skills/mutantkit/SKILL.md
 ```
 
 For an agent, this defines a workflow beyond just running `run`:
@@ -355,7 +355,7 @@ See [docs/agents.md](docs/agents.md) for installing the skill manually, without 
     diff: origin/main
 ```
 
-`mode: ci` runs `doctor → plan → run → gate`. Policy is managed in `mutantkit.yml`.
+`mode: ci` runs `doctor → plan → run → gate`. Policy is managed in `mutantkit.yml`; its `qualityGate` section must set at least one threshold, otherwise the gate step fails (exit `1`) instead of passing a check that could not fail.
 
 ### Using another CI system
 
@@ -379,6 +379,8 @@ mutantkit gate --report report.json \
 ```
 
 You can gate a merge on more than a score threshold — regression against a baseline, and new survivors, too.
+
+At least one threshold is required, from a flag or the `qualityGate` section of `mutantkit.yml`. With none, `gate` exits `1` instead of printing "passed" for a check that could not fail.
 
 ## Investigating and fixing survivors
 

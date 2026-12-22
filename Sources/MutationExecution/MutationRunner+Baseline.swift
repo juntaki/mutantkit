@@ -127,10 +127,7 @@ extension MutationRunner {
             await control?.teardown()
             return .failed(
                 record: record,
-                diagnosis: """
-                The unmutated suite did not pass (\(run.status.rawValue)): \(run.diagnosis) Every \
-                mutant is measured against this run, so nothing can be concluded until it is green.
-                """
+                diagnosis: SharedBaselineEstablisher.suiteDidNotPassDiagnosis(run)
             )
         }
 

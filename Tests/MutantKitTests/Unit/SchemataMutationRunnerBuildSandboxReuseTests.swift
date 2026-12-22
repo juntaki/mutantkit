@@ -61,7 +61,8 @@ struct SchemataMutationRunnerBuildSandboxReuseTests {
             originalSources: [Self.relativePath: Data(Self.source.utf8)], build: adapter, test: adapter,
             workspaces: try WorkspaceManager(projectRoot: temp("reuse-project"), scratchRoot: temp("reuse-scratch")),
             timeouts: TimeoutSettings(baselineSeconds: 30), toolchainHash: "toolchain", buildArgumentsHash: "args",
-            policy: .init(retestKilledMutants: false, confirmCrashKills: false, confirmTimedOutMutants: false), workers: workers
+            policy: .init(retestKilledMutants: false, confirmCrashKills: false, confirmTimedOutMutants: false), workers: workers,
+            minMutantsPerChunk: 1
         )
         _ = try await runner.run()
         return adapter
@@ -75,6 +76,15 @@ struct SchemataMutationRunnerBuildSandboxReuseTests {
         #expect(adapter.workspaceStateAtBuildStart[0].hadProduct == false)
         #expect(adapter.workspaceStateAtBuildStart[1].hadProduct)
         #expect(adapter.workspaceStateAtBuildStart[1].hadStraySource == false)
+    }
+
+    @Test("Tests run in a reused slot leave nothing under its build state for the next chunk's tests")
+    func serialChunkTestsDoNotShareBuildStateResidue() async throws {
+        let adapter = try await twoChunkRun(workers: 1)
+        #expect(adapter.builtWorkspaces[0] == adapter.builtWorkspaces[1])
+        #expect(adapter.workspaceStateAtBuildStart[1].hadProduct, "the build state itself is still reused")
+        #expect(adapter.workspaceStateAtBuildStart[0].hadTestResidue == false)
+        #expect(adapter.workspaceStateAtBuildStart[1].hadTestResidue == false)
     }
 
     @Test("A chunk whose build failed leaves a cold workspace for the next chunk")

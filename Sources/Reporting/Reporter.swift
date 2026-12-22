@@ -62,6 +62,59 @@ enum FailClosed {
     is reported. The outcomes below are shown for diagnosis only and must not be \
     treated as a measurement of the test suite. Fix the violations and re-run.
     """
+
+    static let interruptedHeadline = "NO MUTATION SCORE — PARTIAL RESULT (RUN INTERRUPTED)"
+
+    /// The headline for `report`: an interruption is a statement about how far the run got, not a broken invariant.
+    static func headline(for report: RunReport) -> String {
+        report.isInterruptionOnly ? interruptedHeadline : headline
+    }
+
+    /// The explanation for `report`. For an interrupted run it names which part did not run and never says to fix anything.
+    static func explanation(for report: RunReport) -> String {
+        guard report.isInterruptionOnly, let interruption = report.interruption else { return explanation }
+        return "The run was interrupted by \(interruption.cause) before \(interruption.plannedMutants - interruption.completedMutants) "
+            + "of \(interruption.plannedMutants) planned mutants ran, so no mutation score is reported. The outcomes shown are "
+            + "those that finished; they are not a measurement of the whole plan. \(report.partialRunGuidance)"
+    }
+}
+
+extension FailClosed {
+    /// One violation as a single line. An interruption's "violation" is the list of mutants that did not run, so
+    /// it never carries the raw invariant code; a real violation keeps it.
+    static func violationText(_ violation: IntegrityViolation, in report: RunReport, detail: String? = nil) -> String {
+        let text = detail ?? violation.detail
+        return report.isInterruptionOnly ? text : "\(violation.kind.rawValue) — \(text)"
+    }
+}
+
+public extension ReportKind {
+    /// What a format does for an interrupted run (no score, part of the plan never ran).
+    enum PartialResultHandling: Sendable {
+        /// The output carries the partial-result statement.
+        case statesPartial
+        /// The format's schema cannot carry a marker and an empty file reads as "nothing found", so the file is not
+        /// written (and a stale one from an earlier run is removed) rather than written empty.
+        case notWritten
+    }
+
+    /// Exhaustive on purpose: a new format must choose.
+    var partialResultHandling: PartialResultHandling {
+        switch self {
+        case .console, .xcode, .json, .html, .ciSummary, .githubActions, .sarif: .statesPartial
+        case .strykerJSON, .sonar: .notWritten
+        }
+    }
+}
+
+public extension RunReport {
+    /// True when the only reason integrity did not pass is the interruption itself: the single collapsed
+    /// `plannedMutationWithoutResult` violation of an interrupted run. Any other violation keeps the fail-closed
+    /// integrity wording, so a real broken invariant is never hidden behind an interruption.
+    var isInterruptionOnly: Bool {
+        interruption != nil && !integrity.passed && !integrity.violations.isEmpty
+            && integrity.violations.allSatisfy { $0.kind == .plannedMutationWithoutResult && $0.unfinishedMutationIDs != nil }
+    }
 }
 
 // MARK: - Derived views over a report

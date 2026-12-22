@@ -20,4 +20,17 @@ struct PlanCommandIncludeFileTests {
         #expect(filter.source == "some.txt")
         #expect(filter.rules.rules == [.declaration(["Cart"])])
     }
+
+    @Test("A missing include file is an operational error naming the path, not a bare Cocoa error")
+    func missingIncludeFile() throws {
+        let root = TestTemp.root.appendingPathComponent("include-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        #expect(throws: ExitCode(MutantKitExit.operationalError)) {
+            _ = try PlanCommand.loadIncludeFilter("does/not/exist.txt", root: root)
+        }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("adir"), withIntermediateDirectories: true)
+        #expect(throws: ExitCode(MutantKitExit.operationalError)) {
+            _ = try PlanCommand.loadIncludeFilter("adir", root: root)
+        }
+    }
 }

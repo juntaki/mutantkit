@@ -223,6 +223,28 @@ struct GitDiffTests {
         }
     }
 
+    @Test("A git failure without stderr says whether git exited or its output was not fully captured")
+    func silentFailureDetailNamesTheCause() async {
+        for complete in [true, false] {
+            do {
+                _ = try await GitDiff.changedLines(since: "HEAD", in: URL(fileURLWithPath: "/tmp")) { _, _, _, _ in
+                    ProcessResult(
+                        exitCode: complete ? 128 : 0, standardOutput: Data(), standardError: Data(),
+                        durationSeconds: 0, timedOut: false, terminatingSignal: nil,
+                        outputComplete: complete, cleanupVerified: true
+                    )
+                }
+                Issue.record("expected an error")
+            } catch let error as GitDiffError {
+                let text = error.description
+                #expect(text.contains(complete ? "git exited" : "could not be fully captured"))
+                #expect(!text.contains(complete ? "fully captured" : "git exited"))
+            } catch {
+                Issue.record("unexpected error \(error)")
+            }
+        }
+    }
+
     private func gitConfig(_ root: URL, _ key: String, _ value: String) async throws {
         let result = try await ProcessSupervisor.run(
             executable: "/usr/bin/git", arguments: ["config", key, value], workingDirectory: root, timeoutSeconds: 30

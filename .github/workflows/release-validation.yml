@@ -2,8 +2,8 @@ name: Release validation
 
 # What this workflow proves, and why it is not part of `ci.yml` or `release.yml`.
 #
-# `ci.yml` proves the *override* path: `ror-schemata-differential` and
-# `ios-simulator-schemata-runtime` both build the schemata runtime archives out
+# `ci.yml` proves the *override* path: `ror-schemata-differential` and the
+# `xcode-project-schemata` acceptance fixture both build the schemata runtime archives out
 # of this checkout and hand them to the CLI through
 # `MUTANTKIT_SCHEMATA_RUNTIME_LIB_OVERRIDE`. That proves the runtime works when a
 # developer points at one. It proves nothing about the path an end user is on,
@@ -644,7 +644,7 @@ jobs:
   #   `iphonesimulator/libMutantKitSchemataRuntime.a` is a genuine, correctly
   #   built archive resolving with `.bundled` provenance — both slices present,
   #   real iOS-Simulator LC_BUILD_VERSION, both v3 runtime symbols exported.
-  #   The same depth `ci.yml`'s `ios-simulator-schemata-runtime` applies to the
+  #   The same depth `ci.yml`'s `xcode-project-schemata` fixture applies to the
   #   source-built archive, applied to the *packaged* one instead.
   # - `xcodeProjectSchemataRunSucceedsFromBundledRuntimeAlone`: a real, full
   #   plan/run against a real, fully-covered Xcode project fixture

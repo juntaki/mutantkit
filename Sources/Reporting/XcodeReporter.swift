@@ -71,7 +71,7 @@ public struct XcodeReporter: Reporter {
         )
 
         for violation in report.integrity.violations {
-            var message = "\(FailClosed.headline): \(violation.kind.rawValue) — \(singleLine(violation.detail))"
+            var message = "\(FailClosed.headline(for: report)): \(FailClosed.violationText(violation, in: report, detail: singleLine(violation.detail)))"
             if let id = violation.mutationID {
                 message += " — run `mutantkit inspect \(id.rawValue)` for details."
             }
@@ -82,7 +82,7 @@ public struct XcodeReporter: Reporter {
             if let id = violation.mutationID, let point = pointsByID[id] {
                 lines.append("\(path(for: point.file, in: report)):\(point.line):\(point.column): error: \(message)")
             } else {
-                lines.append("\(report.projectRoot):1:1: error: \(message)")
+                lines.append("\(report.projectRoot):1:1: \(report.isInterruptionOnly ? "warning" : "error"): \(message)")
             }
         }
         return lines

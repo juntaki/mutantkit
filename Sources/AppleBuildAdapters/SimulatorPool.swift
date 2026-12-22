@@ -171,6 +171,8 @@ public actor SimulatorPool {
     /// older generation is stale and its result is never committed.
     var generation = 0
     let timeoutSeconds: Double
+    /// Host load, read per listing to scale its budget (see `LoadScaledBudget`).
+    let loadSampler: LoadScaledBudget.Sampler
     let workingDirectory: URL
     let runProcess: ProcessRunner
     /// Where this tool records the clones it creates (see `SimulatorCloneLedger`).
@@ -182,8 +184,10 @@ public actor SimulatorPool {
         workingDirectory: URL,
         timeoutSeconds: Double = ToolBudgets.boundedToolSeconds,
         processRunner: ProcessRunner? = nil,
-        cloneLedgerDirectory: URL? = nil
+        cloneLedgerDirectory: URL? = nil,
+        loadSampler: @escaping LoadScaledBudget.Sampler = LoadScaledBudget.systemSampler
     ) {
+        self.loadSampler = loadSampler
         self.cloneLedgerDirectory = cloneLedgerDirectory ?? SimulatorCloneLedger.defaultDirectory
         self.workingDirectory = workingDirectory
         self.timeoutSeconds = timeoutSeconds
@@ -594,17 +598,22 @@ public actor SimulatorPool {
     }
 
     private func runSimctlList(_ arguments: [String]) async throws -> Data {
+        let budget = LoadScaledBudget.current(base: timeoutSeconds, sampler: loadSampler)
         let result: ProcessResult
         do {
-            result = try await runProcess(ToolPaths.xcrun, arguments, workingDirectory, timeoutSeconds)
+            result = try await runProcess(ToolPaths.xcrun, arguments, workingDirectory, budget.seconds)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             throw SimulatorPoolError.simctlFailed(detail: "\(error)")
         }
         guard result.succeededWithCompleteOutput else {
+            // A timeout names its budget first, so truncation cannot drop it.
+            let output = result.timedOut
+                ? "\(result.failureDiagnosis(budgetSeconds: budget.seconds))\n\(result.combinedOutput)"
+                : result.combinedOutput
             throw SimulatorPoolError.simctlFailed(
-                detail: OutputRedactor.redactAndTruncate(result.combinedOutput, limit: 400)
+                detail: OutputRedactor.redactAndTruncate(output, limit: 400)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
             )
         }

@@ -2,6 +2,7 @@ import AppleBuildAdapters
 import Foundation
 import MutationExecution
 import MutationModel
+import Reporting
 
 /// The environment/config diagnostics `mutantkit doctor` runs, factored out so
 /// `mutantkit setup` can run the exact same checks as one step of its own
@@ -131,18 +132,21 @@ enum ReadinessCheck {
     }
 
     static func render(_ diagnosis: BuildDiagnosis) -> String {
-        diagnosis.items.map { item in
+        var table = TextTable(columns: [.init(), .init(), .init()], separator: " ", showsHeader: false)
+        for item in diagnosis.items {
             let mark = switch item.status {
             case .ok: "✓"
             case .warning: "!"
             case .failure: "✗"
             }
-            var line = "\(mark) \(item.name.padding(toLength: max(22, item.name.count), withPad: " ", startingAt: 0)) \(item.detail)"
-            if let remedy = item.remedy {
-                line += "\n  └─ \(remedy)"
-            }
-            return line
-        }.joined(separator: "\n")
+            table.addRow([mark, item.name, item.detail])
+        }
+        var lines: [String] = []
+        for (item, line) in zip(diagnosis.items, table.render()) {
+            lines.append(line)
+            if let remedy = item.remedy { lines.append("  └─ \(remedy)") }
+        }
+        return lines.joined(separator: "\n")
     }
 
     // Config is optional here on purpose: doctor has to work *before* there is
@@ -160,7 +164,7 @@ enum ReadinessCheck {
             switch error {
             case .notFound:
                 break
-            case .unreadable, .malformed, .unsupportedVersion, .unknownKey, .invalidEnvironmentValue:
+            case .malformed, .unsupportedVersion, .unknownKey, .invalidEnvironmentValue:
                 configStatus = DiagnosisItem(
                     name: "Configuration",
                     status: .failure,
@@ -169,6 +173,14 @@ enum ReadinessCheck {
                     remedy: "Fix mutantkit.yml, or remove it to fall back to defaults."
                 )
             }
+        } catch let error as UserFileError {
+            configStatus = DiagnosisItem(
+                name: "Configuration",
+                status: .failure,
+                code: .configurationInvalid,
+                detail: error.description,
+                remedy: "Fix mutantkit.yml, or remove it to fall back to defaults."
+            )
         } catch {
             configStatus = DiagnosisItem(name: "Configuration", status: .failure, code: .configurationInvalid, detail: "\(error)")
         }

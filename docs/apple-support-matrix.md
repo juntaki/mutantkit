@@ -156,14 +156,14 @@ table names the test framework each is proven against:
 | Selection mechanism | XCTest | Swift Testing |
 |---|---|---|
 | `-only-testing:` (unbatched, `selectCoveringTests` alone) | **Supported** — `XcodeCoverageSelectionAcceptanceTests` | **Supported** — `XcodeSwiftTestingAcceptanceTests.swiftTestingCoverageSelectionNarrowsAttribution` |
-| Batched `.xctestrun` `OnlyTestIdentifiers` (`testBatchSize` + `selectCoveringTests`) | **Supported** — `XcodeBatchTestingAcceptanceTests` | **Supported** — `XcodeBatchTestingSwiftTestingAcceptanceTests`, confirming empirically that the bare `qualifiedName` (no trailing `()`) is the correct `OnlyTestIdentifiers` form for a Swift Testing target, against a real `xcodebuild` batch run |
+| Batched `.xctestrun` `OnlyTestIdentifiers` (`testBatchSize` + `selectCoveringTests`) | **Supported** — `XcodeWaveEarlyKillAcceptanceTests` | **Supported** — `XcodeBatchTestingSwiftTestingAcceptanceTests`, confirming empirically that the bare `qualifiedName` (no trailing `()`) is the correct `OnlyTestIdentifiers` form for a Swift Testing target, against a real `xcodebuild` batch run |
 
 `testBatchSize` remains a non-default, opt-in setting: it is slower than
 `simulatorPool` at scale and is kept for CI runners that restrict
 simulator-clone provisioning (see `docs/execution.md`).
 
 **Known coverage limits:** both batched-selection
-acceptance suites (`XcodeBatchTestingAcceptanceTests` and its Swift Testing
+acceptance suites (`XcodeWaveEarlyKillAcceptanceTests` and its Swift Testing
 mirror) exercise exactly one shape — two mutants whose selection is the
 identical two-test pair, landing in one batch, everything killed as
 expected. Neither one separately proves single-sided narrowing within a
@@ -247,9 +247,9 @@ The public repo's `.github/workflows/ci.yml`, run on every push/PR (no
   fixture runs on every push. Each job passes only if every suite named in
   its fixture's `filter` executed at least one test (read from SwiftPM's
   structured xunit results, not a log line count).
-- **`ror-schemata-differential`** and **`ios-simulator-schemata-runtime`**
-  prove the schemata runtime's real linked behavior (not just lowered
-  source), on macOS and iOS Simulator respectively.
+- **`ror-schemata-differential`** and the **`xcode-project-schemata`**
+  acceptance fixture prove the schemata runtime's real linked behavior (not
+  just lowered source), on macOS and iOS Simulator respectively.
 - **`merge-gate`** — the one required status. It reads the result of every
   job in its own `needs:` list and requires each to be `success` — a skip
   or cancellation (including the `matrix` job failing, which skips the

@@ -6,7 +6,7 @@ import Testing
 /// `DocumentedVersionPinConsistencyTests` do — this time over the prose
 /// this repository actually ships.
 ///
-/// The audit: `skills/mutantkit/SKILL.md` — shipped as a Claude Code and
+/// The audit: `plugins/mutantkit/skills/mutantkit/SKILL.md` — shipped as a Claude Code and
 /// Codex plugin skill, and therefore read by an agent that then edits a
 /// user's `mutantkit.yml` — told that agent, unconditionally, that
 /// "`schemata` is faster and supported for `swiftPackageMacOS` and
@@ -51,7 +51,7 @@ struct ShippedGuidancePerformanceClaimTests {
     private static var shippedProse: [URL] {
         let root = repositoryRoot
         var files = [root.appendingPathComponent("README.md")]
-        for directory in ["docs", "skills"] {
+        for directory in ["docs", "plugins"] {
             let base = root.appendingPathComponent(directory)
             guard let walker = FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil) else { continue }
             for case let url as URL in walker where url.pathExtension == "md" {
@@ -170,7 +170,7 @@ struct ShippedGuidancePerformanceClaimTests {
 
     // MARK: - The rules are tested against the wording that actually shipped
 
-    /// Verbatim from `skills/mutantkit/SKILL.md` before the fix. If either
+    /// Verbatim from `plugins/mutantkit/skills/mutantkit/SKILL.md` before the fix. If either
     /// rule stops flagging this, the gate has stopped gating.
     private static let shippedDefect = """
     `execution.strategy` (`isolated` default; `schemata` is faster and supported

@@ -1,3 +1,4 @@
+import ArgumentParser
 @testable import CLI
 import Foundation
 import MutationExecution
@@ -132,6 +133,34 @@ struct FileDescriptorBudgetTests {
         configuration.execution.workers = 10
         RunCommand.budgetWorkers(&configuration, softLimit: 220)
         #expect(configuration.execution.workers == 3 && configuration.execution.coverageWorkers == 3)
+    }
+
+    @Test("Workers beyond the mutant count are capped to it, and at least one worker remains")
+    func workersCappedToMutantCount() throws {
+        var configuration = Configuration()
+        configuration.execution.workers = 99999
+        let hashBefore = try configuration.configurationHash
+        RunCommand.capWorkersToMutantCount(&configuration, mutantCount: 6)
+        #expect(configuration.execution.workers == 6)
+        #expect(try configuration.configurationHash == hashBefore)
+
+        configuration.execution.workers = 3
+        RunCommand.capWorkersToMutantCount(&configuration, mutantCount: 6)
+        #expect(configuration.execution.workers == 3)
+
+        configuration.execution.workers = 4
+        RunCommand.capWorkersToMutantCount(&configuration, mutantCount: 0)
+        #expect(configuration.execution.workers == 1)
+    }
+
+    @Test("A non-positive --workers or --max-mutants is rejected as the flag, before any config key is touched")
+    func overrideFlagsValidated() throws {
+        var configuration = Configuration()
+        var options = try OverrideOptions.parse(["--workers", "0"])
+        #expect(throws: ExitCode(MutantKitExit.operationalError)) { try options.apply(to: &configuration) }
+        options = try OverrideOptions.parse(["--max-mutants", "0"])
+        #expect(throws: ExitCode(MutantKitExit.operationalError)) { try options.apply(to: &configuration) }
+        #expect(configuration.execution.workers == nil && configuration.execution.budget.maxMutants == nil)
     }
 
     @Test("The resource snapshot records the effective limit and reads old manifests as unknown")

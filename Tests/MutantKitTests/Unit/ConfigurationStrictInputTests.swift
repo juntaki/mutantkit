@@ -59,6 +59,14 @@ struct ConfigurationStrictInputTests {
         }
     }
 
+    @Test("An unknown project.kind lists the valid kinds")
+    func unknownProjectKindListsValidKinds() {
+        let text = message("project:\n  kind: linuxThing\n")
+        #expect(text.contains("linuxThing"), "\(text)")
+        let valid = ProjectKind.allCases.map(\.rawValue).joined(separator: ", ")
+        #expect(text.contains("Valid kinds: \(valid)."), "\(text)")
+    }
+
     @Test("A misspelled top-level or nested key is rejected, naming the key and where it is")
     func unknownKeys() {
         let top = message("exectuion:\n  workers: 2\n")

@@ -17,7 +17,7 @@ import Testing
 /// `simctl` call. Real, machine-dependent destination discovery (an actual
 /// `simctl` call finding an actual simulator) is an integration concern and
 /// lives in `XcodeConfigDetectorAcceptanceTests.swift` instead, gated on
-/// `Acceptance.simulatorEnabled` with its own explicit CI matrix entry.
+/// `Acceptance.simulatorEnabled` run by a CI matrix entry.
 @Suite("Xcode config auto-detection (Phase C13)")
 struct XcodeConfigDetectorTests {
     // MARK: - Test-target extraction from a real .xcscheme

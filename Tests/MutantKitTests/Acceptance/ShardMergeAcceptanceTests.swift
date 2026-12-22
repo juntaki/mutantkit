@@ -36,66 +36,22 @@ struct ShardMergeAcceptanceTests {
         Dictionary(uniqueKeysWithValues: report.results.map { ($0.id, $0.outcome) })
     }
 
-    @Test("Three shards merge to the same outcomes as one unsharded run")
+    /// The shards run first, in one working directory and without
+    /// `--no-resume`, and each must leave a checkpoint of its own. Shards keep
+    /// their parent's plan ID, so keying a checkpoint on that would have each
+    /// shard resume from its siblings' results and then report outcomes for
+    /// mutations absent from its own plan. On a CI matrix — separate machines,
+    /// separate disks — it would not reproduce locally either. The staged copy
+    /// is not a git repository, so nothing is actually resumed here: the
+    /// checkpoint count is what catches a shared key.
+    @Test("Three shards merge to the same outcomes as one unsharded run, each with its own checkpoint")
     func shardedRunAgreesWithUnshardedRun() throws {
         let directory = try stage()
         defer { try? FileManager.default.removeItem(at: directory) }
 
         try Acceptance.run(["plan", "--output", "plan.json"], in: directory)
-
-        // Unsharded, for reference.
-        try Acceptance.run(["run", "--plan", "plan.json", "--report", "json"], in: directory)
-        let whole = try MutationPlan.decoder().decode(
-            RunReport.self,
-            from: Data(contentsOf: directory.appendingPathComponent(".mutantkit/report.json"))
-        )
-
         try Acceptance.run(["shard", "plan.json", "--count", "3", "-o", "shards"], in: directory)
 
-        for index in 0 ..< 3 {
-            let shard = try Acceptance.run(
-                ["run", "--plan", "shards/plan.\(index).json", "-o", "r\(index).json",
-                 "--report", "json", "--no-resume"],
-                in: directory
-            )
-            #expect(shard.exitCode == 0, "shard \(index): \(shard.output)")
-        }
-
-        let merged = try Acceptance.run(
-            ["merge", "r0.json", "r1.json", "r2.json", "--plan", "plan.json", "-o", "merged.json"],
-            in: directory
-        )
-        #expect(merged.exitCode == 0, "\(merged.output)")
-
-        let combined = try MutationPlan.decoder().decode(
-            RunReport.self,
-            from: Data(contentsOf: directory.appendingPathComponent("merged.json"))
-        )
-
-        // Merging re-checks the invariants against the *whole* plan, which is the
-        // only place a mutant lost between shards can surface: each shard
-        // reconciles perfectly against its own subset while the run as a whole
-        // silently drops it.
-        #expect(combined.integrity.violations.isEmpty, "\(combined.integrity.violations.map(\.detail))")
-        #expect(outcomes(combined) == outcomes(whole))
-        #expect(combined.score?.killed == whole.score?.killed)
-        #expect(combined.score?.survived == whole.score?.survived)
-    }
-
-    /// Shards keep their parent's plan ID, so keying a checkpoint on that would
-    /// have each shard resume from its siblings' results and then report outcomes
-    /// for mutations absent from its own plan. On a CI matrix — separate machines,
-    /// separate disks — it would not reproduce locally either.
-    @Test("Shards of one plan do not share a checkpoint")
-    func shardsDoNotShareACheckpoint() throws {
-        let directory = try stage()
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        try Acceptance.run(["plan", "--output", "plan.json"], in: directory)
-        try Acceptance.run(["shard", "plan.json", "--count", "3", "-o", "shards"], in: directory)
-
-        // Run every shard in one working directory, without --no-resume, so any
-        // checkpoint collision has every chance to happen.
         for index in 0 ..< 3 {
             let shard = try Acceptance.run(
                 ["run", "--plan", "shards/plan.\(index).json", "-o", "r\(index).json", "--report", "json"],
@@ -108,6 +64,33 @@ struct ShardMergeAcceptanceTests {
             .contentsOfDirectory(atPath: directory.appendingPathComponent(".mutantkit").path)
             .filter { $0.hasPrefix("checkpoint-") }
         #expect(checkpoints.count == 3, "each shard needs its own checkpoint, found \(checkpoints)")
+
+        let merged = try Acceptance.run(
+            ["merge", "r0.json", "r1.json", "r2.json", "--plan", "plan.json", "-o", "merged.json"],
+            in: directory
+        )
+        #expect(merged.exitCode == 0, "\(merged.output)")
+
+        let combined = try MutationPlan.decoder().decode(
+            RunReport.self,
+            from: Data(contentsOf: directory.appendingPathComponent("merged.json"))
+        )
+
+        // Unsharded, for reference.
+        try Acceptance.run(["run", "--plan", "plan.json", "--report", "json", "--no-resume"], in: directory)
+        let whole = try MutationPlan.decoder().decode(
+            RunReport.self,
+            from: Data(contentsOf: directory.appendingPathComponent(".mutantkit/report.json"))
+        )
+
+        // Merging re-checks the invariants against the *whole* plan, which is the
+        // only place a mutant lost between shards can surface: each shard
+        // reconciles perfectly against its own subset while the run as a whole
+        // silently drops it.
+        #expect(combined.integrity.violations.isEmpty, "\(combined.integrity.violations.map(\.detail))")
+        #expect(outcomes(combined) == outcomes(whole))
+        #expect(combined.score?.killed == whole.score?.killed)
+        #expect(combined.score?.survived == whole.score?.survived)
     }
 
     /// Assignment is by mutation ID, so re-sharding cannot move a mutant.

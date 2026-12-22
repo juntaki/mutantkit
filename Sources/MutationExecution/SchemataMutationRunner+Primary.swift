@@ -291,7 +291,11 @@ extension SchemataMutationRunner {
             buildProductHash: state.artifact.productHash,
             applicationEvidence: .schemata(observation),
             buildCommand: state.artifact.command,
-            testCommand: run.command
+            testCommand: run.command,
+            testAttempts: [TestAttemptEvidence(
+                selectedTests: dispatch.selectedTests?.map(\.onlyTestingArgument).sorted(),
+                status: run.status.rawValue, summary: run.summary, command: run.command
+            )]
         )
         let buildObservation = BuildObservation(
             outcome: .succeeded(buildProductHash: state.artifact.productHash, command: state.artifact.command)
@@ -377,14 +381,15 @@ extension SchemataMutationRunner {
         let primaryTimedOut = run.status == .timedOut
 
         guard requirement != .none else {
-            let record = finalize(
+            let finalized = finalizeObserved(
                 point: dispatch.point, sourceApplication: .applied(evidence), build: buildObservation, test: testObservation
             )
             return .settled(.verified(TargetRecord(
                 targetIdentity: Self.targetIdentity(for: entry),
-                record: record,
+                record: finalized.record,
                 durationSeconds: Date().timeIntervalSince(dispatch.started),
-                testDurationSeconds: Date().timeIntervalSince(dispatch.testStarted)
+                testDurationSeconds: Date().timeIntervalSince(dispatch.testStarted),
+                observations: finalized.observations
             )), primaryTimedOut: primaryTimedOut)
         }
 
@@ -427,7 +432,8 @@ extension SchemataMutationRunner {
         // conformance is optional, mirroring `BatchTestable`: one that does
         // not conform simply never gets asked, and every entry runs the
         // unbatched way exactly as it always has.
-        guard schemataTokenBatchSize > 1, let batchable = batchableTest else { return BatchedPrimaries() }
+        // A cancelled run starts no batched run either (it would only yield termination artifacts).
+        guard schemataTokenBatchSize > 1, let batchable = batchableTest, !Task.isCancelled else { return BatchedPrimaries() }
 
         var dispatchesByMutationID: [MutationID: PrimaryDispatch] = [:]
         for entry in embeddedEntries {
@@ -499,7 +505,7 @@ extension SchemataMutationRunner {
         for chunkStart in stride(from: 0, to: dispatchGroups.count, by: schemataTokenBatchSize) {
             // An aborting run dispatches no further group, exactly like a
             // pending containment rebuild.
-            guard !batched.containmentPending, RunContainmentMonitor.current?.isAborted != true else {
+            guard !batched.containmentPending, !Task.isCancelled, RunContainmentMonitor.current?.isAborted != true else {
                 for (_, dispatch) in dispatchGroups[chunkStart...] {
                     try? FileManager.default.removeItem(at: dispatch.evidenceDirectory)
                 }
@@ -570,7 +576,7 @@ extension SchemataMutationRunner {
                     entry, dispatch: dispatch, run: run, attribution: .batch, state: state
                 )
                 batched.containmentPending = true
-            } else if groupTimedOut || (run.status == .infrastructureFailure && batched.containmentPending) {
+            } else if groupTimedOut || (run.status == .infrastructureFailure && (batched.containmentPending || Task.isCancelled)) {
                 try? FileManager.default.removeItem(at: dispatch.evidenceDirectory)
             } else if run.status == .infrastructureFailure {
                 // The *shared invocation's* attribution failed for this one mutant, not proof the mutant is
