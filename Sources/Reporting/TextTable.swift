@@ -1,3 +1,8 @@
+// Foundation is needed off Darwin only.
+#if !canImport(Darwin)
+    import Foundation
+#endif
+
 /// The single place column layout for human-readable text is decided.
 ///
 /// Column widths come from the *content* (header and every cell), measured

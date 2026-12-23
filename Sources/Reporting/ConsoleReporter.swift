@@ -1,5 +1,10 @@
 import MutationModel
 
+// Foundation is needed off Darwin only.
+#if !canImport(Darwin)
+    import Foundation
+#endif
+
 #if canImport(Darwin)
     import Darwin
 #endif

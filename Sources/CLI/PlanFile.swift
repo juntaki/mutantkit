@@ -1,6 +1,11 @@
 import ArgumentParser
 import MutationModel
 
+// Foundation is needed off Darwin only.
+#if !canImport(Darwin)
+    import Foundation
+#endif
+
 enum PlanFile {
     /// Reads and validates the plan at `path`. File-system and JSON-shape
     /// failures become `UserFileError`; a well-formed plan that fails

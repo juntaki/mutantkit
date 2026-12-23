@@ -1,6 +1,11 @@
 import ArgumentParser
 import MutationModel
 
+// Foundation is needed off Darwin only.
+#if !canImport(Darwin)
+    import Foundation
+#endif
+
 /// One option rule that was broken. `description` is the complete message the
 /// user sees, always naming the flag.
 struct OptionRuleViolation: Error, Equatable, CustomStringConvertible {

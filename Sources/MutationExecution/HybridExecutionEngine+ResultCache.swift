@@ -1,6 +1,11 @@
 import MutationModel
 import SwiftFrontend
 
+// Foundation is needed off Darwin only.
+#if !canImport(Darwin)
+    import Foundation
+#endif
+
 extension HybridExecutionEngine {
     /// Serves what an earlier run stored for this tree, once this run's baseline is green (as the isolated runner
     /// does), and returns the hits with the programs left to run: a hit's entries leave them, so a chunk whose

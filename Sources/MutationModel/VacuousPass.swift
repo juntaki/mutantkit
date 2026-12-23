@@ -1,3 +1,8 @@
+// Foundation is needed off Darwin only.
+#if !canImport(Darwin)
+    import Foundation
+#endif
+
 /// The one rule for a verdict command that would otherwise report success
 /// having checked nothing. Two shapes, kept deliberately different:
 ///

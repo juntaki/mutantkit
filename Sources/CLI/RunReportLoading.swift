@@ -1,6 +1,11 @@
 import ArgumentParser
 import MutationModel
 
+// Foundation is needed off Darwin only.
+#if !canImport(Darwin)
+    import Foundation
+#endif
+
 extension RunReport {
     /// Reads and decodes a report from disk for the report-consuming commands.
     ///
