@@ -173,9 +173,13 @@ struct LocalPathDependencyAcceptanceTests {
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         let names = try FileManager.default.contentsOfDirectory(atPath: source.path).filter { $0.hasPrefix("checkpoint-") }
         for name in names {
-            try FileManager.default.moveItem(
-                at: source.appendingPathComponent(name), to: destination.appendingPathComponent(name)
-            )
+            let target = destination.appendingPathComponent(name)
+            // A run in between writes its own record under the same name; the
+            // one being moved back replaces it.
+            if FileManager.default.fileExists(atPath: target.path) {
+                try FileManager.default.removeItem(at: target)
+            }
+            try FileManager.default.moveItem(at: source.appendingPathComponent(name), to: target)
         }
         return names.count
     }
