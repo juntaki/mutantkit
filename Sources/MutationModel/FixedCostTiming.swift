@@ -1,5 +1,3 @@
-import Foundation
-
 /// Where the run's fixed cost went, derived from `GateTimingRecorder` spans.
 /// Observation only: nothing here feeds scheduling or a verdict.
 ///

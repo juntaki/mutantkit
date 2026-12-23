@@ -1,5 +1,3 @@
-import Foundation
-
 /// The one rule for a verdict command that would otherwise report success
 /// having checked nothing. Two shapes, kept deliberately different:
 ///

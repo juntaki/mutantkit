@@ -1,4 +1,3 @@
-import Foundation
 import MutationModel
 
 #if canImport(Darwin)

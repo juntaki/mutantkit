@@ -1,5 +1,4 @@
 import ArgumentParser
-import Foundation
 import MutationModel
 
 /// One option rule that was broken. `description` is the complete message the
