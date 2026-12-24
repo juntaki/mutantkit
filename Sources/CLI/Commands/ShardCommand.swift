@@ -26,7 +26,11 @@ struct ShardCommand: AsyncParsableCommand {
 
     func run() async throws {
         let planURL = URL(fileURLWithPath: plan)
-        let loadedPlan = try MutationPlan.decode(from: Data(contentsOf: planURL))
+        let loadedPlan = try PlanFile.load(path: plan)
+        try OptionRules.enforce(OptionRules.integer(
+            "--count", count, atLeast: 1, atMost: max(1, loadedPlan.mutations.count),
+            maximumReason: "the number of mutants in the plan"
+        ))
         let shards = try PlanSharding.shard(plan: loadedPlan, count: count)
 
         let directory = URL(fileURLWithPath: outputDirectory)
@@ -39,6 +43,10 @@ struct ShardCommand: AsyncParsableCommand {
             print("\(url.path): \(shard.mutations.count) mutation(s)")
         }
 
+        let empty = shards.filter { $0.mutations.isEmpty }.count
+        if empty > 0, shards.count > 1 {
+            StderrDiagnostics.note("\(empty) of \(shards.count) shard(s) have no mutations (assignment is by mutation ID); use a smaller --count.")
+        }
         print("\nSplit \(loadedPlan.mutations.count) mutation(s) into \(shards.count) shard(s).")
         print("Run each with `mutantkit run --plan \(stem).<n>.json --output results.<n>.json`, then `mutantkit merge`.")
     }

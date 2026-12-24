@@ -61,9 +61,9 @@ public struct HTMLReporter: Reporter {
         // claim about the test suite.
         guard let score = report.score else {
             return """
-            <section class="card fail-closed">
-              <h2>\(FailClosed.headline.htmlEscaped)</h2>
-              <p>\(FailClosed.explanation.htmlEscaped)</p>
+            <section class="card \(report.isInterruptionOnly ? "partial" : "fail-closed")">
+              <h2>\(FailClosed.headline(for: report).htmlEscaped)</h2>
+              <p>\(FailClosed.explanation(for: report).htmlEscaped)</p>
             </section>
             """
         }
@@ -111,6 +111,8 @@ public struct HTMLReporter: Reporter {
         let integrity = report.integrity
         let badge = integrity.passed
             ? #"<span class="badge ok">passed</span>"#
+            : report.isInterruptionOnly
+            ? #"<span class="badge warn">interrupted</span>"#
             : #"<span class="badge bad">failed</span>"#
 
         var html = """
@@ -126,12 +128,14 @@ public struct HTMLReporter: Reporter {
         """
 
         if !integrity.violations.isEmpty {
-            html += "\n  <h3>Violations</h3>\n  <ul class=\"violations\">"
+            html += "\n  <h3>\(report.isInterruptionOnly ? "Not run" : "Violations")</h3>\n  <ul class=\"\(report.isInterruptionOnly ? "not-run" : "violations")\">"
             for violation in integrity.violations {
                 let id = violation.mutationID.map { " <code>\($0.rawValue.htmlEscaped)</code>" } ?? ""
+                // An interruption is not a broken invariant: the raw invariant code is for real violations only.
+                let label = report.isInterruptionOnly ? "" : "<strong>\(violation.kind.rawValue.htmlEscaped)</strong>\(id)<br>"
                 html += """
 
-                    <li><strong>\(violation.kind.rawValue.htmlEscaped)</strong>\(id)<br>\(violation.detail.htmlEscaped)</li>
+                    <li>\(label)\(violation.detail.htmlEscaped)</li>
                 """
             }
             html += "\n  </ul>"

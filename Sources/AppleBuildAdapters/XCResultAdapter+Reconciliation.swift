@@ -60,3 +60,12 @@ extension XCResultAdapter {
         )
     }
 }
+
+extension TestSummaryJSON {
+    /// A passing bundle's diagnosis: never says "All" when tests were skipped.
+    var passDiagnosis: String {
+        skippedTests == 0
+            ? "All \(passedTests) of \(totalTestCount) tests passed."
+            : "\(passedTests) of \(totalTestCount) tests passed, \(skippedTests) skipped."
+    }
+}

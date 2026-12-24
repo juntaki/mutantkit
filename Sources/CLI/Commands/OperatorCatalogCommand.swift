@@ -2,6 +2,7 @@ import ArgumentParser
 import Foundation
 import MutationModel
 import MutationPlanner
+import Reporting
 
 /// Lists every mutation operator this binary ships, read straight from
 /// `MutationRegistry` — the same registry `plan`/`run` resolve against to
@@ -108,22 +109,11 @@ struct OperatorCatalogCommand: ParsableCommand {
     static func renderTable(_ entries: [OperatorCatalogEntry]) -> String {
         guard !entries.isEmpty else { return "No operators registered." }
 
-        let idWidth = max(entries.map(\.id.count).max() ?? 0, "ID".count)
-        let profileWidth = max(entries.map { profileLabel($0.reachableProfile).count }.max() ?? 0, "PROFILE".count)
-        let confidenceWidth = max(entries.map(\.confidence.rawValue.count).max() ?? 0, "CONFIDENCE".count)
-
-        func row(_ id: String, _ profile: String, _ confidence: String, _ summary: String) -> String {
-            id.padding(toLength: idWidth, withPad: " ", startingAt: 0) + "  "
-                + profile.padding(toLength: profileWidth, withPad: " ", startingAt: 0) + "  "
-                + confidence.padding(toLength: confidenceWidth, withPad: " ", startingAt: 0) + "  "
-                + summary
-        }
-
-        var lines = [row("ID", "PROFILE", "CONFIDENCE", "SUMMARY")]
+        var table = TextTable(columns: [.init("ID"), .init("PROFILE"), .init("CONFIDENCE"), .init("SUMMARY")])
         for entry in entries {
-            lines.append(row(entry.id, profileLabel(entry.reachableProfile), entry.confidence.rawValue, entry.summary))
+            table.addRow([entry.id, profileLabel(entry.reachableProfile), entry.confidence.rawValue, entry.summary])
         }
-        return lines.joined(separator: "\n")
+        return table.rendered()
     }
 
     static func renderDetail(_ entry: OperatorCatalogEntry) -> String {

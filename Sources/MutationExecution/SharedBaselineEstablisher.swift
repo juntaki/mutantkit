@@ -168,8 +168,12 @@ public enum SharedBaselineEstablisher {
     /// summary is reduced to numbers, and the first is an infrastructure
     /// fact while the second is a real red suite.
     public static func suiteDidNotPassDiagnosis(_ run: TestRunResult) -> String {
-        """
-        The unmutated suite did not pass (\(run.status.rawValue)): \(run.diagnosis) Every \
+        let failing = run.summary?.failingTests ?? []
+        let named = failing.isEmpty ? "" : " Failing test(s): "
+            + failing.prefix(10).joined(separator: ", ")
+            + (failing.count > 10 ? " (and \(failing.count - 10) more)" : "") + "."
+        return """
+        The unmutated suite did not pass (\(run.status.rawValue)): \(run.diagnosis)\(named) Every \
         mutant is measured against this run, so nothing can be concluded until it is green.
         """
     }

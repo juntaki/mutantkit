@@ -35,7 +35,7 @@ drift apart; update both together.
 | `swiftPackageMacOS` | XCTest + Swift Testing, mixed in one bundle | host (macOS) | **Supported** | `SchemataSupportedMatrixSwiftPMMacOSAcceptanceTests.mixedFrameworksFullyActivate` |
 | `xcodeProject` | XCTest | iOS Simulator | **Supported** | `SchemataMatrixIOSSimulatorAcceptanceTests.fullyActivatesNoFallback` + `startupHitAndReceiptUUIDMatchOnIOSSimulator` (override) + `ReleaseBundledSchemataXcodeIOSSimulatorAcceptanceTests.xcodeProjectSchemataRunSucceedsFromBundledRuntimeAlone` (bundled release runtime, no override) |
 | `swiftPackageApple` (SwiftPM package for a non-host Apple platform) | XCTest | iOS Simulator | **Unsupported** | `SchemataSupportedMatrixSwiftPackageAppleAcceptanceTests` — pinned, see below |
-| `xcodeWorkspace` | XCTest | iOS Simulator | **Supported** | `SchemataSupportedMatrixXcodeWorkspaceAcceptanceTests.requestingSchemataExecutesAndOnlyUncoveredMutationsFallBack` |
+| `xcodeWorkspace` | XCTest | iOS Simulator | **Supported** | `SchemataSupportedMatrixWorkspaceAcceptanceTests.requestingSchemataExecutesAndOnlyUncoveredMutationsFallBack` |
 
 Swift Testing vs. XCTest is not tested separately for `xcodeProject`: schemata
 activation and evidence collection read the same `.xctestrun`-driven test

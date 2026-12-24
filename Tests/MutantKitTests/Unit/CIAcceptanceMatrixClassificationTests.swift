@@ -21,6 +21,9 @@ struct CIAcceptanceMatrixClassificationTests {
         let simulator: String?
         let wave: String?
         let xcode26: Bool?
+        let timeoutMinutes: Int?
+        let schemataRuntime: String?
+        let serial: String?
     }
 
     struct ExcludedSuite: Decodable {
@@ -125,7 +128,7 @@ struct CIAcceptanceMatrixClassificationTests {
 
         for entry in matrix {
             // A `filter` can be a single suite name or a `"A|B"` alternation
-            // (see `ios-simulator-schemata-runtime`'s own job in ci.yml).
+            // (see the `xcode-project-schemata` fixture).
             for suiteName in entry.filter.split(separator: "|").map(String.init) {
                 #expect(
                     declarations[suiteName] != nil,
@@ -223,6 +226,87 @@ struct CIAcceptanceMatrixClassificationTests {
         #expect(Set(names).count == names.count, "duplicate fixture names: \(names)")
     }
 
+    /// `swift test --filter` is a regular expression, so a suite name also
+    /// selects every other suite whose name contains it. Such a suite runs
+    /// unlisted: `assert-tests-ran.sh` would not notice it disappearing, and
+    /// it competes with the listed one for the same runner. Only type names are
+    /// checked, not test function names.
+    @Test("Every filter segment matches only suites its fixture lists")
+    func filtersMatchOnlyListedSuites() throws {
+        let declared = try declaredTypeNames()
+        for entry in try loadMatrix() {
+            let listed = Set(Self.suites(of: entry))
+            for segment in listed {
+                let unlisted = declared.filter { $0.contains(segment) && !listed.contains($0) }
+                #expect(
+                    unlisted.isEmpty,
+                    "fixture '\(entry.fixture)' filter '\(segment)' also runs unlisted \(unlisted.sorted())"
+                )
+            }
+        }
+    }
+
+    /// Every type declared anywhere under `Tests/`: a `--filter` is not
+    /// limited to the acceptance directory.
+    private func declaredTypeNames() throws -> Set<String> {
+        let tests = Acceptance.packageRoot.appendingPathComponent("Tests")
+        let enumerator = try #require(FileManager.default.enumerator(at: tests, includingPropertiesForKeys: nil))
+        var names: Set<String> = []
+        for case let file as URL in enumerator where file.pathExtension == "swift" {
+            let contents = try String(contentsOf: file, encoding: .utf8)
+            for match in contents.matches(of: /\b(?:struct|class|enum|actor)\s+(\w+)/) {
+                names.insert(String(match.1))
+            }
+        }
+        try #require(!names.isEmpty, "found no type declarations under \(tests.path)")
+        return names
+    }
+
+    /// A job's ceiling comes from its fixture's data, never below the 30 minute
+    /// default, and the two long fixtures keep their 45.
+    @Test("Each fixture's timeout comes from ci-fixtures.json")
+    func timeoutsAreDataDriven() throws {
+        let matrix = try loadMatrix()
+        for entry in matrix {
+            let minutes = entry.timeoutMinutes ?? 30
+            #expect((30 ... 60).contains(minutes), "fixture '\(entry.fixture)' has timeoutMinutes \(minutes)")
+        }
+        for fixture in ["xcode-project-schemata", "xcode-wave-early-kill"] {
+            #expect(matrix.first { $0.fixture == fixture }?.timeoutMinutes ?? 30 >= 45, "\(fixture) lost headroom")
+        }
+
+        let workflow = try Self.ciWorkflowText()
+        #expect(workflow.contains("timeoutMinutes: (.timeoutMinutes // 30)"), "the matrix job drops timeoutMinutes")
+        let uses = workflow.components(separatedBy: "timeout-minutes: ${{ matrix.timeoutMinutes }}").count - 1
+        #expect(uses == 2, "both acceptance matrix jobs must read matrix.timeoutMinutes, found \(uses)")
+    }
+
+    /// The schemata runtime override is provisioned by data, so a suite that
+    /// needs it keeps it whatever its fixture is called.
+    @Test("Fixtures whose schemata runs link the runtime ask for it")
+    func schemataRuntimeIsProvisionedByData() throws {
+        let matrix = try loadMatrix()
+        for suite in ["SchemataMatrixIOSSimulatorAcceptanceTests", "SchemataSupportedMatrixWorkspaceAcceptanceTests"] {
+            let entry = try #require(matrix.first { Self.suites(of: $0).contains(suite) }, "no fixture runs \(suite)")
+            #expect(entry.schemataRuntime == "1", "fixture '\(entry.fixture)' does not provision the schemata runtime")
+        }
+        let workflow = try Self.ciWorkflowText()
+        #expect(workflow.contains("if: matrix.schemataRuntime == '1'"))
+        #expect(workflow.contains("then {schemataRuntime}"), "the matrix job drops schemataRuntime")
+    }
+
+    /// A fixture shared by load-sensitive suites asks to run them one at a
+    /// time, and the workflow has to act on that.
+    @Test("A serial fixture runs its suites one at a time")
+    func serialFixturesRunWithoutParallelism() throws {
+        let matrix = try loadMatrix()
+        let entry = try #require(matrix.first { Self.suites(of: $0).contains("ProcessSupervisionAcceptanceTests") })
+        #expect(entry.serial == "1", "fixture '\(entry.fixture)' would run a fixed-timeout suite beside other suites")
+        let workflow = try Self.ciWorkflowText()
+        #expect(workflow.contains("then {serial}"), "the matrix job drops serial")
+        #expect(workflow.contains("matrix.serial == '1' && '--no-parallel'"), "the Acceptance step ignores serial")
+    }
+
     /// The inventory of opt-in suites named in the CI-matrix audit: each is
     /// either run by exactly one fixture or listed in `excluded` with a
     /// stated reason; none may be both, or neither.
@@ -235,7 +319,13 @@ struct CIAcceptanceMatrixClassificationTests {
             "SwiftPackageMacOSXCTestAcceptanceTests",
             "DependencyResolutionPreflightAcceptanceTests",
             "RunAlsoReportAcceptanceTests",
-            "XcodeSchemeScopedSchemataAcceptanceTests"
+            "XcodeSchemeScopedSchemataAcceptanceTests",
+            "SchemataIOSSimulatorRuntimeArtifactAcceptanceTests",
+            "SchemataIOSSimulatorRuntimeLinkAcceptanceTests",
+            "XcodeConfigDetectorAcceptanceTests",
+            "RORSchemataCompileViabilityAcceptanceTests",
+            "SwiftPMDirectCoverageRunnerAcceptanceTests",
+            "ProcessSupervisionAcceptanceTests"
         ]
         let excluded = Dictionary(uniqueKeysWithValues: file.excluded.map { ($0.suite, $0.reason) })
         for suite in audited {

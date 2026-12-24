@@ -43,13 +43,41 @@ struct RunObservabilityTests {
         let started = Date(timeIntervalSince1970: 0)
         let reporter = ProgressReporter(total: 10, label: "per-test coverage", startedAt: started)
 
-        // One of ten done after 60s: nine left at the same rate is ~9m.
-        await reporter.recordCompletion(now: started.addingTimeInterval(60))
-        let line = await reporter.line(now: started.addingTimeInterval(60))
+        // Two of ten done, 60s apart: eight left at that rate is ~8m.
+        await reporter.recordCompletion(now: started.addingTimeInterval(600))
+        await reporter.recordCompletion(now: started.addingTimeInterval(660))
+        let line = await reporter.line(now: started.addingTimeInterval(660))
 
-        #expect(line?.hasPrefix("per-test coverage [1/10] 10%") == true)
-        #expect(line?.contains("elapsed 1m00s") == true)
-        #expect(line?.contains("ETA ~9m00s") == true)
+        #expect(line?.hasPrefix("per-test coverage [2/10] 20%") == true)
+        #expect(line?.contains("elapsed 11m00s") == true)
+        #expect(line?.contains("ETA ~8m00s") == true)
+    }
+
+    /// A fixed up-front cost (baseline, first build) must not be multiplied by the units left.
+    @Test("The ETA rate starts at the first completion, not at construction")
+    func etaIgnoresUpFrontCost() async {
+        let started = Date(timeIntervalSince1970: 0)
+        let reporter = ProgressReporter(total: 13, startedAt: started)
+
+        await reporter.recordCompletion(now: started.addingTimeInterval(20 * 60))
+        await reporter.recordCompletion(now: started.addingTimeInterval(21 * 60))
+        let line = await reporter.line(now: started.addingTimeInterval(21 * 60))
+
+        // 11 left at one per minute: 11m00s, not hours.
+        #expect(line?.contains("ETA ~11m00s") == true)
+    }
+
+    @Test("Before two completions there is no rate, so the ETA says it is estimating")
+    func etaEstimatingUntilTwoCompletions() async {
+        let started = Date(timeIntervalSince1970: 0)
+        let reporter = ProgressReporter(total: 13, startedAt: started)
+
+        #expect(await reporter.line(now: started)?.contains("ETA estimating") == true)
+        await reporter.recordCompletion(now: started.addingTimeInterval(20 * 60))
+        let line = await reporter.line(now: started.addingTimeInterval(20 * 60))
+        #expect(line?.contains("[1/13]") == true)
+        #expect(line?.contains("ETA estimating") == true)
+        #expect(line?.contains("ETA ~") == false)
     }
 
     @Test("An unlabelled counter stays exactly as it read before labels existed")

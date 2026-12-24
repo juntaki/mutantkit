@@ -226,4 +226,42 @@ struct MuterConfigImporterDecodingTests {
             _ = try MuterConfigImporter().importConfiguration(from: missing)
         }
     }
+
+    // MARK: - Unrecognised keys
+
+    @Test("Unrecognised top-level keys are reported as dropped, each by name")
+    func unrecognisedKeysAreReportedDropped() throws {
+        let result = try imported("""
+        executable: /usr/bin/swift
+        arguments: [test]
+        mutationOperatorsList: [RelationalOperatorReplacement]
+        totallyUnknownSetting: 7
+        """)
+
+        for key in ["mutationOperatorsList", "totallyUnknownSetting"] {
+            #expect(try entry(result, field: key).disposition == .dropped)
+        }
+    }
+
+    @Test("A config with only known keys reports nothing unrecognised")
+    func knownKeysOnlyReportsNoDroppedKeys() throws {
+        let result = try imported("""
+        executable: /usr/bin/swift
+        arguments: [test]
+        exclude: [Pods]
+        excludeCalls: [print]
+        coverageThreshold: 0
+        mutationTestTimeout: 90
+        """)
+        #expect(!result.report.entries.contains { $0.disposition == .dropped })
+    }
+
+    @Test("Unrecognised keys in a legacy JSON config are reported too")
+    func unrecognisedKeysInJSON() throws {
+        let result = try imported(
+            #"{"executable":"/usr/bin/swift","arguments":["test"],"mystery":1}"#,
+            sourceName: "muter.conf.json"
+        )
+        #expect(try entry(result, field: "mystery").disposition == .dropped)
+    }
 }

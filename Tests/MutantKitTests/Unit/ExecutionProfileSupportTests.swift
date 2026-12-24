@@ -70,6 +70,47 @@ struct ExecutionProfileSupportTests {
         ) async -> [MutationID: TestRunResult] { fatalError("unused") }
     }
 
+    private struct CoverageOnlyTestAdapter: TestAdapter, CoverageMeasuring {
+        func runBaseline(_ artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double) async throws -> TestRunResult {
+            fatalError("unused")
+        }
+
+        func runMutant(
+            _ point: MutationPoint, artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double
+        ) async throws -> TestRunResult {
+            fatalError("unused")
+        }
+
+        func readCoverage(in workspace: URL, projectRoot: URL) async -> CoverageMap? { fatalError("unused") }
+
+        func measurePerTestCoverage(
+            artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double,
+            scope: Set<String>?, baselineTestDurations: [String: Double]?
+        ) async -> PerTestCoverageMap? { fatalError("unused") }
+    }
+
+    private struct SelectionOnlyTestAdapter: TestAdapter, TestSelecting {
+        func runBaseline(_ artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double) async throws -> TestRunResult {
+            fatalError("unused")
+        }
+
+        func runMutant(
+            _ point: MutationPoint, artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double
+        ) async throws -> TestRunResult {
+            fatalError("unused")
+        }
+
+        func measurePerTestCoverage(
+            artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double,
+            scope: Set<String>?, baselineTestDurations: [String: Double]?
+        ) async -> PerTestCoverageMap? { fatalError("unused") }
+
+        func runMutant(
+            _ point: MutationPoint, artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double,
+            selectedTests: Set<TestIdentifier>?
+        ) async throws -> TestRunResult { fatalError("unused") }
+    }
+
     private struct BareBuildAdapter: BuildAdapter {
         func diagnose() async throws -> BuildDiagnosis { fatalError("unused") }
         func buildBaseline(in workspace: URL) async throws -> BuildArtifact { fatalError("unused") }
@@ -196,6 +237,68 @@ struct ExecutionProfileSupportTests {
         )
         #expect(characteristics.perTestCoverageAdapterCapable == false)
         #expect(characteristics.testAdapterBatchTestable == false)
+    }
+
+    @Test("per-test coverage capability needs both coverage measuring and test selection, not either one")
+    func halfCapableAdaptersReportIncapable() async {
+        let plan = stubPlan(mutations: [], operators: [])
+        let coverageOnly = await ExecutionProfileSupport.characteristics(
+            plan: plan, resolution: resolution(kind: .swiftPackageMacOS, test: CoverageOnlyTestAdapter())
+        )
+        #expect(coverageOnly.perTestCoverageAdapterCapable == false)
+        let selectionOnly = await ExecutionProfileSupport.characteristics(
+            plan: plan, resolution: resolution(kind: .swiftPackageMacOS, test: SelectionOnlyTestAdapter())
+        )
+        #expect(selectionOnly.perTestCoverageAdapterCapable == false)
+    }
+
+    // MARK: - resolveProfile status line
+
+    @Test("the reference profile prints nothing and leaves the settings untouched")
+    func referenceProfileIsSilent() async {
+        var settings = Configuration()
+        settings.execution.profile = .reference
+        let before = settings.execution
+        let line = await ExecutionProfileSupport.resolveProfile(
+            settings: &settings, plan: stubPlan(mutations: [], operators: []),
+            resolution: resolution(kind: .swiftPackageMacOS, test: CapableTestAdapter())
+        )
+        #expect(line == nil)
+        #expect(settings.execution == before)
+    }
+
+    @Test("a profile with eligible features names them and reports the strategy it replaced")
+    func eligibleProfileReportsEnabledFeaturesAndOverrides() async {
+        var settings = Configuration()
+        settings.execution.profile = .optimized
+        settings.execution.strategy = .isolated
+        let plan = stubPlan(
+            mutations: [stubPoint(id: "m1", operatorID: "op.eligible")],
+            operators: [stubOperator(id: "op.eligible", schemataEligible: true)]
+        )
+        let line = await ExecutionProfileSupport.resolveProfile(
+            settings: &settings, plan: plan, resolution: resolution(kind: .swiftPackageMacOS, test: CapableTestAdapter())
+        )
+        let text = line ?? ""
+        #expect(text.hasPrefix("Execution profile: optimized — enabled "))
+        #expect(text.contains("preferSchemataExecution"))
+        #expect(!text.contains("nothing eligible"))
+        #expect(text.contains("\n  overrides: "))
+        #expect(text.contains("execution.strategy: isolated → \(settings.execution.strategy.rawValue)"))
+        #expect(settings.execution.strategy != .isolated)
+    }
+
+    @Test("a profile with nothing eligible says so and reports no overrides")
+    func ineligibleProfileSaysNothingEligible() async {
+        var settings = Configuration()
+        settings.execution.profile = .optimized
+        let before = settings.execution
+        let line = await ExecutionProfileSupport.resolveProfile(
+            settings: &settings, plan: stubPlan(mutations: [], operators: []),
+            resolution: resolution(kind: .xcodeProject, test: BareTestAdapter())
+        )
+        #expect(line == "Execution profile: optimized — nothing eligible for this project; running with today's defaults.")
+        #expect(settings.execution == before)
     }
 
     // MARK: - sharedModuleCacheSupported: swiftPackageMacOS-only, no filesystem probe

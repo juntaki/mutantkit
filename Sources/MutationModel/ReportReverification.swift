@@ -399,7 +399,13 @@ public enum ReportReverifier {
         if stored.skippedByReason != recomputed.skippedByReason {
             differences.append("skippedByReason differs")
         }
-        if Set(stored.violations) != Set(recomputed.violations) || stored.violations.count != recomputed.violations.count {
+        // A baseline violation's detail quotes the run's own diagnosis (the failing tests), which the
+        // recompute cannot know; the kind is what the report must agree on.
+        func comparable(_ violations: [IntegrityViolation]) -> [IntegrityViolation] {
+            violations.map { $0.kind == .baselineMismatch ? IntegrityViolation(kind: .baselineMismatch, detail: "") : $0 }
+        }
+        let (storedViolations, recomputedViolations) = (comparable(stored.violations), comparable(recomputed.violations))
+        if Set(storedViolations) != Set(recomputedViolations) || storedViolations.count != recomputedViolations.count {
             differences.append("violations stored \(stored.violations.count), recomputed \(recomputed.violations.count)")
         }
         return differences

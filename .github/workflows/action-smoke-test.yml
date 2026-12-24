@@ -374,8 +374,8 @@ jobs:
       # `Fixtures/SwiftPackageMacOS`'s mutants are pinned by this repo's own
       # `SwiftPackageMacOSAcceptanceTests`: 3 killed, 4 survived, zero
       # integrity violations under `execution.strategy: isolated` — not a
-      # full kill. No `qualityGate:` is configured below, so `gate`'s
-      # `passed: true` here asserts "integrity held and a real score was
+      # full kill. The only threshold configured below is a floor of 1%,
+      # so `gate`'s `passed: true` here asserts "integrity held and a real score was
       # computed" (see `QualityGate.evaluate`'s own fail-closed
       # `scoreUnavailable` path for what a broken pipeline would show
       # instead), not "every mutant died" — the deterministic
@@ -401,6 +401,9 @@ jobs:
             strategy: isolated
             workers: 2
           reports: [sonar]
+          qualityGate:
+            testedScore:
+              minimum: 1
           YAML
 
       - name: "Run mutantkit via action.yml (mode: ci)"
@@ -777,6 +780,9 @@ jobs:
             strategy: isolated
             workers: 2
           reports: [console]
+          qualityGate:
+            effectiveScore:
+              minimum: 0
           YAML
 
       - name: "diff: origin/main, unfetched — expected to fail closed, cheaply"
@@ -834,6 +840,9 @@ jobs:
             strategy: isolated
             workers: 2
           reports: [console]
+          qualityGate:
+            effectiveScore:
+              minimum: 0
           YAML
 
       - name: "diff: origin/main, fetched — expected to plan successfully"
@@ -907,6 +916,9 @@ jobs:
             strategy: isolated
             workers: 2
           reports: [console]
+          qualityGate:
+            effectiveScore:
+              minimum: 0
           YAML
 
       - name: "Invocation A — a normal, successful run leaves real report/summary files behind"
@@ -1047,6 +1059,9 @@ jobs:
             strategy: isolated
             workers: 2
           reports: [console]
+          qualityGate:
+            effectiveScore:
+              minimum: 0
           YAML
           rm -f "$RUNNER_TEMP/mutantkit-injection-marker"
 
@@ -1146,6 +1161,9 @@ jobs:
             strategy: isolated
             workers: 2
           reports: [console]
+          qualityGate:
+            effectiveScore:
+              minimum: 0
           YAML
 
       # `baseline-scope` below is unique to this workflow run (`github.run_id`)

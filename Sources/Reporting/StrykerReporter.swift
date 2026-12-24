@@ -95,7 +95,7 @@ public struct StrykerReporter: Reporter {
             ),
             status: failClosed ? .ignored : Self.strykerStatus(for: result.outcome),
             statusReason: failClosed
-                ? "\(FailClosed.headline). Real outcome was '\(result.outcome.displayName)'. \(FailClosed.explanation)"
+                ? "\(FailClosed.headline(for: report)). Real outcome was '\(result.outcome.displayName)'. \(FailClosed.explanation(for: report))"
                 : Self.statusReason(for: result),
             description: "\(point.operatorID): replaced `\(point.originalText)` with `\(point.replacementText)` in \(point.enclosingDeclaration)"
         )

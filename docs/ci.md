@@ -39,7 +39,8 @@ actionable message if it does not, rather than fetching one on your behalf
 or letting `mutantkit plan` fail confusingly several lines later. A
 diff-scoped run never applies a baseline for gate's regression checks (see
 below) — the project's own `mutantkit.yml` still owns thresholds and report
-formats.
+formats. `mutantkit.yml` must set at least one `qualityGate` threshold: with none, the gate step
+exits `1` (`noThresholdsConfigured`) rather than reporting a pass that checked nothing.
 
 ## Baseline
 

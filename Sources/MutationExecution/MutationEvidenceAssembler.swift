@@ -29,6 +29,8 @@ import SwiftFrontend
 /// identical to what `verificationPolicy` used to compute fresh each time.
 struct MutationEvidenceAssembler: Sendable {
     let plan: MutationPlan
+    /// What this run finalized, in memory: the stop path reports from it, so a run without a checkpoint store keeps its finished verdicts.
+    let finished = FinishedResults()
     let policy: MutationVerdictVerifier.VerdictVerificationPolicy
     let checkpoints: CheckpointStore?
     let artifactStore: ResultArtifactStore?
@@ -161,6 +163,8 @@ struct MutationEvidenceAssembler: Sendable {
             return result
         }
 
+        // Same point as the checkpoint write: after the forced-stop discard and the abort check above.
+        await finished.add(result)
         do {
             try await checkpoints?.record(
                 observations, durationSeconds: durationSeconds, buildDurationSeconds: buildDurationSeconds,
@@ -275,5 +279,18 @@ struct MutationEvidenceAssembler: Sendable {
             )
             return nil
         }
+    }
+}
+
+/// The results one runner finalized in this run, kept in memory. A result finalized after a forced stop or an abort never gets here.
+actor FinishedResults {
+    private var byID: [MutationID: MutationResult] = [:]
+
+    func add(_ result: MutationResult) {
+        byID[result.id] = result
+    }
+
+    func all() -> [MutationResult] {
+        byID.values.sorted { $0.id < $1.id }
     }
 }

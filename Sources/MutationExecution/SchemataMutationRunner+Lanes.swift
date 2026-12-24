@@ -46,13 +46,15 @@ extension SchemataMutationRunner {
             self.hangBudget = hangBudget
         }
 
+        /// The next entry to run, `nil` when the queue is stopped or the run is cancelled: an entry spawned after a
+        /// cancel is killed at once and only yields a termination artifact.
         func take() -> Int? {
-            guard !stopped, nextIndex < entryCount else { return nil }
+            guard !stopped, !Task.isCancelled, nextIndex < entryCount else { return nil }
             defer { nextIndex += 1 }
             return nextIndex
         }
 
-        var hasUnstarted: Bool { !stopped && nextIndex < entryCount }
+        var hasUnstarted: Bool { !stopped && !Task.isCancelled && nextIndex < entryCount }
 
         /// Records a finalized entry; `true` when it tipped the chunk over its hang budget (the queue is stopped).
         func settled(_ index: Int, _ outcome: EntryRunOutcome, verifiedTimeout: Bool) -> Bool {
@@ -160,9 +162,9 @@ extension SchemataMutationRunner {
 
         // The unmutated control runs what the entries will run: the union of their selections (the whole suite when any
         // entry runs it unnarrowed), so a test that cannot pass in a lane shows here, once, not in every verdict.
-        if RunContainmentMonitor.current?.isAborted == true {
+        if RunContainmentMonitor.current?.isAborted == true || Task.isCancelled {
             await tearDown()
-            return unavailable("the run is aborting")
+            return unavailable("the run is aborting or cancelled")
         }
         let selection = controlSelection(embeddedEntries, context: context)
         let controlLimit = context.timeoutController.mutantLimitSeconds(selectedTests: selection)
@@ -170,7 +172,7 @@ extension SchemataMutationRunner {
             pristine.artifact, in: laneStates[0].sandbox, timeoutSeconds: controlLimit, environment: [:], selectedTests: selection
         )
         if let control { RunContainmentMonitor.current?.observe(control) }
-        guard control?.status == .passed else {
+        guard control?.status == .passed, !Task.isCancelled else {
             await tearDown()
             return unavailable("the unmutated control run did not pass in a lane (\(control?.status.rawValue ?? "not started"))")
         }
@@ -204,7 +206,7 @@ extension SchemataMutationRunner {
             embeddedEntries, state: laneStates[0], timeoutController: context.timeoutController,
             perTestCoverage: context.perTestCoverage, coverage: context.coverage
         )
-        if batched.containmentPending {
+        if batched.containmentPending, !Task.isCancelled {
             switch await recloneLane(0, program: program, pristine: pristine, current: laneStates[0]) {
             case let .success(fresh): laneStates[0] = fresh
             case let .failure(failure):
@@ -319,6 +321,8 @@ extension SchemataMutationRunner {
         _ lane: Int, job: LaneJob, current: ChunkExecutionState, protecting: [SchemataPlanEntry]
     ) async -> ChunkExecutionState? {
         let (program, pristine, entries, ledger) = (job.program, job.pristine, job.entries, job.ledger)
+        // A cancelled run takes no further entry, so the lane stops instead of being made safe.
+        if Task.isCancelled { return nil }
         switch await recloneLane(lane, program: program, pristine: pristine, current: current) {
         case let .success(fresh):
             return fresh

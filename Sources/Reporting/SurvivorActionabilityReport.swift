@@ -156,19 +156,11 @@ public struct SurvivorActionabilityReport: Codable, Sendable {
     /// ran in a `.survived` mutant's deciding attempt.
     ///
     /// `MutationEvidence.testAttempts` — the only source this type reads —
-    /// is populated **only for wave-based early kill**; an isolated or
-    /// ordinary (non-wave) invocation, which is the overwhelmingly common
-    /// case, leaves it empty (see that property's own doc comment). Reading
-    /// an empty `testAttempts` as "the full suite ran" would be a claim the
-    /// evidence does not support — the actual invocation may well have been
-    /// narrowed (e.g. by `execution.selectCoveringTests`), just not through
-    /// the attempt-tracked path this type has access to. `.unknown` is the
-    /// honest label for that gap; a future improvement could recover it (by
-    /// having every invocation, not just wave-based ones, append its own
-    /// `TestAttemptEvidence`, or by parsing `MutationEvidence.testCommand`'s
-    /// raw arguments) — neither attempted here, since both are changes to
-    /// `MutationExecution`'s own evidence-construction path, well outside
-    /// this presentation-layer type's scope.
+    /// holds one entry per test invocation the mutant went through, whichever
+    /// runner produced it (wave, batch, isolated or schemata). `.unknown` is
+    /// the honest label only where no attempt was recorded: a mutant that ran
+    /// no test, or a report written before attempts were recorded for every
+    /// invocation. An empty list is never read as "the full suite ran".
     ///
     /// Even a fully-known scope is a list of tests that *ran*, not proof
     /// that any specific one of them is what reached the mutated line —

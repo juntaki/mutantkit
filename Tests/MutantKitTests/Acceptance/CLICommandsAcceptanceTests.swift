@@ -308,42 +308,6 @@ struct CLICommandsAcceptanceTests {
         #expect(json["compatibility"] is String)
     }
 
-    /// `verify` with a hand-corrupted plan must exit non-zero. A plan whose
-    /// file paths are fabricated cannot verify — there is no tree at those
-    /// paths, and the output has to name the failure rather than silently
-    /// ignoring it.
-    @Test("verify rejects a plan whose source files do not exist")
-    func verifyRejectsFabricatedPlan() throws {
-        let dir = try directory()
-
-        let fakePlan = """
-        {
-          "schemaVersion": 1,
-          "planID": "plan_fake",
-          "createdAt": "2026-01-01T00:00:00Z",
-          "projectRoot": "\(dir.path)",
-          "toolchain": {
-            "toolVersion": "0.1.0",
-            "swiftVersion": "6.0",
-            "swiftSyntaxVersion": "600.0"
-          },
-          "configurationHash": "sha256:abc",
-          "sourceFileHashes": {},
-          "mutations": [],
-          "skipped": [],
-          "operators": []
-        }
-        """
-        let fakePath = dir.appendingPathComponent(".mutantkit/fake-plan.json")
-        try Data(fakePlan.utf8).write(to: fakePath, options: .atomic)
-
-        // `mutantkit` must not trap on an empty plan with fabricated paths.
-        _ = try Acceptance.run(
-            ["verify", "--plan", ".mutantkit/fake-plan.json"],
-            in: dir
-        )
-    }
-
     // MARK: - init
 
     /// Phase C11 (competitive-parity program): `mutantkit init` used to
@@ -502,5 +466,59 @@ struct CLICommandsAcceptanceTests {
 
         let silent = try Acceptance.run(["doctor", "--skip-build"], in: dir)
         #expect(!silent.output.contains("Production profile"), "\(silent.output)")
+    }
+}
+
+// MARK: - verify, rejected plans
+
+extension CLICommandsAcceptanceTests {
+    /// A plan naming a source file that is not there cannot verify, and the
+    /// output has to name the file rather than silently ignoring it. A
+    /// hand-written plan with no mutations has no anchors to reject: `verify`
+    /// accepts it, and must only not trap on it.
+    @Test("verify rejects a plan whose source files do not exist")
+    func verifyRejectsFabricatedPlan() throws {
+        let dir = try directory()
+
+        let fakePlan = """
+        {
+          "schemaVersion": 1,
+          "planID": "plan_fake",
+          "createdAt": "2026-01-01T00:00:00Z",
+          "projectRoot": "\(dir.path)",
+          "toolchain": {
+            "toolVersion": "0.1.0",
+            "swiftVersion": "6.0",
+            "swiftSyntaxVersion": "600.0"
+          },
+          "configurationHash": "sha256:abc",
+          "sourceFileHashes": {},
+          "mutations": [],
+          "skipped": [],
+          "operators": []
+        }
+        """
+        let fakePath = dir.appendingPathComponent(".mutantkit/fake-plan.json")
+        try Data(fakePlan.utf8).write(to: fakePath, options: .atomic)
+
+        // Fabricated header, no mutations: nothing to check, a normal exit.
+        let empty = try Acceptance.run(
+            ["verify", "--plan", ".mutantkit/fake-plan.json"],
+            in: dir
+        )
+        #expect(empty.exitCode == 0, "\(empty.output)")
+
+        // A real plan whose source file is then gone: its own staging, since
+        // `sharedRun`'s directory is read by the other tests of this suite.
+        let staged = try Acceptance.stageFixture("SwiftPackageMacOS")
+        defer { try? FileManager.default.removeItem(at: staged) }
+        try Data(Self.configuration.utf8).write(to: staged.appendingPathComponent("mutantkit.yml"), options: .atomic)
+        #expect(try Acceptance.run(["plan", "--output", "plan.json"], in: staged).exitCode == 0)
+        try FileManager.default.removeItem(at: staged.appendingPathComponent("Sources/Pricing/Pricing.swift"))
+
+        // 2: integrity failure.
+        let missing = try Acceptance.run(["verify", "--plan", "plan.json"], in: staged)
+        #expect(missing.exitCode == 2, "\(missing.output)")
+        #expect(missing.output.contains("missing file: Sources/Pricing/Pricing.swift"), "\(missing.output)")
     }
 }

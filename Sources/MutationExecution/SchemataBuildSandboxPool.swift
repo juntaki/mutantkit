@@ -29,6 +29,8 @@ actor SchemataBuildSandboxPool {
         let key: Key
         /// `true` when the slot's sandbox was built in before; `false` when it starts cold.
         let isWarm: Bool
+        /// The slot's build-state paths as the previous chunk's build left them (before its tests ran); `nil` when cold.
+        let recordedBuildState: Set<String>?
     }
 
     private enum State { case idle, leased, tainted }
@@ -36,6 +38,8 @@ actor SchemataBuildSandboxPool {
     private struct Slot {
         let key: Key
         var state: State
+        /// Build-state paths right after the last chunk build in this slot; `nil` until a build was recorded.
+        var recordedBuildState: Set<String>?
     }
 
     private var slots: [String: Slot] = [:]
@@ -52,7 +56,10 @@ actor SchemataBuildSandboxPool {
     /// emptied first (cold). Idle slots with another key are destroyed.
     func lease(key: Key, workspaces: WorkspaceManager) async throws -> Lease {
         // Decided and recorded before the first `await`, so another chunk's lease never sees a half-made choice.
-        let mismatched = slots.filter { $0.value.state == .idle && $0.value.key != key }.map(\.key).sorted()
+        // A slot with no recorded build state cannot say what a test left in it, so it is not reusable either.
+        let mismatched = slots.filter {
+            $0.value.state == .idle && ($0.value.key != key || $0.value.recordedBuildState == nil)
+        }.map(\.key).sorted()
         for id in mismatched { slots[id] = nil }
         let warm = slots.filter { $0.value.state == .idle && $0.value.key == key }.map(\.key).min()
         let id: String
@@ -62,10 +69,12 @@ actor SchemataBuildSandboxPool {
         } else {
             id = "\(namePrefix)-build\(nextIndex)"
             nextIndex += 1
-            slots[id] = Slot(key: key, state: .leased)
+            slots[id] = Slot(key: key, state: .leased, recordedBuildState: nil)
         }
         for stale in mismatched { await destroy(stale, workspaces: workspaces) }
-        if warm != nil { return Lease(id: id, key: key, isWarm: true) }
+        if warm != nil {
+            return Lease(id: id, key: key, isWarm: true, recordedBuildState: slots[id]?.recordedBuildState)
+        }
         do {
             // A directory a killed run left under this name carries a build state no key vouches for.
             try await workspaces.destroyExistingSandbox(id: id)
@@ -74,7 +83,12 @@ actor SchemataBuildSandboxPool {
             undestroyed.insert(id)
             throw error
         }
-        return Lease(id: id, key: key, isWarm: false)
+        return Lease(id: id, key: key, isWarm: false, recordedBuildState: nil)
+    }
+
+    /// The slot's build state right after a chunk's build: what the next chunk keeps; anything a test adds is pruned.
+    func recordBuildState(_ lease: Lease, _ paths: Set<String>) {
+        if slots[lease.id] != nil { slots[lease.id]?.recordedBuildState = paths }
     }
 
     /// The slot's build state can no longer be trusted: its sandbox is destroyed when the lease is released.
@@ -119,4 +133,9 @@ actor SchemataBuildSandboxPool {
 struct SchemataBuildSlot: Sendable {
     let lease: SchemataBuildSandboxPool.Lease
     let pool: SchemataBuildSandboxPool
+}
+
+enum SchemataBuildSlotError: Error {
+    /// A warm lease that carries no recorded build state; the slot is replaced by a cold one.
+    case warmSlotWithoutRecord
 }

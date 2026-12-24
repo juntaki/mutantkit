@@ -236,6 +236,11 @@ public struct MutationPlan: Codable, Sendable {
     /// file `run`/`verify` reload does not hold. Omitted from the bytes when
     /// `nil`; not part of `planID`/`workUnitID`.
     public var diffBaseOverride: String?
+    /// The `--max-mutants` given to `plan`, which the configuration file
+    /// `run`/`verify` reload does not hold; the counterpart of
+    /// `diffBaseOverride`. Omitted from the bytes when `nil`; not part of
+    /// `planID`/`workUnitID`.
+    public var maxMutantsOverride: Int?
 
     public init(
         planID: String,
@@ -282,6 +287,7 @@ public struct MutationPlan: Codable, Sendable {
         case schemaVersion, planID, createdAt, projectRoot, toolchain, configurationHash
         case sourceFileHashes, mutations, skipped, operators, budgetInclusionReasons
         case planningHash, identityVersion, budgetSelection, parentWorkUnitID, diffBaseOverride
+        case maxMutantsOverride
     }
 
     /// Custom only for `budgetInclusionReasons`: a plan.json written before
@@ -320,6 +326,7 @@ public struct MutationPlan: Codable, Sendable {
         identityVersion = version
         parentWorkUnitID = try container.decodeIfPresent(String.self, forKey: .parentWorkUnitID)
         diffBaseOverride = try container.decodeIfPresent(String.self, forKey: .diffBaseOverride)
+        maxMutantsOverride = try container.decodeIfPresent(Int.self, forKey: .maxMutantsOverride)
     }
 
     /// Custom only for `budgetInclusionReasons`: omitted entirely when empty
@@ -363,6 +370,7 @@ public struct MutationPlan: Codable, Sendable {
             try container.encode(parentWorkUnitID, forKey: .parentWorkUnitID)
         }
         try container.encodeIfPresent(diffBaseOverride, forKey: .diffBaseOverride)
+        try container.encodeIfPresent(maxMutantsOverride, forKey: .maxMutantsOverride)
     }
 
     /// This plan narrowed to another work set: same parent `planID` and every
@@ -375,13 +383,15 @@ public struct MutationPlan: Codable, Sendable {
     public func narrowed(mutations: [MutationPoint], skipped: [SkippedMutation]) -> MutationPlan {
         let kept = Set(mutations.map(\.id))
         let budgetInclusionReasons = self.budgetInclusionReasons.filter { kept.contains($0.mutationID) }
-        return MutationPlan(
+        var narrowed = MutationPlan(
             planID: planID, createdAt: createdAt, projectRoot: projectRoot, toolchain: toolchain,
             configurationHash: configurationHash, sourceFileHashes: sourceFileHashes, mutations: mutations,
             skipped: skipped, operators: operators, budgetInclusionReasons: budgetInclusionReasons,
             budgetSelection: budgetSelection, planningHash: planningHash, identityVersion: identityVersion,
             parentWorkUnitID: parentWorkUnitID ?? workUnitID, diffBaseOverride: diffBaseOverride
         )
+        narrowed.maxMutantsOverride = maxMutantsOverride
+        return narrowed
     }
 
     /// Total mutations discovered, whether or not they will run.

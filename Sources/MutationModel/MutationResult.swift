@@ -22,6 +22,17 @@ public struct TestOutcomeSummary: Codable, Sendable, Hashable {
         self.failingTests = failingTests
         self.durationSeconds = durationSeconds
     }
+
+    /// Tests the run counted but neither passed nor failed (skipped). Derived, so the stored shape is unchanged.
+    public var notRun: Int { max(0, total - passed - failed) }
+
+    /// What a passing run may say about its tests: "all N tests passed" only when none were skipped,
+    /// otherwise the passed count against the total with the skips named. Never claims a skipped test passed.
+    public var passingPhrase: String {
+        notRun == 0
+            ? "all \(total) tests passed"
+            : "\(passed) of \(total) tests passed, \(notRun) skipped"
+    }
 }
 
 /// Where a `MutationResult` came from in *this* run.
@@ -643,6 +654,9 @@ public struct RunReport: Codable, Sendable {
     /// had a result. Such a report is a progress snapshot, never a finished
     /// measurement: it has no score and fails integrity by construction.
     public let interruption: RunInterruption?
+    /// Where the run's fixed cost went (instrumented rebuild, chunk builds), from this process's timing spans.
+    /// Observation only; `nil` when the run recorded none, and for a merged or older report.
+    public let fixedCostTiming: FixedCostTiming?
 
     /// The only real construction path (the authoritative verdict pipeline, second review
     /// round): `ledger`, not a plain `[MutationResult]`, so a caller cannot
@@ -694,6 +708,7 @@ public struct RunReport: Codable, Sendable {
         self.executionStrategy = executionStrategy
         self.operationalIssues = operationalIssues
         evidenceArchive = nil
+        fixedCostTiming = nil
     }
 
     public func encoded() throws -> Data {
@@ -720,7 +735,7 @@ public struct RunReport: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, planID, workUnitID, resultWorkUnitIDs, configurationHash, runtimeConfigurationHash,
              executionImplementationVersion, startedAt, finishedAt, projectRoot, toolchain, baseline, results, integrity,
-             score, batchExecution, executionStrategy, operationalIssues, evidenceArchive, interruption
+             score, batchExecution, executionStrategy, operationalIssues, evidenceArchive, interruption, fixedCostTiming
     }
 
     public init(from decoder: Decoder) throws {
@@ -747,6 +762,7 @@ public struct RunReport: Codable, Sendable {
         operationalIssues = try container.decodeIfPresent([OperationalIssue].self, forKey: .operationalIssues) ?? []
         evidenceArchive = try container.decodeIfPresent(EvidenceArchiveReference.self, forKey: .evidenceArchive)
         interruption = try container.decodeIfPresent(RunInterruption.self, forKey: .interruption)
+        fixedCostTiming = try container.decodeIfPresent(FixedCostTiming.self, forKey: .fixedCostTiming)
     }
 }
 

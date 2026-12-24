@@ -185,4 +185,29 @@ struct MutationQueueAffinityTests {
             #expect(allReturned.count == plan.count, "every planned mutant must be returned exactly once")
         }
     }
+
+    @Test("A stop token that has not been triggered does not hold back either pull path")
+    func untriggeredStopHandsOutPoints() async {
+        let stop = RunStopRequest()
+        let queue = MutationQueue([point("A.swift", 1), point("A.swift", 2), point("B.swift", 1)], stop: stop)
+
+        let affine = await queue.next(forWorker: "worker")
+        let drained = await queue.next()
+
+        #expect(affine != nil)
+        #expect(drained != nil)
+    }
+
+    @Test("Once a stop is requested neither pull path hands out another mutant")
+    func requestedStopHandsOutNothing() async {
+        let stop = RunStopRequest()
+        let queue = MutationQueue([point("A.swift", 1), point("A.swift", 2), point("B.swift", 1)], stop: stop)
+        stop.request(signal: "SIGINT")
+
+        let affine = await queue.next(forWorker: "worker")
+        let drained = await queue.next()
+
+        #expect(affine == nil)
+        #expect(drained == nil)
+    }
 }

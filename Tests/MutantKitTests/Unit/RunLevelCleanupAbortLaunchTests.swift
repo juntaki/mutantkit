@@ -34,6 +34,20 @@ struct RunLevelCleanupAbortLaunchTests {
         #expect(await test.runBatchCallCount == 1, "no batch may be launched after the abort")
     }
 
+    @Test("Batch dispatch: an unverified batch still aborts when a forced stop lands meanwhile", arguments: BatchPath.allCases)
+    func unverifiedBatchAbortsDespiteStop(path: BatchPath) async throws {
+        let stop = RunStopRequest()
+        let test = CleanupBatchAdapter(unverifiedBatchCall: 1, forceStopDuringBatch: stop)
+        let build = LaunchCountingBuildAdapter()
+
+        // The stop catch of the runner must not turn the abort into a partial report.
+        await #expect(throws: RunAbortedError.self) {
+            try await Self.runIsolated(path: path, build: build, test: test, stop: stop)
+        }
+        #expect(stop.isForced)
+        #expect(await test.runBatchCallCount == 1)
+    }
+
     @Test("Batch dispatch control: without a trip every batch runs", arguments: BatchPath.allCases)
     func verifiedBatchesAllRun(path: BatchPath) async throws {
         let test = CleanupBatchAdapter(unverifiedBatchCall: nil)
@@ -151,7 +165,9 @@ struct RunLevelCleanupAbortLaunchTests {
         return plan
     }
 
-    private static func runIsolated(path: BatchPath, build: LaunchCountingBuildAdapter, test: CleanupBatchAdapter) async throws {
+    private static func runIsolated(
+        path: BatchPath, build: LaunchCountingBuildAdapter, test: CleanupBatchAdapter, stop: RunStopRequest? = nil
+    ) async throws {
         let root = makeTempDir(prefix: "mutantkit-abort-launch-project")
         let waves = path == .wave || path == .unattributed
         let configuration = Configuration(execution: ExecutionSettings(
@@ -170,7 +186,7 @@ struct RunLevelCleanupAbortLaunchTests {
         _ = try await MutationRunner(
             plan: plan, configuration: configuration, projectRoot: root, build: build, test: test,
             workspaces: try WorkspaceManager(projectRoot: root, scratchRoot: scratch),
-            priorityStore: TestPriorityStore(url: scratch.appendingPathComponent("priority.json"))
+            priorityStore: TestPriorityStore(url: scratch.appendingPathComponent("priority.json")), stop: stop
         ).run()
     }
 
@@ -265,12 +281,15 @@ private final class LaunchCountingBuildAdapter: BuildAdapter, @unchecked Sendabl
 /// does when its supervisor could not verify the batch's descendants.
 private actor CleanupBatchAdapter: TestSelecting, BatchTestable, SchemataTestable {
     private let unverifiedBatchCall: Int?
+    /// Forced (two requests) as a batch runs: a signal that lands while the run is mid-batch.
+    private let forceStopDuringBatch: RunStopRequest?
     private var coverage: PerTestCoverageMap?
     private(set) var runBatchCallCount = 0
     private(set) var baselineCallCount = 0
 
-    init(unverifiedBatchCall: Int?) {
+    init(unverifiedBatchCall: Int?, forceStopDuringBatch: RunStopRequest? = nil) {
         self.unverifiedBatchCall = unverifiedBatchCall
+        self.forceStopDuringBatch = forceStopDuringBatch
     }
 
     func setCoverage(_ map: PerTestCoverageMap) {
@@ -305,6 +324,8 @@ private actor CleanupBatchAdapter: TestSelecting, BatchTestable, SchemataTestabl
         _ items: [BatchMutantItem], in workspace: URL, timeoutSeconds: Double, nativeTimeoutAllowanceSeconds: Double?
     ) async -> [MutationID: TestRunResult] {
         runBatchCallCount += 1
+        forceStopDuringBatch?.request(signal: "SIGTERM")
+        forceStopDuringBatch?.request(signal: "SIGTERM")
         let verified = runBatchCallCount != unverifiedBatchCall
         return Dictionary(uniqueKeysWithValues: items.map { ($0.id, Self.passed(cleanupVerified: verified)) })
     }

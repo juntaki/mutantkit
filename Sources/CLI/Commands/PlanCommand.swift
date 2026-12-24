@@ -81,7 +81,7 @@ struct PlanCommand: AsyncParsableCommand {
 
         var externalRules = MutationSuppressionSet(rules: [])
         if let suppressionURL {
-            externalRules = try Self.loadRules(suppressionURL)
+            externalRules = try Self.loadRules(suppressionURL, flag: "--ignore-file")
         }
 
         // Inline `mutantkit:disable` comments are read by the planner from the
@@ -103,6 +103,7 @@ struct PlanCommand: AsyncParsableCommand {
         )
 
         plan.diffBaseOverride = diffBaseOverride
+        plan.maxMutantsOverride = overrides.maxMutants
 
         let suppressed = plan.skipped.filter { $0.reason == .userRequested }.count
         if suppressed > 0 || suppressionURL != nil {
@@ -151,9 +152,19 @@ struct PlanCommand: AsyncParsableCommand {
     }
 
     /// A rejected rule names its file: both rule files share one grammar.
-    private static func loadRules(_ url: URL) throws -> MutationSuppressionSet {
+    private static func loadRules(_ url: URL, flag: String) throws -> MutationSuppressionSet {
+        let text: String
         do {
-            return try MutationSuppressionSet.parse(String(contentsOf: url, encoding: .utf8))
+            text = try UserFile.text(
+                at: url.path, role: "rules file",
+                remedy: "The file holds one rule per line, such as `file:Sources/Foo.swift`."
+            )
+        } catch {
+            StderrDiagnostics.note("\(flag): \(error)")
+            throw ExitCode(MutantKitExit.operationalError)
+        }
+        do {
+            return try MutationSuppressionSet.parse(text)
         } catch let error as MutationSuppressionError {
             StderrDiagnostics.note("\(url.path): \(error)")
             throw ExitCode(MutantKitExit.operationalError)
@@ -163,7 +174,7 @@ struct PlanCommand: AsyncParsableCommand {
     /// A file with no rules is bad input: it would plan nothing.
     static func loadIncludeFilter(_ path: String, root: URL) throws -> MutationIncludeFilter {
         let url = URL(fileURLWithPath: path, relativeTo: root).standardizedFileURL
-        let rules = try loadRules(url)
+        let rules = try loadRules(url, flag: "--include-file")
         guard !rules.rules.isEmpty else {
             StderrDiagnostics.note("--include-file \(path) contains no rules.")
             throw ExitCode(MutantKitExit.operationalError)

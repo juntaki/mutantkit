@@ -46,6 +46,8 @@ extension SchemataMutationRunner {
         /// Each scored mutation's verified records, in target-identity order.
         var scored: [[TargetRecord]] = []
         var fallbacks: [MutationID: SchemataFallbackReason] = [:]
+        /// Only a partial settlement: mutations with a planned placement that never settled.
+        var unexecuted: [MutationID] = []
     }
 
     /// Every planned placement and the one terminal state it reached: the only record of what chunks returned,
@@ -98,6 +100,14 @@ extension SchemataMutationRunner {
             }
         }
 
+        /// Records what a cancelled chunk settled before the cancel. Only a MutationID with a single planned
+        /// placement is kept: a hang-budget overflow can still withdraw a seen placement while a sibling is
+        /// outstanding, so a multi-placement record of an in-flight chunk is not final.
+        mutating func recordRetained(_ outcomes: [EntryRunOutcome], from program: SchemataProgram) {
+            // An unplanned MutationID is kept too, so `record` still reports it as foreign.
+            record(outcomes.filter { (expected[$0.mutationID]?.count ?? 1) == 1 }, from: program)
+        }
+
         /// Whether some other planned placement of `mutationID` has not returned yet.
         func awaitsSibling(of mutationID: MutationID, besides target: TargetExecutionIdentity) -> Bool {
             (expected[mutationID] ?? []).contains {
@@ -131,6 +141,35 @@ extension SchemataMutationRunner {
             }
             return result
         }
+
+        /// What a cancelled run settled: a MutationID whose every planned placement reached a terminal state is
+        /// settled by the normal rules; one with any placement missing was not executed, even if another placement
+        /// killed it (its per-target evidence would be incomplete). `unexecuted` lists those, and nothing here
+        /// throws `missingOutcome`: missing is expected. A recording violation still throws.
+        func partialSettlement() throws -> Settlement {
+            if let violation { throw violation }
+            var result = Settlement()
+            for (mutationID, targets) in expected.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+                let placements = targets.sorted().map { Placement(mutationID: mutationID, target: $0) }
+                guard placements.allSatisfy({ states[$0] != nil }) else {
+                    result.unexecuted.append(mutationID)
+                    continue
+                }
+                let records = placements.compactMap { states[$0]?.record }
+                if !records.contains(where: { $0.record.outcome.isKilled }) {
+                    let reasons = placements.compactMap { placement -> SchemataFallbackReason? in
+                        guard case let .fallback(reason, _) = states[placement] else { return nil }
+                        return reason
+                    }
+                    if let reason = reasons.first(where: \.isInfrastructure) ?? reasons.first {
+                        result.fallbacks[mutationID] = reason
+                        continue
+                    }
+                }
+                result.scored.append(records)
+            }
+            return result
+        }
     }
 
     /// The run's one `PlacementLedger`, shared by concurrently running chunks.
@@ -148,6 +187,11 @@ extension SchemataMutationRunner {
         /// Called once per chunk, after it fully returns.
         func record(_ outcomes: [EntryRunOutcome], from program: SchemataProgram) {
             ledger.record(outcomes, from: program)
+        }
+
+        /// Called once per cancelled chunk, with what settled before the cancel.
+        func recordRetained(_ outcomes: [EntryRunOutcome], from program: SchemataProgram) {
+            ledger.recordRetained(outcomes, from: program)
         }
     }
 }

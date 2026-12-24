@@ -20,6 +20,20 @@ public actor GateTimingRecorder {
         public let durationSeconds: Double
         public let chunkID: String?
         public let mutationID: String?
+        /// The build target a span belongs to, when it has one (chunk builds).
+        public let target: String?
+
+        public init(
+            name: String, startOffsetSeconds: Double, durationSeconds: Double, chunkID: String? = nil,
+            mutationID: String? = nil, target: String? = nil
+        ) {
+            self.name = name
+            self.startOffsetSeconds = startOffsetSeconds
+            self.durationSeconds = durationSeconds
+            self.chunkID = chunkID
+            self.mutationID = mutationID
+            self.target = target
+        }
     }
 
     /// One recorder for the whole process — spans from every layer
@@ -60,6 +74,7 @@ public actor GateTimingRecorder {
         _ name: String,
         chunkID: String? = nil,
         mutationID: String? = nil,
+        target: String? = nil,
         start: ContinuousClock.Instant,
         end: ContinuousClock.Instant? = nil
     ) {
@@ -69,7 +84,8 @@ public actor GateTimingRecorder {
             startOffsetSeconds: origin.duration(to: start).doubleSeconds,
             durationSeconds: start.duration(to: finish).doubleSeconds,
             chunkID: chunkID,
-            mutationID: mutationID
+            mutationID: mutationID,
+            target: target
         ))
     }
 

@@ -68,6 +68,7 @@ struct GateCommand: ParsableCommand {
         let thresholds = try resolveThresholds()
 
         let result = QualityGate.evaluate(report: runReport, thresholds: thresholds, baseline: baselineReport)
+        VacuousPass.warnIfEmpty(count: runReport.results.count, subject: "The report")
 
         if json {
             try JSONOutput.emit(result)
@@ -108,8 +109,9 @@ struct GateCommand: ParsableCommand {
     }
 
     /// Config thresholds (base) merged with CLI flags (winning), then
-    /// validated as a whole. A policy that cannot be resolved is an
-    /// operational error — never an empty policy that lets a report pass.
+    /// validated as a whole. A policy that cannot be resolved, or that sets no
+    /// threshold at all, is an operational error — never an empty policy that
+    /// lets a report pass.
     private func resolveThresholds() throws -> QualityGateThresholds {
         do {
             var thresholds = try loadConfiguredThresholds()
@@ -119,20 +121,27 @@ struct GateCommand: ParsableCommand {
             if let regressionMaximumDrop { thresholds.regressionMaximumDrop = regressionMaximumDrop / 100 }
             if let newSurvivorsMaximum { thresholds.newSurvivorsMaximum = newSurvivorsMaximum }
             try thresholds.validate()
+            try VacuousPass.requireThresholds(thresholds)
             return thresholds
         } catch {
             guard json else {
                 return try MutantKitExit.onFailure { throw error }
             }
             try JSONOutput.emitError(
-                code: (error is QualityGateThresholdError || error is QualityGateSettingsError)
-                    ? "thresholdInvalid" : "policyUnavailable",
+                code: Self.policyErrorCode(error),
                 message: "Could not resolve the quality-gate policy: \(error)",
-                remedy: "Fix the --config path, the mutantkit.yml qualityGate section or the threshold flags. "
+                remedy: "Set at least one threshold flag or qualityGate key, and fix the --config path or the "
+                    + "mutantkit.yml qualityGate section if it is wrong. "
                     + "Flag-only use needs no --config and no mutantkit.yml in the project root."
             )
             throw ExitCode(MutantKitExit.operationalError)
         }
+    }
+
+    private static func policyErrorCode(_ error: Error) -> String {
+        if let vacuous = error as? VacuousPass { return vacuous.jsonCode }
+        return (error is QualityGateThresholdError || error is QualityGateSettingsError)
+            ? "thresholdInvalid" : "policyUnavailable"
     }
 
     /// `gate` tolerates having no `mutantkit.yml` at all (CLI flags alone are

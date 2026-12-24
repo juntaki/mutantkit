@@ -104,6 +104,15 @@ extension MutationVerdictVerifier {
     /// gets compared against.
     private static func confirmKill(_ original: Classification, confirmation: ConfirmationObservation) -> Classification {
         let confirmingRun = confirmation.run
+        // A confirmation that never launched says nothing about the suite, so it is not flaky.
+        guard confirmingRun.status != .infrastructureFailure else {
+            return Classification(
+                outcome: .infrastructureFailure,
+                diagnosis: "\(original.diagnosis) The kill could not be confirmed: the second run could not execute (\(confirmingRun.diagnosis)).",
+                decidingRun: confirmingRun,
+                killConfirmation: killConfirmationRecord(.retestNotFailed, original: original, confirmingRun: confirmingRun)
+            )
+        }
         guard confirmingRun.status == .failed else {
             return Classification(
                 outcome: .flaky,
@@ -183,6 +192,13 @@ extension MutationVerdictVerifier {
     /// instead.
     private static func confirmCrash(_ original: Classification, confirmation: ConfirmationObservation) -> Classification {
         let confirmingRun = confirmation.run
+        guard confirmingRun.status != .infrastructureFailure else {
+            return Classification(
+                outcome: .infrastructureFailure,
+                diagnosis: "\(original.diagnosis) The crash could not be confirmed: the independent rebuild could not execute (\(confirmingRun.diagnosis)).",
+                decidingRun: confirmingRun
+            )
+        }
         guard confirmingRun.status == .crashed else {
             return Classification(
                 outcome: .flaky,

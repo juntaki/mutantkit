@@ -118,7 +118,7 @@ codex
 integrityを確認した上でsurvivorを分析して。
 ```
 
-Claude CodeとCodexのpluginは、どちらも同じ`skills/mutantkit/SKILL.md`を参照します。
+Claude CodeとCodexのpluginは、どちらも同じ`plugins/mutantkit/skills/mutantkit/SKILL.md`を参照します。
 
 より詳しいagent連携やmanual setupについては[docs/agents.md](docs/agents.md)を参照してください。
 
@@ -304,7 +304,7 @@ Quick Startのpluginを利用すると、agentにMutantKitの操作と結果解�
 skillは次のファイルをsingle source of truthとして、Claude Code / Codex双方から利用します。
 
 ```text
-skills/mutantkit/SKILL.md
+plugins/mutantkit/skills/mutantkit/SKILL.md
 ```
 
 agent向けには、単に`run`を実行するだけではなく、

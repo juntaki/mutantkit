@@ -41,14 +41,19 @@ struct VerifyCommand: AsyncParsableCommand {
     /// complexity doesn't grow with every output-path fix the way it did
     /// when the printing was inline here.
     func run() async throws {
+        try OptionRules.enforce(asJSON: json, [OptionRules.ignored(
+            "--verbose", wasGiven: verbose, noEffectBecause: json, reason: "with --json",
+            remedy: "Drop --verbose for JSON output, or drop --json."
+        )])
         let root = common.resolvedProjectRoot
         let loadedPlan = try Self.decode(planPath: plan, json: json)
 
         let compatibility = try await JSONOutput.reportingContainmentRefusal(json: json) {
             try await Self.resolveCompatibility(of: loadedPlan, root: root, configPath: common.configPath)
         }
+        VacuousPass.warnIfEmpty(count: loadedPlan.mutations.count, subject: "The plan")
         let idViolations = IntegrityChecker.validatePlan(loadedPlan)
-        let anchors = Self.checkAnchors(in: loadedPlan, root: root, verbose: verbose && !json)
+        let anchors = Self.checkAnchors(in: loadedPlan, root: root, verbose: verbose)
         let valid = idViolations.isEmpty && anchors.rejected.isEmpty && anchors.unreadable.isEmpty
 
         if json {
@@ -175,7 +180,7 @@ struct VerifyCommand: AsyncParsableCommand {
     /// when `--json` was requested.
     private static func decode(planPath: String, json: Bool) throws -> MutationPlan {
         do {
-            return try MutationPlan.decode(from: Data(contentsOf: URL(fileURLWithPath: planPath)))
+            return try PlanFile.load(path: planPath)
         } catch {
             guard json else {
                 return try MutantKitExit.onFailure { throw error }

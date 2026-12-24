@@ -197,8 +197,15 @@ struct OverrideOptions: ParsableArguments {
     func apply(to configuration: inout Configuration) throws {
         if let scheme { configuration.project.scheme = scheme }
         if let destination { configuration.project.destination = destination }
-        if let workers { configuration.execution.workers = workers }
-        if let maxMutants { configuration.execution.budget.maxMutants = maxMutants }
+        // Named after the flag the user typed, not the configuration key the value would land in.
+        if let workers {
+            try OptionRules.enforce(OptionRules.integer("--workers", workers, atLeast: 1))
+            configuration.execution.workers = workers
+        }
+        if let maxMutants {
+            try OptionRules.enforce(OptionRules.integer("--max-mutants", maxMutants, atLeast: 1))
+            configuration.execution.budget.maxMutants = maxMutants
+        }
         if let executionProfile {
             guard let parsed = ExecutionProfile(rawValue: executionProfile) else {
                 // v0.5 Stable Contracts: diagnostics go to stderr, not

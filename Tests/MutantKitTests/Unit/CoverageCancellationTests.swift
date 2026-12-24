@@ -82,7 +82,7 @@ struct RunSignalNoGracefulStageTests {
         let handler = RunSignalHandler(
             stop: stop, hasGracefulStage: false,
             onForce: { events.withLock { $0.append("force") } }, onAbort: { events.withLock { $0.append("abort") } },
-            log: { _ in }
+            log: { _ in }, now: SteppingClock.pastWindow
         )
 
         handler.handle(signalName: "SIGINT")

@@ -207,7 +207,7 @@ final class FakeSchemataAdapter: BuildAdapter, SchemataBuildable, TestAdapter, S
     func buildSchemataChunk(loweredSources: [SchemataSourceFile], in workspace: URL) async throws -> BuildArtifact {
         let callIndex: Int = lock.withLock {
             buildCallCount += 1
-            buildStarts.record(workspace)
+            buildStarts.record(workspace, call: buildCallCount)
             leaveBuildProducts(in: workspace)
             return buildCallCount
         }
@@ -278,7 +278,7 @@ final class FakeSchemataAdapter: BuildAdapter, SchemataBuildable, TestAdapter, S
     func runMutant(
         _ point: MutationPoint, artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double
     ) async throws -> TestRunResult {
-        fatalError("unused by SchemataMutationRunner")
+        buildStarts.fallbackRuns.run()
     }
 
     // MARK: - TestSelecting (covering-tests attribution for schemata mode)
@@ -316,7 +316,7 @@ final class FakeSchemataAdapter: BuildAdapter, SchemataBuildable, TestAdapter, S
         _ point: MutationPoint, artifact: BuildArtifact, in workspace: URL, timeoutSeconds: Double,
         selectedTests: Set<TestIdentifier>?
     ) async throws -> TestRunResult {
-        fatalError("unused by SchemataMutationRunner")
+        buildStarts.fallbackRuns.run()
     }
 
     /// Every `selectedTests` this adapter was actually handed — direct
@@ -348,7 +348,7 @@ final class FakeSchemataAdapter: BuildAdapter, SchemataBuildable, TestAdapter, S
             tokenTimeoutSeconds.append(timeoutSeconds)
             selectedTestsSeen.append(selectedTests)
             if !isInsideBatchDispatch { individualRunSchemataTokenCallCount += 1 }
-            tokenRunsInFlight += 1
+            tokenRunsInFlight += 1; leaveTestResidue(in: workspace)
             maxConcurrentTokenRuns = max(maxConcurrentTokenRuns, tokenRunsInFlight)
             if let raw = environment[SchemataEvidenceCollector.tokenEnvironmentVariable] {
                 workspacesSeenByToken[Self.token(from: raw), default: []].append(workspace)
@@ -639,20 +639,49 @@ extension FakeSchemataAdapter {
 
 /// What every chunk build found in its workspace; written only under the adapter's lock.
 final class BuildStartLog: @unchecked Sendable {
-    struct Start { let workspace: URL; let hadProduct: Bool; let hadStraySource: Bool }
+    struct Start { let workspace: URL; let hadProduct: Bool; let hadStraySource: Bool; let hadTestResidue: Bool }
     fileprivate(set) var entries: [Start] = []
+    /// The isolated runs of a hybrid run's fallback portion: counted, hookable, each one kills its mutant.
+    let fallbackRuns = FallbackRunLog()
+    /// A side effect run synchronously as the 1-based `n`th chunk build starts, once; lets a test cancel the run
+    /// while a chunk is being built.
+    var beforeBuild: [Int: () -> Void] = [:]
 
-    func record(_ workspace: URL) {
+    func record(_ workspace: URL, call: Int) {
+        beforeBuild.removeValue(forKey: call)?()
         let manager = FileManager.default
         entries.append(Start(
             workspace: workspace,
             hadProduct: manager.fileExists(atPath: workspace.appendingPathComponent(FakeSchemataAdapter.productRelativePath).path),
-            hadStraySource: manager.fileExists(atPath: workspace.appendingPathComponent(FakeSchemataAdapter.sourceRelativePath).path)
+            hadStraySource: manager.fileExists(atPath: workspace.appendingPathComponent(FakeSchemataAdapter.sourceRelativePath).path),
+            hadTestResidue: manager.fileExists(atPath: workspace.appendingPathComponent(FakeSchemataAdapter.testResidueRelativePath).path)
         ))
     }
 }
 
+/// What the isolated fallback portion asked this adapter to run (`runMutant`); schemata runs never reach it.
+final class FallbackRunLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    /// Runs synchronously inside each fallback mutant run (after it is counted); lets a test cancel mid-fallback.
+    var onRun: (@Sendable () -> Void)?
+
+    var runCount: Int { lock.withLock { count } }
+
+    func run() -> TestRunResult {
+        lock.withLock { count += 1 }
+        onRun?()
+        return TestRunResult(
+            status: .failed,
+            summary: TestOutcomeSummary(total: 1, passed: 0, failed: 1, failingTests: ["testFallback"], durationSeconds: 0.01),
+            command: CommandRecord(executable: "/usr/bin/true", arguments: [], workingDirectory: "/tmp"),
+            resultArtifactPath: nil, diagnosis: "fallback killed"
+        )
+    }
+}
+
 extension FakeSchemataAdapter {
+    var fallbackRuns: FallbackRunLog { buildStarts.fallbackRuns }
     /// The workspace of every chunk build, in call order.
     var builtWorkspaces: [URL] { buildStarts.entries.map(\.workspace) }
     /// For every chunk build, in call order: whether the workspace already held the build product and the stray
@@ -661,6 +690,15 @@ extension FakeSchemataAdapter {
 
     static let productRelativePath = ".build/debug/product.a"
     static let sourceRelativePath = "Tests/Fixture.txt"
+
+    /// A file a test writes under the build state that the build system does not track (a resource bundle cache).
+    static let testResidueRelativePath = ".build/debug/Resources.bundle/cache.bin"
+
+    func leaveTestResidue(in workspace: URL) {
+        let file = workspace.appendingPathComponent(Self.testResidueRelativePath)
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: file.path, contents: Data("residue".utf8))
+    }
 
     /// What a real build leaves for a test to reach through an absolute path: a build product and a source file.
     func leaveBuildProducts(in workspace: URL) {

@@ -201,7 +201,7 @@ extension SwiftPackageMacOSAdapter {
             status: .passed,
             summary: summary,
             command: command, resultArtifactPath: xunitOutput,
-            diagnosis: summary.map { "swift test exited successfully; all \($0.total) tests passed." }
+            diagnosis: summary.map { "swift test exited successfully; \($0.passingPhrase)." }
                 ?? "swift test exited successfully; every test passed.",
             cleanupVerified: cleanup.cleanupVerified, cleanupDiagnosis: cleanup.cleanupDiagnosis,
             testDurations: observation?.testDurations

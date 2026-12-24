@@ -44,4 +44,26 @@ struct SchemataLaneLedgerTests {
         #expect(await ledger.take() == 2)
         #expect(await ledger.take() == nil)
     }
+
+    @Test("hasUnstarted is true only while the queue is open, entries remain and the asking task is not cancelled")
+    func hasUnstartedTracksQueueState() async {
+        let ledger = SchemataMutationRunner.LaneLedger(entryCount: 2, hangBudget: 3)
+        #expect(await ledger.hasUnstarted)
+        _ = await ledger.take()
+        #expect(await ledger.hasUnstarted)
+        _ = await ledger.take()
+        #expect(await ledger.hasUnstarted == false, "every entry has been handed out")
+
+        let aborted = SchemataMutationRunner.LaneLedger(entryCount: 2, hangBudget: 3)
+        _ = await aborted.abort()
+        #expect(await aborted.hasUnstarted == false, "a stopped queue has nothing left to start")
+
+        let open = SchemataMutationRunner.LaneLedger(entryCount: 2, hangBudget: 3)
+        let cancelledAsk = Task {
+            while !Task.isCancelled { await Task.yield() }
+            return await open.hasUnstarted
+        }
+        cancelledAsk.cancel()
+        #expect(await cancelledAsk.value == false, "a cancelled run will not take another entry")
+    }
 }

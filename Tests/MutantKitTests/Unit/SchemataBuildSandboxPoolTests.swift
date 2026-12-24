@@ -50,6 +50,7 @@ struct SchemataBuildSandboxPoolTests {
         #expect(!first.isWarm)
         let sandbox = try await workspaces.createSandbox(id: first.id)
         try Self.write(sandbox, ".build/debug/product.a")
+        await pool.recordBuildState(first, try await workspaces.recordBuildState(in: sandbox))
         await pool.release(first, workspaces: workspaces)
 
         let second = try await pool.lease(key: Self.key, workspaces: workspaces)
@@ -61,6 +62,33 @@ struct SchemataBuildSandboxPoolTests {
         await pool.drain(workspaces: workspaces)
     }
 
+    @Test("A slot whose build state was never recorded is not reused: nothing says what a test may have left")
+    func unrecordedSlotStartsCold() async throws {
+        let (workspaces, _) = try Self.workspaces()
+        let pool = SchemataBuildSandboxPool(namePrefix: "slot")
+        let first = try await pool.lease(key: Self.key, workspaces: workspaces)
+        let sandbox = try await workspaces.createSandbox(id: first.id)
+        try Self.write(sandbox, ".build/debug/product.a")
+        await pool.release(first, workspaces: workspaces)
+
+        let second = try await pool.lease(key: Self.key, workspaces: workspaces)
+        #expect(!second.isWarm)
+        #expect(!FileManager.default.fileExists(atPath: sandbox.containerRoot.path))
+        await pool.drain(workspaces: workspaces)
+    }
+
+    @Test("A warm lease carries the build state recorded after the previous chunk's build")
+    func warmLeaseCarriesTheRecordedBuildState() async throws {
+        let (workspaces, _) = try Self.workspaces()
+        let pool = SchemataBuildSandboxPool(namePrefix: "slot")
+        let first = try await pool.lease(key: Self.key, workspaces: workspaces)
+        await pool.recordBuildState(first, [".build", ".build/a"])
+        await pool.release(first, workspaces: workspaces)
+        let second = try await pool.lease(key: Self.key, workspaces: workspaces)
+        #expect(second.isWarm && second.recordedBuildState == [".build", ".build/a"])
+        await pool.drain(workspaces: workspaces)
+    }
+
     @Test("A slot is never leased twice at once: a lease is exclusive until released")
     func aLeaseIsExclusive() async throws {
         let (workspaces, _) = try Self.workspaces()
@@ -69,6 +97,7 @@ struct SchemataBuildSandboxPoolTests {
         let two = try await pool.lease(key: Self.key, workspaces: workspaces)
         #expect(one.id != two.id)
         #expect(!two.isWarm)
+        await pool.recordBuildState(one, [])
         await pool.release(one, workspaces: workspaces)
         let three = try await pool.lease(key: Self.key, workspaces: workspaces)
         #expect(three.id == one.id && three.isWarm)
@@ -236,6 +265,27 @@ struct SchemataBuildSandboxPoolTests {
         for file in output { #expect(!Self.exists(reused, file), "\(file) must be gone") }
         for file in buildState { #expect(Self.exists(reused, file), "\(file) must stay") }
         #expect(Self.exists(reused, "Package.swift") && Self.exists(reused, "Sources/A/A.swift"))
+    }
+
+    @Test("Reuse removes what a test wrote into the build state after the build, and keeps what the build wrote")
+    func reusePrunesBuildStateWrittenAfterTheBuild() async throws {
+        let (workspaces, _) = try Self.workspaces()
+        let first = try await workspaces.createSandbox(id: "slot")
+        let built = [".build/debug/product.a", ".build/debug/Module.build/m.o", "DerivedData/Products/p", ".mutantkit/DerivedData/d"]
+        for file in built { try Self.write(first, file) }
+        let recorded = try await workspaces.recordBuildState(in: first)
+
+        // A test run inside the slot writes next to and under the build output.
+        let residue = [
+            ".build/debug/Bundle.resources/cache.bin", ".build/test-cache/x", "DerivedData/Products/p-cache", ".mutantkit/DerivedData/e"
+        ]
+        for file in residue { try Self.write(first, file) }
+
+        let reused = try await workspaces.createSandbox(id: "slot")
+        try await workspaces.pruneBuildState(in: reused, keeping: recorded)
+        for file in residue { #expect(!Self.exists(reused, file), "\(file) must be gone") }
+        for file in built { #expect(Self.exists(reused, file), "\(file) must stay") }
+        #expect(!Self.exists(reused, ".build/test-cache"), "a directory a test created goes with its contents")
     }
 
     // MARK: - Input identity

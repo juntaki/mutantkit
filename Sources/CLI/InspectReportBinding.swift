@@ -46,7 +46,7 @@ enum InspectReportBinding {
 
         var description: String {
             switch self {
-            case let .unreadableReport(path, detail): "Could not read the report at \"\(path)\": \(detail)"
+            case let .unreadableReport(_, detail): detail
             case let .malformedReport(path, detail): "The report at \"\(path)\" is not a valid MutantKit report: \(detail)"
             case let .planMismatch(field, report, plan):
                 "The report does not belong to this plan: its \(field) is \(report), the plan's is \(plan). "
@@ -64,7 +64,8 @@ enum InspectReportBinding {
         guard FileManager.default.fileExists(atPath: url.path) || explicit else { return nil }
         let data: Data
         do {
-            data = try Data(contentsOf: url)
+            // The remedy is carried by `Failure.remedy`, so the detail omits it.
+            data = try UserFile.data(at: url.path, role: "report", remedy: "")
         } catch {
             throw Failure.unreadableReport(path: url.path, detail: "\(error)")
         }

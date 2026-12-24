@@ -17,16 +17,26 @@ import MutationModel
 /// finished could be kept, and it would only wait on a long build or coverage pass):
 /// its first signal goes straight to step 2.
 ///
+/// The same signal arriving again within `repeatWindow` of the one that was just acted on is the same
+/// request, not an escalation: a plain `timeout -s TERM N` delivers SIGTERM to the child and then to its
+/// process group, so one request reaches the process twice. A different signal, or the same one after the
+/// window, escalates as above (a deliberate second Ctrl-C keeps its meaning; one within the window is ignored).
+///
 /// The decision logic lives in `handle(signalName:)` so tests drive it
 /// directly instead of signalling the test process.
 final class RunSignalHandler: @unchecked Sendable {
     static let handledSignals: [Int32] = [SIGINT, SIGTERM, SIGHUP]
+    /// How long a repeat of the signal just acted on is still the same request.
+    static let repeatWindow: TimeInterval = ToolBudgets.repeatedSignalWindowSeconds
 
     private let stop: RunStopRequest
     private let hasGracefulStage: Bool
     private let onForce: @Sendable () -> Void
     private let onAbort: @Sendable () -> Void
     private let log: @Sendable (String) -> Void
+    private let now: @Sendable () -> TimeInterval
+    /// The signal that last moved the escalation, and when. Touched only from `handle`, which runs on `queue`.
+    private var lastActed: (name: String, at: TimeInterval)?
     private var sources: [DispatchSourceSignal] = []
     /// What each handled signal did before `start()`.
     private var previousActions: [(number: Int32, action: sigaction)] = []
@@ -37,8 +47,10 @@ final class RunSignalHandler: @unchecked Sendable {
         hasGracefulStage: Bool = true,
         onForce: @escaping @Sendable () -> Void,
         onAbort: @escaping @Sendable () -> Void = { _exit(MutantKitExit.interrupted) },
-        log: @escaping @Sendable (String) -> Void = { StderrDiagnostics.write($0) }
+        log: @escaping @Sendable (String) -> Void = { StderrDiagnostics.write($0) },
+        now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
+        self.now = now
         self.stop = stop
         self.hasGracefulStage = hasGracefulStage
         self.onForce = onForce
@@ -79,6 +91,9 @@ final class RunSignalHandler: @unchecked Sendable {
     }
 
     func handle(signalName: String) {
+        let time = now()
+        if let last = lastActed, last.name == signalName, time - last.at < Self.repeatWindow { return }
+        lastActed = (signalName, time)
         var phase = stop.request(signal: signalName)
         if phase == .graceful, !hasGracefulStage { phase = stop.request(signal: signalName) }
         switch phase {
@@ -120,7 +135,8 @@ extension RunCommand {
 
     /// What an isolated run does that a schemata run, its isolated fallback included, does not.
     static func schemataUnsupportedModesNote(_ execution: ExecutionSettings) -> String {
-        let note = "The schemata strategy does not checkpoint, resume or reuse cached results: every mutant is evaluated again."
+        let note = "The schemata strategy does not checkpoint or resume, and its isolated fallbacks are evaluated again every run; "
+            + "its schemata-scored mutants reuse cached results for an unchanged tree unless --no-resume is given."
         return execution.earlyAbortSelectedTests
             ? note + " execution.earlyAbortSelectedTests does not stop its isolated fallbacks early."
             : note
@@ -152,7 +168,7 @@ extension RunCommand {
     /// not interrupted, or the signal arrived too late to change anything (a
     /// complete report that passed integrity is just a complete report).
     static func interruptionSummary(
-        report: RunReport, stop: RunStopRequest?, checkpointURL: URL, arguments: [String]
+        report: RunReport, stop: RunStopRequest?, checkpointURL: URL, checkpointed: Bool, arguments: [String]
     ) -> String? {
         guard let stop, stop.isStopRequested, report.interruption != nil || !report.baseline.passed else { return nil }
         let resumable = !checkpointURL.lastPathComponent.hasSuffix("-unfingerprinted.jsonl")
@@ -165,9 +181,18 @@ extension RunCommand {
         } else {
             lines.append("Interrupted (\(stop.signalName ?? "signal")) before the baseline finished; nothing was recorded.")
         }
-        if resumable {
+        if !checkpointed {
+            // Schemata keeps no per-mutant checkpoint: what finished is in this report and nowhere else.
+            if report.interruption != nil {
+                lines.append("Mutants that finished are in this report; nothing is saved for resume. Run the command again to start over.")
+            }
+        } else if resumable {
             lines.append("Finished mutants are saved in \(checkpointURL.path).")
             lines.append("Resume with: \(resumeCommand(arguments: arguments))")
+            lines.append(
+                "Resuming needs the same project files (untracked ones included, such as a log redirected into the project), "
+                    + "configuration and toolchain; if any differ, the run says what changed and starts over."
+            )
         } else {
             lines.append("This run could not fingerprint its inputs, so its results are not saved for resume.")
         }

@@ -31,6 +31,14 @@ struct InfrastructureResultPolicyTests {
         #expect(!InfrastructureResultPolicy(report: report(infrastructure: 1, killed: 9, skipped: 50)).exceedsThreshold)
     }
 
+    @Test("a run with no attempted mutants has a share of exactly 0, not NaN")
+    func emptyRunShare() {
+        let policy = InfrastructureResultPolicy(infrastructure: 0, attempted: 0)
+        #expect(policy.share == 0)
+        #expect(!policy.exceedsThreshold)
+        #expect(policy.headline == nil)
+    }
+
     @Test("run exits infrastructureDominated for a dominated report and 0 for healthy or tolerable ones")
     func runExit() throws {
         try RunCommand.enforceInfrastructurePolicy(report(infrastructure: 0, killed: 10))

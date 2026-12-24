@@ -33,8 +33,25 @@ struct MigrateCommand: AsyncParsableCommand {
     var force = false
 
     func run() async throws {
-        let source = URL(fileURLWithPath: fromMuter)
-        let result = try MuterConfigImporter().importConfiguration(from: source)
+        try OptionRules.enforce(
+            OptionRules.ignored(
+                "--output", wasGiven: output != nil, noEffectBecause: dryRun, reason: "with --dry-run (nothing is written)",
+                remedy: "Drop --dry-run to write the file, or drop --output."
+            ),
+            OptionRules.ignored(
+                "--force", wasGiven: force, noEffectBecause: dryRun, reason: "with --dry-run (nothing is written)",
+                remedy: "Drop --dry-run to write the file, or drop --force."
+            )
+        )
+        let data = try MutantKitExit.onFailure {
+            try UserFile.data(
+                at: fromMuter, role: "Muter configuration",
+                remedy: "Pass --from-muter <path to a muter.conf.yml>."
+            )
+        }
+        let result = try MuterConfigImporter().importConfiguration(
+            from: data, sourceName: URL(fileURLWithPath: fromMuter).lastPathComponent
+        )
 
         print(result.report.rendered())
 

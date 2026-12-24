@@ -24,12 +24,12 @@ struct DocumentationLinksResolveTests {
             .deletingLastPathComponent() // repository root
     }
 
-    /// The top-level documents plus everything under `docs/` and `skills/`,
+    /// The top-level documents plus everything under `docs/` and `plugins/`,
     /// globbed so a new document is covered the day it is added.
     private static var documents: [URL] {
         let root = repositoryRoot
         var files = ["README.md", "README.ja.md", "CONTRIBUTING.md", "SECURITY.md"].map { root.appendingPathComponent($0) }
-        for directory in ["docs", "skills"] {
+        for directory in ["docs", "plugins"] {
             let base = root.appendingPathComponent(directory)
             guard let walker = FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil) else { continue }
             for case let url as URL in walker where url.pathExtension == "md" {
@@ -83,7 +83,7 @@ struct DocumentationLinksResolveTests {
         return links
     }
 
-    @Test("Every relative link in README, CONTRIBUTING, SECURITY, docs/ and skills/ points at an existing file")
+    @Test("Every relative link in README, CONTRIBUTING, SECURITY, docs/ and plugins/ points at an existing file")
     func relativeLinksResolve() throws {
         var broken: [String] = []
         var checked = 0

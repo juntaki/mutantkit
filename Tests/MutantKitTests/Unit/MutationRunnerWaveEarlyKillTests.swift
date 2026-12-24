@@ -212,6 +212,11 @@ struct MutationRunnerWaveEarlyKillTests {
         // omitted testDurationSeconds entirely.
         let testDuration = try #require(report.results[0].testDurationSeconds)
         #expect(testDuration >= 0.03, "expected roughly 2 waves' worth of accumulated duration, got \(testDuration)")
+
+        // One attempt per wave: the synthetic "all waves passed" result restates the last wave and adds none.
+        let attempts = try #require(report.results[0].evidence?.testAttempts)
+        #expect(attempts.map(\.waveIndex) == [0, 1])
+        #expect(attempts.map(\.selectedTests) == [[testA.onlyTestingArgument], [testB.onlyTestingArgument]])
     }
 
     @Test("Mutants without covering-test attribution run their full test list in wave 1 and never appear in wave 2+")

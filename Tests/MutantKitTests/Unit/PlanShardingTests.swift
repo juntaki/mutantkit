@@ -1,3 +1,5 @@
+import ArgumentParser
+@testable import CLI
 import Foundation
 import MutationModel
 import MutationPlanner
@@ -158,7 +160,7 @@ struct PlanShardingTests {
         xcodeVersion: nil
     )
 
-    fileprivate static func points(count: Int) -> [MutationPoint] {
+    static func points(count: Int) -> [MutationPoint] {
         (0 ..< count).map { index in
             point(id: "mut_\(String(format: "%04d", index))", file: "Sources/File\(index % 3).swift")
         }
@@ -218,7 +220,7 @@ struct PlanShardingTests {
         )
     }
 
-    fileprivate static func plan(
+    static func plan(
         id: String = "plan_test",
         mutations: [MutationPoint],
         skipped: [SkippedMutation] = []
@@ -435,7 +437,7 @@ struct PlanShardingMergeTests {
 
     // MARK: - shard identity
 
-    private static func shardReports(
+    static func shardReports(
         _ plan: MutationPlan, count: Int
     ) throws -> [RunReport] {
         try PlanSharding.shard(plan: plan, count: count).map { shard in
@@ -720,5 +722,39 @@ struct PlanShardingSubsetTests {
         let decoded = try MutationPlan.decode(from: shard.encoded())
         #expect(decoded.parentWorkUnitID == plan.workUnitID)
         #expect(try String(decoding: plan.encoded(), as: UTF8.self).contains("parentWorkUnitID") == false)
+    }
+}
+
+@Suite("shard command: --count bounds")
+struct ShardCommandCountTests {
+    private func writePlan(mutations: Int) throws -> (directory: URL, plan: URL) {
+        let directory = TestTemp.root.appendingPathComponent("shard-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let planURL = directory.appendingPathComponent("plan.json")
+        let plan = PlanShardingTests.plan(mutations: PlanShardingTests.decodablePoints(count: mutations))
+        try plan.encoded().write(to: planURL, options: .atomic)
+        return (directory, planURL)
+    }
+
+    @Test("A count above the mutant count is refused and writes no shard files")
+    func countAboveMutantCountIsRefused() async throws {
+        let (directory, planURL) = try writePlan(mutations: 6)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let out = directory.appendingPathComponent("sh")
+        let command = try ShardCommand.parse([planURL.path, "--count", "99", "--output-directory", out.path])
+
+        await #expect(throws: ExitCode.self) { try await command.run() }
+        #expect(!FileManager.default.fileExists(atPath: out.path))
+    }
+
+    @Test("A count equal to the mutant count is accepted")
+    func countAtMutantCountIsAccepted() async throws {
+        let (directory, planURL) = try writePlan(mutations: 6)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let out = directory.appendingPathComponent("sh")
+        let command = try ShardCommand.parse([planURL.path, "--count", "6", "--output-directory", out.path])
+
+        try await command.run()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).count == 6)
     }
 }

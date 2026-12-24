@@ -11,7 +11,33 @@ import Testing
 /// is detected in wave 1 while the other passes wave 1 and is detected in
 /// wave 2; this proves a real multi-wave path rather than merely enabling the
 /// flag and receiving the same one-shot batch.
-@Suite("Acceptance: Xcode wave-based early kill", .enabled(if: Acceptance.waveEnabled))
+///
+/// The ordinary and incremental batch runs also carry the absolute checks for
+/// `testBatchSize` combined with `selectCoveringTests`, with and without
+/// `incrementalBuild`:
+///
+/// - A batch `.xctestrun`'s per-target `OnlyTestIdentifiers` must be bare
+///   `Class/method` — the entry is already scoped to one `BlueprintName`, so a
+///   target-qualified identifier (`Target/Class/method`, the form
+///   `-only-testing:` and `TestIdentifier.onlyTestingArgument` both correctly
+///   use everywhere else) matches nothing at all. Found only by inspecting a
+///   real batch's own `.xctestrun` and result bundle after `xcodebuild`
+///   silently ran "0 tests ... on 2 configurations" — no error, no crash, every
+///   planned mutant still present in the report, just classified from an empty
+///   run. Every unit test in this codebase uses fakes and constructs a
+///   `.xctestrun`-shaped dictionary by hand rather than reading one Xcode
+///   actually wrote, so nothing but a real end-to-end run exercises this exact
+///   format constraint.
+/// - With incremental build, `evaluateIncrementallyInBatches` clones a
+///   mutant's build products out of its persistent worker sandbox before that
+///   worker starts its next mutant's build, so the batch test phase can still
+///   test it later without racing the worker's next `xcodebuild
+///   build-for-testing` call, which reuses (and overwrites) that same
+///   sandbox's `DerivedData` in place. A real `.xctestrun` — with real absolute
+///   paths and real `__TESTROOT__` resolution — is what proves the clone is
+///   actually usable by `xcodebuild test-without-building`, not just present on
+///   disk.
+@Suite("Acceptance: Xcode wave-based early kill", .enabled(if: Acceptance.simulatorEnabled))
 struct XcodeWaveEarlyKillAcceptanceTests {
     private struct Runs {
         let ordinaryBatch: AcceptanceRun
@@ -113,6 +139,44 @@ struct XcodeWaveEarlyKillAcceptanceTests {
             wave == reference,
             "Wave execution changed classification:\n\(mismatchDescription(reference: reference, candidate: wave))"
         )
+    }
+
+    @Test("Batched mutants, built from scratch or incrementally, are actually tested — not silently run against nothing")
+    func batchedMutantsActuallyRun() throws {
+        let runs = try runs()
+
+        // The two `canApplyCoupon(subtotal:)` mutants both narrow to the same
+        // two tests and land in the same batch. If the batch silently tested
+        // nothing (a wrong identifier format, or a clone `xcodebuild` cannot
+        // use), every mutant in it would come back `.infrastructureFailure`.
+        for (name, run) in [("ordinary", runs.ordinaryBatch), ("incremental", runs.incrementalBatch)] {
+            let covered = run.report.results.filter {
+                $0.point.enclosingDeclaration.path.last == "canApplyCoupon(subtotal:)"
+            }
+            #expect(covered.count == 2, "\(name) batch run")
+            #expect(covered.allSatisfy { $0.testSummary?.total == 2 }, "\(name) batch run")
+        }
+    }
+
+    @Test("Batched classification is identical to the coverage-blind, unbatched run")
+    func batchedClassificationMatchesTheBaselineRun() throws {
+        let runs = try runs()
+
+        // Same fixture, same expected split as `XcodeProjectAcceptanceTests`
+        // — neither batching which xcodebuild invocation a mutant's test runs
+        // through nor adding incremental build on top may change which
+        // mutants are detected.
+        for (name, run) in [("ordinary", runs.ordinaryBatch), ("incremental", runs.incrementalBatch)] {
+            #expect(run.killed == [
+                .init(declaration: "canApplyCoupon(subtotal:)", original: ">=", replacement: ">"),
+                .init(declaration: "canApplyCoupon(subtotal:)", original: ">=", replacement: "<")
+            ], "\(name) batch run")
+            #expect(run.mutations(withOutcome: .noCoverage) == [
+                .init(declaration: "requiresSignature(itemCount:)", original: ">", replacement: ">="),
+                .init(declaration: "requiresSignature(itemCount:)", original: ">", replacement: "<="),
+                .init(declaration: "expressCheckoutEnabled", original: "true", replacement: "false")
+            ], "\(name) batch run")
+        }
     }
 
     @Test("The real Xcode run advances one surviving mutant into a second wave")

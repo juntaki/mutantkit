@@ -4,7 +4,7 @@ import Testing
 
 /// `execution.testBatchSize` combined with `selectCoveringTests`, against a
 /// real `.xcodeproj` whose scheme carries TWO test targets — a unit test
-/// target and a UI test target — the shape `XcodeBatchTestingAcceptanceTests`
+/// target and a UI test target — the shape `XcodeWaveEarlyKillAcceptanceTests`
 /// cannot exercise, since `Fixtures/XcodeProject` has only one.
 ///
 /// Background: `BatchXCTestRunBuilder.build` once applied one mutant's
@@ -100,7 +100,7 @@ struct XcodeBatchTestingUITargetAcceptanceTests {
         ])
         // `selectCoveringTests` is on, so a mutation with zero covering
         // tests is `.noCoverage`, not `.survived` — same as
-        // `XcodeBatchTestingAcceptanceTests`'s `requiresSignature(itemCount:)`.
+        // `XcodeWaveEarlyKillAcceptanceTests`'s `requiresSignature(itemCount:)`.
         #expect(run.mutations(withOutcome: .noCoverage) == [
             .init(declaration: "requiresConfirmation(itemCount:)", original: ">", replacement: ">="),
             .init(declaration: "requiresConfirmation(itemCount:)", original: ">", replacement: "<=")

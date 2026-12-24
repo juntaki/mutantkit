@@ -1,5 +1,9 @@
-import Foundation
 import MutationModel
+
+// Foundation is needed off Darwin only.
+#if !canImport(Darwin)
+    import Foundation
+#endif
 
 #if canImport(Darwin)
     import Darwin
@@ -24,7 +28,7 @@ public struct ConsoleReporter: Reporter {
         if let interruption = report.interruption {
             out.append(palette.red(
                 "PARTIAL RESULT — interrupted by \(interruption.cause) after \(interruption.completedMutants) of "
-                    + "\(interruption.plannedMutants) mutants. Not a trustworthy measurement; resume the run to finish it."
+                    + "\(interruption.plannedMutants) mutants. Not a trustworthy measurement. \(report.partialRunGuidance)"
             ))
         }
         let infrastructure = InfrastructureResultPolicy(report: report)
@@ -72,6 +76,10 @@ public struct ConsoleReporter: Reporter {
         }
 
         if !baseline.passed {
+            if let failing = baseline.testSummary?.failingTests, !failing.isEmpty {
+                lines.append("  failing  " + failing.prefix(10).joined(separator: ", ")
+                    + (failing.count > 10 ? " (and \(failing.count - 10) more)" : ""))
+            }
             // Without a green baseline a "survived" mutant means nothing, so say
             // so next to the status rather than leaving the reader to infer it.
             lines.append("  \(palette.red("A red baseline invalidates every mutant outcome in this run."))")
@@ -83,10 +91,10 @@ public struct ConsoleReporter: Reporter {
         let integrity = report.integrity
         var lines = [palette.bold("Integrity")]
 
-        lines.append("  status     " + (integrity.passed ? palette.green("passed") : palette.red("FAILED (\(integrity.violations.count) violation(s))")))
+        lines.append("  status     " + (integrity.passed ? palette.green("passed") : report.isInterruptionOnly ? palette.red("INTERRUPTED (partial result, not a broken invariant)") : palette.red("FAILED (\(integrity.violations.count) violation(s))")))
         lines.append("  discovered \(integrity.discovered)   planned \(integrity.planned)   skipped \(integrity.explicitlySkipped)")
-        if integrity.skippedByReason.count > 1
-            || integrity.skippedByReason.first?.reason != .budgetExceeded {
+        if let first = integrity.skippedByReason.first,
+           integrity.skippedByReason.count > 1 || first.reason != .budgetExceeded {
             // A single, all-budget skip list is what a sampled run always
             // looks like and would just repeat the line above; the breakdown
             // earns its place once more than one reason is in play, or the
@@ -100,10 +108,14 @@ public struct ConsoleReporter: Reporter {
         lines.append("  executed   \(integrity.executed)   classified \(integrity.classified)   reported \(integrity.reported)")
 
         for violation in integrity.violations {
+            if report.isInterruptionOnly {
+                lines.append("  \(palette.red("•")) not run: \(violation.detail)")
+                continue
+            }
             let location = violation.mutationID.map { " [\($0)]" } ?? ""
             lines.append("  \(palette.red("•")) \(violation.kind.rawValue)\(location)")
             for line in violation.detail.wrapped(at: 88) {
-                lines.append("    \(line)")
+                lines.append(Self.indented(line, by: 4))
             }
         }
         return lines.joined(separator: "\n")
@@ -144,12 +156,13 @@ public struct ConsoleReporter: Reporter {
         let rule = String(repeating: "━", count: 72)
         var lines = [
             palette.red(rule),
-            palette.red(palette.bold(FailClosed.headline)),
+            palette.red(palette.bold(FailClosed.headline(for: report))),
             palette.red(rule)
         ]
-        for line in FailClosed.explanation.wrapped(at: 72) {
+        for line in FailClosed.explanation(for: report).wrapped(at: 72) {
             lines.append(line)
         }
+        if report.isInterruptionOnly { return lines.joined(separator: "\n") }
         lines.append("")
         lines.append(palette.bold("Violations to fix before this run can produce a score:"))
         for violation in report.integrity.violations {
@@ -160,13 +173,18 @@ public struct ConsoleReporter: Reporter {
 
     private func outcomeSection(_ report: RunReport) -> String {
         var lines = [palette.bold("Outcomes")]
-        let width = MutationOutcome.allCases.map(\.displayName.count).max() ?? 0
-
+        let width = MutationOutcome.allCases.map { TextTable.displayWidth($0.displayName) }.max() ?? 0
+        var table = TextTable(
+            columns: [.init(minWidth: width), .init(alignment: .right, minWidth: 5)],
+            indent: "  ", separator: "", showsHeader: false
+        )
         for (outcome, count) in report.outcomeCounts {
-            let name = outcome.displayName.padding(toLength: width, withPad: " ", startingAt: 0)
-            let value = String(count).leftPadded(to: 5)
-            lines.append("  \(colored(name, for: outcome, zero: count == 0))\(value)")
+            table.addRow(cells: [
+                .init(outcome.displayName, style: { colored($0, for: outcome, zero: count == 0) }),
+                .init(String(count))
+            ])
         }
+        lines.append(contentsOf: table.render())
         return lines.joined(separator: "\n")
     }
 
@@ -178,12 +196,15 @@ public struct ConsoleReporter: Reporter {
             return lines.joined(separator: "\n")
         }
 
-        let width = report.excludedCounts.map { $0.outcome.displayName.count }.max() ?? 0
+        var table = TextTable(
+            columns: [.init(), .init(alignment: .right, minWidth: 5)],
+            indent: "  ", separator: "", showsHeader: false
+        )
         for (outcome, count) in report.excludedCounts {
-            let name = outcome.displayName.padding(toLength: width, withPad: " ", startingAt: 0)
-            lines.append("  \(name)\(String(count).leftPadded(to: 5))")
+            table.addRow([outcome.displayName, String(count)])
         }
-        lines.append("  \("total".padding(toLength: width, withPad: " ", startingAt: 0))\(String(report.excludedTotal).leftPadded(to: 5))")
+        table.addRow(["total", String(report.excludedTotal)])
+        lines.append(contentsOf: table.render())
         lines.append("  These outcomes describe the tool run, not the test suite. They are in")
         lines.append("  neither the Tested nor the Effective denominator.")
         return lines.joined(separator: "\n")
@@ -259,16 +280,23 @@ public struct ConsoleReporter: Reporter {
         // dropped to make room for another's.
         for member in row.members {
             lines.append("  \(palette.yellow(member.displayLocation))  [\(member.mutantID)]")
-            lines.append("    \(member.diagnosis)")
+            lines.append(Self.indented(member.diagnosis, by: 4))
             if let diff = member.sourceDiff, !diff.isEmpty {
                 for line in diff.split(separator: "\n", omittingEmptySubsequences: false) {
-                    lines.append("    \(diffColored(String(line)))")
+                    lines.append(Self.indented(String(line), by: 4, styled: diffColored))
                 }
             } else {
                 lines.append("    \(palette.dim("(no diff recorded)"))")
             }
         }
         return lines
+    }
+
+    /// Indents `text`, but never emits a whitespace-only line: a blank source
+    /// line in a diff or an empty detail would otherwise print as trailing
+    /// spaces, which copy/paste and diff tools show as noise.
+    private static func indented(_ text: String, by width: Int, styled: (String) -> String = { $0 }) -> String {
+        text.allSatisfy(\.isWhitespace) ? "" : String(repeating: " ", count: width) + styled(text)
     }
 
     // MARK: Colour
@@ -331,9 +359,5 @@ extension String {
         }
         if !current.isEmpty { lines.append(current) }
         return lines.isEmpty ? [""] : lines
-    }
-
-    func leftPadded(to width: Int) -> String {
-        count >= width ? self : String(repeating: " ", count: width - count) + self
     }
 }

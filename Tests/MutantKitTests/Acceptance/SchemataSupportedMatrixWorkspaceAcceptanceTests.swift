@@ -9,8 +9,11 @@ import Testing
 /// that. It now pins the opposite, on the same `Fixtures/XcodeWorkspace` run: schemata really executes
 /// (schemata-verified results exist, nothing degrades the whole run) and the only fallbacks are
 /// mutations this fixture's tests never reach.
+///
+/// Not named `...XcodeWorkspaceAcceptanceTests`: `--filter` is a regex, so that name would also be selected by
+/// the isolated workspace suite's filter.
 @Suite("Schemata supported matrix: Xcode workspace", .enabled(if: Acceptance.simulatorEnabled))
-struct SchemataSupportedMatrixXcodeWorkspaceAcceptanceTests {
+struct SchemataSupportedMatrixWorkspaceAcceptanceTests {
     private static func configuration() throws -> String {
         """
         version: 1

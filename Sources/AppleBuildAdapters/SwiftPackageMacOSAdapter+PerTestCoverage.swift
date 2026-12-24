@@ -218,7 +218,10 @@ extension SwiftPackageMacOSAdapter {
             // read -- not merely after an attempt finished. A failed attempt (build error, infra
             // failure, unreadable coverage) must never leave a later iteration skipping the build
             // against an artifact that may not exist or may be stale.
-            guard let run = try? await self.runTests(
+            // The first coverage-enabled run builds the instrumented products; time it as the rebuild.
+            let rebuildStart = GateTimingRecorder.shared.now()
+            let firstBuild = scratch == nil && !slots.artifactBuilt
+            let ran = try? await self.runTests(
                 in: scratch == nil ? workspace : packageDirectory,
                 timeoutSeconds: timeoutSeconds,
                 enableCoverage: true,
@@ -227,7 +230,12 @@ extension SwiftPackageMacOSAdapter {
                 reliableExpectedTestCount: unit.expectedTestCount,
                 scratchPath: scratch,
                 serialTests: true
-            ) else { return nil }
+            )
+            // Only a completed run: a failed first attempt is retried and its time is not the rebuild.
+            if firstBuild, ran?.status == .passed {
+                await GateTimingRecorder.shared.record(FixedCostTiming.coverageRebuildSpan, start: rebuildStart)
+            }
+            guard let run = ran else { return nil }
             // `runTests`'s xunit report path is unique per invocation (never reused by a later
             // iteration), and this loop never preserves it as evidence afterward: once this
             // iteration is done with it, it is pure disk usage a project with many discovered

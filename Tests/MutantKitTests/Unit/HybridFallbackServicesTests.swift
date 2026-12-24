@@ -61,7 +61,7 @@ struct HybridFallbackServicesTests {
         #expect(verification.tierB?.mismatchedCount == 0)
     }
 
-    @Test("Cancelling during the fallback ends the run without starting the remaining mutants")
+    @Test("Cancelling during the fallback ends the run without starting the remaining mutants, and keeps what finished")
     func cancellationDuringFallback() async throws {
         let project = try await Project.make()
         let (base, root, plan) = (project.base, project.root, project.plan)
@@ -87,8 +87,12 @@ struct HybridFallbackServicesTests {
             )
         }
         run.set { task.cancel() }
-        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        let report = try await task.value
         #expect(await test.mutantRuns == 1)
+        let interruption = try #require(report.interruption)
+        #expect(interruption.plannedMutants == plan.mutations.count)
+        #expect(interruption.completedMutants == report.results.count)
+        #expect(report.results.count < plan.mutations.count)
     }
 
     @Test("A withdrawn observation leaves the archive free for the backend that scores the mutant")

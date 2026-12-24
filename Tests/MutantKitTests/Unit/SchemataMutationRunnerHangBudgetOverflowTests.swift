@@ -73,7 +73,7 @@ struct SchemataMutationRunnerHangBudgetOverflowTests {
 
     private func run(
         _ programs: [SchemataProgram], points: [MutationID: MutationPoint], adapter: FakeSchemataAdapter,
-        maxVerifiedTimeoutsPerChunk: Int
+        maxVerifiedTimeoutsPerChunk: Int, resultCache: MutationResultCache? = nil
     ) async throws -> SchemataMutationRunner.Outcome {
         let runner = SchemataMutationRunner(
             planID: "plan-1", workUnitID: "wu-1", programs: programs, points: points,
@@ -84,7 +84,8 @@ struct SchemataMutationRunnerHangBudgetOverflowTests {
                 scratchRoot: Self.makeTempDir(prefix: "mutantkit-overflow-scratch")
             ),
             timeouts: TimeoutSettings(baselineSeconds: 30), toolchainHash: "toolchain", buildArgumentsHash: "args",
-            policy: Self.confirmsTimeoutsOnly, maxVerifiedTimeoutsPerChunk: maxVerifiedTimeoutsPerChunk
+            policy: Self.confirmsTimeoutsOnly, maxVerifiedTimeoutsPerChunk: maxVerifiedTimeoutsPerChunk,
+            resultCache: resultCache, resultCacheDigest: resultCache == nil ? nil : "digest"
         )
         return try await runner.run()
     }
@@ -93,6 +94,57 @@ struct SchemataMutationRunnerHangBudgetOverflowTests {
         let url = TestTemp.root.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
+    }
+
+    // MARK: - Result cache
+
+    @Test("A chunk with a verified timeout stores nothing in the result cache; a chunk without one is stored")
+    func chunkWithVerifiedTimeoutIsNotStored() async throws {
+        let (x, y) = try points()
+        let entryX = entry(mutationID: x.id, target: "App", chunkID: "chunk-quiet", namespace: 1)
+        let entryY = entry(mutationID: y.id, target: "App", chunkID: "chunk-hung", namespace: 2)
+        let adapter = FakeSchemataAdapter()
+        adapter.scripts[SchemataSelectorToken(namespace: 1, localIndex: 1)] = .init(
+            compilationUnitID: compilationUnitID(target: "App", point: x), sourceEmbeddingID: Self.sourceEmbeddingID, includeHit: true
+        )
+        adapter.scripts[SchemataSelectorToken(namespace: 2, localIndex: 1)] = .init(
+            compilationUnitID: compilationUnitID(target: "App", point: y), sourceEmbeddingID: Self.sourceEmbeddingID,
+            behaviors: [.timedOut, .timedOut]
+        )
+        let root = Self.makeTempDir(prefix: "mutantkit-overflow-cache")
+        let cache = MutationResultCache(root: root, policy: Self.confirmsTimeoutsOnly)
+        let outcome = try await run(
+            [program(chunkID: "chunk-quiet", entries: [entryX]), program(chunkID: "chunk-hung", entries: [entryY])],
+            points: [x.id: x, y.id: y], adapter: adapter, maxVerifiedTimeoutsPerChunk: 3, resultCache: cache
+        )
+        #expect(outcome.results.first { $0.id == y.id }?.outcome == .verifiedTimeout)
+        let stored = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+            .map { String(decoding: try Data(contentsOf: $0), as: UTF8.self) }
+        #expect(stored.count == 1, "only the quiet chunk's mutant is stored")
+        #expect(stored.allSatisfy { $0.contains(x.id.rawValue) && !$0.contains(y.id.rawValue) })
+    }
+
+    @Test("A verified timeout keeps its whole chunk out of the cache, the survivors beside it included")
+    func survivorsBesideAVerifiedTimeoutAreNotStored() async throws {
+        let (x, y) = try points()
+        let entryX = entry(mutationID: x.id, target: "App", chunkID: "chunk-mixed", namespace: 1)
+        let entryY = entry(mutationID: y.id, target: "App", chunkID: "chunk-mixed", namespace: 2)
+        let adapter = FakeSchemataAdapter()
+        adapter.scripts[SchemataSelectorToken(namespace: 1, localIndex: 1)] = .init(
+            compilationUnitID: compilationUnitID(target: "App", point: x), sourceEmbeddingID: Self.sourceEmbeddingID, includeHit: true
+        )
+        adapter.scripts[SchemataSelectorToken(namespace: 2, localIndex: 1)] = .init(
+            compilationUnitID: compilationUnitID(target: "App", point: y), sourceEmbeddingID: Self.sourceEmbeddingID,
+            behaviors: [.timedOut, .timedOut]
+        )
+        let root = Self.makeTempDir(prefix: "mutantkit-overflow-cache")
+        let cache = MutationResultCache(root: root, policy: Self.confirmsTimeoutsOnly)
+        let outcome = try await run(
+            [program(chunkID: "chunk-mixed", entries: [entryX, entryY])],
+            points: [x.id: x, y.id: y], adapter: adapter, maxVerifiedTimeoutsPerChunk: 3, resultCache: cache
+        )
+        #expect(outcome.results.count == 2)
+        #expect(try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).isEmpty)
     }
 
     // MARK: - Item 4

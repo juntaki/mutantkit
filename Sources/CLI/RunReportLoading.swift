@@ -1,6 +1,10 @@
 import ArgumentParser
-import Foundation
 import MutationModel
+
+// Foundation is needed off Darwin only.
+#if !canImport(Darwin)
+    import Foundation
+#endif
 
 extension RunReport {
     /// Reads and decodes a report from disk for the report-consuming commands.
@@ -18,13 +22,16 @@ extension RunReport {
         remedy: String = "Check --report points at a real report.json written by `mutantkit run`."
     ) throws -> RunReport {
         do {
-            let data = try Data(contentsOf: URL(fileURLWithPath: path))
-            return try RunReport.decode(from: data)
+            return try UserFile.decoded(
+                at: path, role: role, remedy: remedy, expected: "JSON `mutantkit run` writes"
+            ) { try RunReport.decode(from: $0) }
         } catch {
             guard json else {
-                return try MutantKitExit.onFailure { throw error }
+                return try MutantKitExit.onFailure {
+                    throw error
+                }
             }
-            let code = error is DecodingError ? "reportMalformed" : "reportUnreadable"
+            let code = (error as? UserFileError)?.underlying is DecodingError ? "reportMalformed" : "reportUnreadable"
             try JSONOutput.emitError(
                 code: code,
                 message: "Could not read the \(role) at \"\(path)\" as a MutantKit JSON report: \(error)",

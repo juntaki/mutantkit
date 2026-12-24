@@ -77,47 +77,46 @@ struct XcodeAppDebugDylibAcceptanceTests {
         try Self.sharedRun.get()
     }
 
-    /// Confirms the scenario this suite exists to test is real on this
+    /// First, the scenario this suite exists to test must be real on this
     /// machine's toolchain, not something the suite merely believes about the
-    /// build system. A future Xcode that stops building this way would make
-    /// every other assertion in this suite pass for the wrong reason —
+    /// build system: a future Xcode that stops building a loose debug dylib
+    /// would make every other assertion here pass for the wrong reason,
     /// because there would be nothing left to catch.
-    @Test("This toolchain really does build the target as a loose debug dylib")
-    func debugDylibIsReallyProduced() throws {
-        let directory = try Acceptance.stageFixture("XcodeAppDebugDylib")
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        let products = try Self.build(in: directory)
-        let enumerator = FileManager.default.enumerator(at: products, includingPropertiesForKeys: nil)
-        let debugDylibs = enumerator?.allObjects
-            .compactMap { $0 as? URL }
-            .filter { $0.pathExtension == "dylib" && $0.lastPathComponent.hasSuffix(".debug.dylib") }
-            ?? []
-        #expect(!debugDylibs.isEmpty, "expected a loose <Target>.debug.dylib somewhere under \(products.path)")
-    }
-
-    /// "Hash differs → activated" only means something if "hash differs" never
-    /// happens on its own. Three independent `xcodebuild` invocations of the
-    /// identical, unmutated fixture — bypassing mutantkit's own sandboxing
+    ///
+    /// Then, "hash differs → activated" only means something if "hash differs"
+    /// never happens on its own. Three independent `xcodebuild` invocations of
+    /// the identical, unmutated fixture — bypassing mutantkit's own sandboxing
     /// entirely — hashed with the real `TestProductHasher`, the same one
     /// activation evidence depends on. This is the highest-risk case for
     /// nondeterminism in the whole suite: a Debug Dylib build carries more
     /// toolchain-embedded state (a loose dylib beside the stub, a separate
     /// `__preview.dylib`) than the framework fixture `MachOCodeHash`'s
     /// existing repeatability claim was checked against.
-    @Test("The real product hash is repeatable across three independent builds")
+    @Test("This toolchain builds a loose debug dylib, and the product hash is repeatable across three independent builds")
     func productHashIsRepeatableAcrossIndependentBuilds() throws {
-        let hashes = try (0 ..< 3).map { _ in
+        let hashes = try (0 ..< 3).map { index in
             let directory = try Acceptance.stageFixture("XcodeAppDebugDylib")
             defer { try? FileManager.default.removeItem(at: directory) }
 
             let products = try Self.build(in: directory)
+            if index == 0 {
+                Self.expectDebugDylib(in: products)
+            }
             return try #require(
                 TestProductHasher.hash(productsDirectory: products, workspaceRoot: directory),
                 "no test product found under \(products.path)"
             )
         }
         #expect(Set(hashes).count == 1, "\(hashes)")
+    }
+
+    private static func expectDebugDylib(in products: URL) {
+        let enumerator = FileManager.default.enumerator(at: products, includingPropertiesForKeys: nil)
+        let debugDylibs = enumerator?.allObjects
+            .compactMap { $0 as? URL }
+            .filter { $0.pathExtension == "dylib" && $0.lastPathComponent.hasSuffix(".debug.dylib") }
+            ?? []
+        #expect(!debugDylibs.isEmpty, "expected a loose <Target>.debug.dylib somewhere under \(products.path)")
     }
 
     /// Builds the fixture directly with `xcodebuild`, bypassing mutantkit

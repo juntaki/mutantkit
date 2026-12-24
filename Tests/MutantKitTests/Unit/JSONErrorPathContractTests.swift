@@ -48,6 +48,29 @@ struct JSONErrorPathContractTests {
         #expect(error["code"] as? String == "unknownFormat")
     }
 
+    @Test("next/fix-plan --json together with --format agent is a JSON error, not a dropped --format", arguments: ["next", "fix-plan"])
+    func jsonWithFormatIsJSONError(command: String) throws {
+        try expectInvalidOptions([command, "--json", "--format", "agent"])
+    }
+
+    @Test("verify --json together with --verbose is a JSON error, not a silently dropped --verbose")
+    func verifyJSONWithVerboseIsJSONError() throws {
+        try expectInvalidOptions(["verify", "--json", "--verbose"])
+    }
+
+    private func expectInvalidOptions(_ arguments: [String]) throws {
+        let dir = TestTemp.root.appendingPathComponent("mutantkit-jsonpath-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let (exitCode, output) = try Acceptance.run(arguments, in: dir)
+
+        #expect(exitCode == MutantKitExit.operationalError)
+        let json = try envelope(from: output)
+        let error = try #require(json["error"] as? [String: Any])
+        #expect(error["code"] as? String == "invalidOptions")
+    }
+
     @Test("fix-plan --json against an unknown --format emits a JSONErrorEnvelope, not prose")
     func fixPlanUnknownFormatIsJSON() throws {
         let dir = TestTemp.root.appendingPathComponent("mutantkit-jsonpath-\(UUID().uuidString)")

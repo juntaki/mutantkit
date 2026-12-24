@@ -198,13 +198,13 @@ extension RunCommand {
         // and both caches below all hash this value; `nil` (an input that
         // cannot be read, or a toolchain identity that cannot be trusted)
         // disables all three, and the reason is printed once here.
+        let inputState = await Self.runInputState(
+            root: root, closure: inputClosure,
+            toolchainCacheIdentityComplete: toolchainProbe.identityEvidenceComplete,
+            planProjectRelativePath: Self.projectRelativePath(of: URL(fileURLWithPath: plan), in: root)
+        )
         let identities = Self.runIdentities(
-            inputState: await Self.runInputState(
-                root: root, closure: inputClosure,
-                toolchainCacheIdentityComplete: toolchainProbe.identityEvidenceComplete,
-                planProjectRelativePath: Self.projectRelativePath(of: URL(fileURLWithPath: plan), in: root)
-            ),
-            configuration: settings, toolchain: toolchain, workUnitID: loadedPlan.workUnitID
+            inputState: inputState, configuration: settings, toolchain: toolchain, workUnitID: loadedPlan.workUnitID
         )
 
         // Keyed by work unit and by everything the checkpoint's cached
@@ -226,6 +226,23 @@ extension RunCommand {
         let alreadyDone = (try? await checkpoints.completedIDs(plan: loadedPlan).count) ?? 0
         if alreadyDone > 0 {
             print("Resuming: \(alreadyDone) of \(loadedPlan.mutations.count) mutants already recorded.")
+        }
+        if fingerprint != nil, let inputState {
+            let record = (try? RunContextProbe.checkpointComponents(
+                inputState: inputState, configuration: settings, toolchain: toolchain, workUnitID: loadedPlan.workUnitID
+            )).map(CheckpointInputsRecord.init)
+            if let record {
+                if alreadyDone == 0, !noResume, let stale = await Self.unreachableCheckpoint(
+                    runDirectory: runDirectory, workUnitID: loadedPlan.workUnitID, current: checkpoints.fileURL,
+                    plan: loadedPlan, policy: verificationPolicy
+                ) {
+                    let changes = CheckpointInputsRecord.read(forCheckpoint: stale.url)?.changes(to: record) ?? []
+                    print(CheckpointInputsRecord.notResumingNotice(
+                        staleCheckpoint: stale.url, recorded: stale.recorded, savedAt: stale.savedAt, changes: changes
+                    ))
+                }
+                try? record.write(forCheckpoint: checkpoints.fileURL)
+            }
         }
 
         // Per-test coverage attribution is the single most expensive baseline
@@ -440,6 +457,17 @@ extension RunCommand {
         try overrides.apply(to: &settings)
         Self.budgetWorkers(&settings, softLimit: FileDescriptorBudget.Host.live.read()?.soft)
         return settings
+    }
+
+    /// Caps the run's workers to the number of mutants it will execute: a worker beyond that never gets a mutant
+    /// but still prepares a sandbox. Settings only; verdicts and the configuration hash (which ignores workers)
+    /// are unaffected. Says so on stderr when it had to.
+    static func capWorkersToMutantCount(_ settings: inout Configuration, mutantCount: Int) {
+        let requested = settings.execution.resolvedWorkerCount()
+        let cap = max(1, mutantCount)
+        guard requested > cap else { return }
+        settings.execution.workers = cap
+        StderrDiagnostics.note("Running \(mutantCount) mutant(s); reduced workers \(requested) -> \(cap).")
     }
 
     /// Caps the run's parallelism to the open-file limit, saying so on stderr when it had to.

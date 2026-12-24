@@ -44,7 +44,7 @@ section() {
 # ── Pre-flight: the documented release version must be a tag that exists ─────
 #
 # `DocumentedVersionPinConsistencyTests` already proves that every version
-# named across README.md/action.yml/docs/skills agrees with the one README
+# named across README.md/action.yml/docs/plugins agrees with the one README
 # declares as the latest release. It deliberately stops there: a projected
 # public snapshot is checked out without tags, so a tag assertion living in
 # the test suite would be unrunnable in exactly the tree where it matters

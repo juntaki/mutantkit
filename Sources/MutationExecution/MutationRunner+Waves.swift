@@ -219,6 +219,7 @@ extension MutationRunner {
                 testDurationSeconds: survivor.cumulativeTestSeconds,
                 priorTestAttempts: survivor.attempts,
                 // The last wave's bundle was published when that wave ended; its wave sandbox is gone.
+                appendCurrentAttempt: false,
                 alreadyPreserved: survivor.attempts.last?.preservedArtifact
             )
             try? await workspaces.destroy(survivor.prepared.workspace)

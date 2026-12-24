@@ -329,12 +329,9 @@ public struct MutationRunner: Sendable {
                 try await evaluate(pending, baseline: baseline)
             }
         } catch where stop?.isStopRequested == true {
-            // A forced stop cancelled the run mid-flight. What this run
-            // finished is exactly what its checkpoint holds, so rebuild from
-            // that rather than from results the thrown error discarded.
-            let persisted = ((try? await checkpoints?.loadAll(plan: plan)) ?? []).map { $0.markedAsCheckpointResume() }
-            let known = Set(resumed.map(\.id))
-            evaluated = persisted.filter { !known.contains($0.id) }
+            // A forced stop cancelled the run mid-flight. What this run finished is what its
+            // finalize calls collected, with or without a checkpoint store.
+            evaluated = await evidenceAssembler.finished.all()
         }
         await confirmationCoordinator.drainConfirmationPool()
         sealResultArtifacts()

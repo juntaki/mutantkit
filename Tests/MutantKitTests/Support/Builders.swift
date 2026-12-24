@@ -497,7 +497,8 @@ func makeReport(
     // Default: the plan's own work unit plus whatever the fixture results were
     // stamped with (`makeResult` defaults to a placeholder unit). Pass an
     // explicit set to model a report whose recorded work units are strict.
-    resultWorkUnitIDs: [String]? = nil
+    resultWorkUnitIDs: [String]? = nil,
+    interruption: RunInterruption? = nil
 ) -> RunReport {
     RunReport(
         planID: plan.planID,
@@ -512,7 +513,10 @@ func makeReport(
         toolchain: makeToolchain(),
         baseline: makeBaseline(passed: baselinePassed, coverageMeasured: coverageMeasured, coverageReused: coverageReused),
         ledger: makeLedger(results),
-        integrity: IntegrityChecker.check(plan: plan, ledger: makeLedger(results), baselinePassed: baselinePassed)
+        integrity: IntegrityChecker.check(
+            plan: plan, ledger: makeLedger(results), baselinePassed: baselinePassed, interruptedBy: interruption
+        ),
+        interruption: interruption
     )
 }
 

@@ -153,4 +153,24 @@ struct ConfigurationValidationUncoveredRulesTests {
         #expect(issues.contains { $0.path == "execution.budget.weight.tooHigh" && $0.severity == .error })
         #expect(!issues.contains { $0.path == "execution.budget.weight.valid" })
     }
+
+    @Test("selectCoveringTests without measureCoverage warns; with measureCoverage or without selection it does not")
+    func selectCoveringTestsWithoutMeasureCoverageWarns() {
+        var implicit = Configuration()
+        implicit.execution.selectCoveringTests = true
+        implicit.execution.measureCoverage = false
+        #expect(ConfigurationValidator.validate(implicit).contains {
+            $0.path == "execution.selectCoveringTests" && $0.severity == .warning
+        })
+
+        var explicit = Configuration()
+        explicit.execution.selectCoveringTests = true
+        explicit.execution.measureCoverage = true
+        #expect(!ConfigurationValidator.validate(explicit).contains { $0.path == "execution.selectCoveringTests" })
+
+        var unselected = Configuration()
+        unselected.execution.selectCoveringTests = false
+        unselected.execution.measureCoverage = false
+        #expect(!ConfigurationValidator.validate(unselected).contains { $0.path == "execution.selectCoveringTests" })
+    }
 }

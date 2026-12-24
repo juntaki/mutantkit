@@ -513,7 +513,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          keys='{fixture, filter, simulator} + (if .wave then {wave} else {} end)'
+          keys='{fixture, filter, simulator, timeoutMinutes: (.timeoutMinutes // 30)}'
+          keys+=' + (if .wave then {wave} else {} end) + (if .schemataRuntime then {schemataRuntime} else {} end)'
+          keys+=' + (if .serial then {serial} else {} end)'
           all="$(jq -c ".fixtures | map($keys)" Scripts/ci-fixtures.json)"
           xcode26="$(jq -c ".fixtures | map(select(.xcode26 == true) | $keys)" Scripts/ci-fixtures.json)"
           for matrix in "$all" "$xcode26"; do
@@ -535,10 +537,9 @@ jobs:
     # Generous: real xcodebuild/simulator work, legitimately slower than
     # `unit`'s own plain unit suite — but still bounded, per the same
     # "nothing runs unbounded" reasoning as `unit`'s own ceiling above.
-    # xcode-project-schemata and xcode-wave-early-kill each run one long
-    # shared mutantkit run; on a loaded runner their Acceptance step alone
-    # took 21-23 minutes (2026-11-23), so 30 left them no headroom.
-    timeout-minutes: ${{ (matrix.fixture == 'xcode-project-schemata' || matrix.fixture == 'xcode-wave-early-kill') && 45 || 30 }}
+    # Per fixture (`timeoutMinutes` in ci-fixtures.json, default 30): the
+    # long simulator fixtures have no headroom at 30 on a loaded runner.
+    timeout-minutes: ${{ matrix.timeoutMinutes }}
     strategy:
       # Never cancel siblings: which fixtures fail together is a diagnosis.
       fail-fast: false
@@ -577,8 +578,7 @@ jobs:
           set -o pipefail
           swift build --build-tests --enable-code-coverage 2>&1 | tee build.log
 
-      # Fixture-scoped environment for the `xcode-project-schemata` entry
-      # only — `SchemataSupportedMatrixXcodeProjectAcceptanceTests`'s two
+      # Fixture-scoped environment — the `xcode-project-schemata` suite's two
       # provenance/evidence tests need more than a plain build+test —
       # without both steps below they fail deterministically (not flakily):
       #
@@ -593,17 +593,21 @@ jobs:
       #   the runtime into a real iOS-Simulator chunk — both fail closed with
       #   "no bundled schemata runtime manifest ..." when neither a release
       #   install nor `MUTANTKIT_SCHEMATA_RUNTIME_LIB_OVERRIDE` provides one.
-      #   Same proven recipe as the `ios-simulator-schemata-runtime` job
-      #   (release macOS archive + `build-schemata-runtime.sh` iPhoneSimulator
-      #   slice), exported via $GITHUB_ENV so the `Acceptance` step below —
-      #   and only the runs on these entries — see it. The `xcode-workspace`
-      #   entry needs it for the same reason: its schemata run links the
-      #   runtime into the workspace's chunk build.
+      #   The recipe is the release macOS archive (also the link suite's
+      #   negative control) plus the `build-schemata-runtime.sh` iPhoneSimulator
+      #   slice side by side under one override directory, the shape
+      #   SchemataRuntimeLibraryLocator expects. The
+      #   SchemataIOSSimulatorRuntime{Artifact,Link} suites in the same fixture
+      #   check that layout directly. It is exported via $GITHUB_ENV so the `Acceptance` step below —
+      #   and only the runs on these entries — see it. Any fixture asks for it
+      #   with `schemataRuntime` in ci-fixtures.json; `xcode-workspace-schemata`
+      #   needs it because its run links the runtime into the workspace's chunk
+      #   build.
       - name: Install xcodegen (xcode-project-schemata only)
         if: matrix.fixture == 'xcode-project-schemata'
         run: sudo Scripts/install-tools.sh --prefix /usr/local xcodegen
-      - name: Schemata runtime archives (xcode-project-schemata and xcode-workspace only)
-        if: matrix.fixture == 'xcode-project-schemata' || matrix.fixture == 'xcode-workspace'
+      - name: Schemata runtime archives (fixtures with schemataRuntime only)
+        if: matrix.schemataRuntime == '1'
         shell: bash
         run: |
           set -euo pipefail
@@ -657,8 +661,9 @@ jobs:
           # Every suite named in the filter must have executed a test, not just
           # some test somewhere: see scripts/assert-tests-ran.sh. A real test
           # failure above must still win even if the check itself passes.
+          # `serial` fixtures (ci-fixtures.json) run their suites one at a time.
           IFS='|' read -ra suites <<< "${{ matrix.filter }}"
-          swift test --enable-code-coverage --skip-build --xunit-output acceptance.xml --filter "${{ matrix.filter }}" 2>&1 \
+          swift test ${{ matrix.serial == '1' && '--no-parallel' || '' }} --enable-code-coverage --skip-build --xunit-output acceptance.xml --filter "${{ matrix.filter }}" 2>&1 \
             | tee acceptance.log || test_exit=$?
           scripts/assert-tests-ran.sh acceptance.xml "fixture ${{ matrix.fixture }} (filter ${{ matrix.filter }})" "${suites[@]}" || test_exit=1
 
@@ -993,7 +998,7 @@ jobs:
     name: Acceptance (${{ matrix.fixture }}) (Xcode 26.6)
     needs: matrix
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.timeoutMinutes }}
     strategy:
       fail-fast: false
       matrix:
@@ -1228,79 +1233,6 @@ jobs:
             build.log
             acceptance.log
 
-  # Separate from both `acceptance` and `ror-schemata-differential` for the same
-  # reason as the latter: it needs a real, non-default
-  # MUTANTKIT_SCHEMATA_RUNTIME_LIB_OVERRIDE layout that the plain matrix build+test
-  # steps never produce — here, BOTH the macOS archive (`swift build`'s normal
-  # product, needed as this suite's negative control) AND the iOS-Simulator archive
-  # (produced only by scripts/build-schemata-runtime.sh, which nothing else in CI
-  # runs) living side by side under one override directory, exactly the shape
-  # SchemataRuntimeLibraryLocator expects. An earlier draft of this feature had no
-  # job that actually exercised this combination in CI at all — the new acceptance
-  # suites existed but nothing wired MUTANTKIT_SCHEMATA_RUNTIME_LIB_OVERRIDE for
-  # them, so they would have failed closed with `missingOverride` the first time
-  # anyone ran them here, silently never proving anything past a developer's own
-  # laptop. This job is that wiring.
-  ios-simulator-schemata-runtime:
-    name: iOS-Simulator schemata runtime (build + link viability)
-    runs-on: xcode-27
-    # Same reasoning as `acceptance`'s own ceiling: real build/link/test
-    # work, bounded rather than unbounded.
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Same cache as release-validation.yml's jobs carry, for the same
-      # reason: the dependency resolve + checkout of swift-syntax is the
-      # bulk of the cold build this job pays on every run.
-      - name: Cache SwiftPM dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .build/checkouts
-            .build/repositories
-            ~/Library/Caches/org.swift.swiftpm
-          key: ${{ runner.os }}-spm-${{ hashFiles('Package.resolved') }}
-          restore-keys: |
-            ${{ runner.os }}-spm-
-      - name: Select pinned Xcode (27.0)
-        run: sudo xcode-select -s /Applications/Xcode_27.0.app
-      - name: Toolchain
-        run: swift --version && xcodebuild -version
-      - name: Build the macOS schemata runtime static library (this suite's negative control)
-        run: swift build -c release --product MutantKitSchemataRuntime
-      - name: Build the iOS-Simulator schemata runtime static library
-        run: scripts/build-schemata-runtime.sh "$GITHUB_WORKSPACE/.build/release"
-      - name: Build tests
-        shell: bash
-        run: |
-          set -o pipefail
-          swift build --build-tests 2>&1 | tee build.log
-      - name: iOS-Simulator runtime acceptance
-        shell: bash
-        env:
-          MUTANTKIT_ACCEPTANCE: "1"
-          MUTANTKIT_SCHEMATA_RUNTIME_LIB_OVERRIDE: ${{ github.workspace }}/.build/release
-        run: |
-          # `|| test_exit=$?` for the reason spelled out on the `Acceptance`
-          # step above: `shell: bash` runs with errexit on, which would end
-          # the step at the pipeline and skip `assert-tests-ran.sh`.
-          set -o pipefail
-          test_exit=0
-          swift test --xunit-output acceptance.xml --filter "SchemataIOSSimulatorRuntimeArtifactAcceptanceTests|SchemataIOSSimulatorRuntimeLinkAcceptanceTests" 2>&1 \
-            | tee acceptance.log || test_exit=$?
-          # P8: see scripts/assert-tests-ran.sh -- both named suites must execute.
-          scripts/assert-tests-ran.sh acceptance.xml "SchemataIOSSimulatorRuntime*AcceptanceTests" SchemataIOSSimulatorRuntimeArtifactAcceptanceTests SchemataIOSSimulatorRuntimeLinkAcceptanceTests || test_exit=1
-          exit $test_exit
-      - name: Upload failure logs
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ios-simulator-schemata-runtime-failure-logs
-          if-no-files-found: ignore
-          path: |
-            build.log
-            acceptance.log
-
   # The one required status. Every job it `needs` is unconditional and must
   # report `success`: a skip or a cancellation means something did not run,
   # which is precisely what must not pass unnoticed (including the `matrix`
@@ -1324,7 +1256,6 @@ jobs:
       - unit
       - acceptance
       - ror-schemata-differential
-      - ios-simulator-schemata-runtime
       - unit-xcode-26
       - acceptance-xcode-26
     if: always()

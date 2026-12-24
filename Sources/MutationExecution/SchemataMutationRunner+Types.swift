@@ -49,6 +49,24 @@ extension SchemataMutationRunner {
         /// Every `MutationID` such a chunk covered still appears,
         /// individually, in `isolatedFallbacks` above.
         public let infrastructureFallbackEvents: [SchemataInfrastructureFallbackEvent]
+        /// The run was cancelled: `results` holds only the mutations that settled before the cancel (every one of
+        /// their placements), and every other mutation was not executed. `isolatedFallbacks` are then the
+        /// fallbacks decided by those settled placements; no fallback portion runs after a cancel.
+        public let interrupted: Bool
+
+        init(
+            baseline: BaselineRecord, results: [MutationResult], multiTargetVerdicts: [MultiTargetVerdict],
+            isolatedFallbacks: [DynamicFallback], sharedChunkBuildFailureEvents: [SharedChunkBuildFailureEvent],
+            infrastructureFallbackEvents: [SchemataInfrastructureFallbackEvent], interrupted: Bool = false
+        ) {
+            self.baseline = baseline
+            self.results = results
+            self.multiTargetVerdicts = multiTargetVerdicts
+            self.isolatedFallbacks = isolatedFallbacks
+            self.sharedChunkBuildFailureEvents = sharedChunkBuildFailureEvents
+            self.infrastructureFallbackEvents = infrastructureFallbackEvents
+            self.interrupted = interrupted
+        }
     }
 
     /// One shared schemata chunk build (initial or mid-chunk recovery
@@ -202,14 +220,23 @@ extension SchemataMutationRunner {
 
     /// The worker budget split: `chunks` chunks run at once, each with `lanes` entry lanes, so `chunks * lanes` never
     /// exceeds `workers`. Fewer chunks than workers leave the rest of the budget to the lanes of the chunks that run.
+    ///
+    /// Each concurrently running chunk is a cold build of the module graph (a build slot is only reused by a chunk
+    /// that starts after another finished), which dwarfs the test time of a handful of mutants. So no more chunks run
+    /// at once than `mutants` can keep busy at `minMutantsPerChunk` each; the rest queue and reuse the first chunk's
+    /// build slot. Scheduling only: the chunks, their mutants and their verdicts are unchanged.
     struct WorkerSplit: Sendable {
+        static let minMutantsPerChunk = 8
+
         let workers: Int
         let chunks: Int
         let lanes: Int
 
-        init(workers: Int, chunks: Int) {
+        init(workers: Int, chunks: Int, mutants: Int, minMutantsPerChunk: Int = Self.minMutantsPerChunk) {
             self.workers = max(1, workers)
-            self.chunks = max(1, min(self.workers, chunks))
+            let per = max(1, minMutantsPerChunk)
+            let wanted = max(1, (mutants + per - 1) / per)
+            self.chunks = max(1, min(self.workers, chunks, wanted))
             lanes = self.workers / self.chunks
         }
     }
@@ -230,16 +257,18 @@ extension SchemataMutationRunner {
         var chunkProgress: ChunkProgress?
     }
 
-    /// Reports one chunk's mutants to the run's progress counter as each is
-    /// finalized, so a single chunk holding hundreds of mutants (one hour of
-    /// per-mutant test runs) is not silent until it ends. A chunk that stops
-    /// early (build failure, hang budget, containment) never reaches its
-    /// remaining entries; `topUp()` counts them so the counter always ends
-    /// at its total instead of stalling short, which reads like a hung run.
+    /// The chunk's one settle sink: each entry is finalized here exactly once, by either scheduler. It reports the
+    /// mutant to the run's progress counter, so a single chunk holding hundreds of mutants (one hour of per-mutant
+    /// test runs) is not silent until it ends, and keeps the outcome when the run was not cancelled yet. Swift sets
+    /// the cancel flag before the cancellation handlers terminate child processes, so an observation a termination
+    /// could have touched completes after the flag is set and is never kept. A chunk that stops early (build
+    /// failure, hang budget, containment) never reaches its remaining entries; `topUp()` counts them so the counter
+    /// always ends at its total instead of stalling short, which reads like a hung run.
     actor ChunkProgress {
         private let reporter: MutationModel.ProgressReporter?
         private let expected: Int
         private var reported = 0
+        private var settledBeforeCancel: [EntryRunOutcome] = []
 
         init(reporter: MutationModel.ProgressReporter?, expected: Int) {
             self.reporter = reporter
@@ -249,14 +278,19 @@ extension SchemataMutationRunner {
         /// Counts one entry; a `.verified` result's outcome feeds the
         /// killed/survived tally, an isolated fallback has none yet.
         func entrySettled(_ result: EntryRunOutcome?) async {
+            if let result, !Task.isCancelled { settledBeforeCancel.append(result) }
             guard reported < expected else { return }
             reported += 1
-            if case let .verified(settled)? = result {
+            // A completion after the cancel may be a termination artifact: counted, never tallied as an outcome.
+            if case let .verified(settled)? = result, !Task.isCancelled {
                 await reporter?.recordCompletion(outcome: settled.record.outcome)
             } else {
                 await reporter?.recordCompletion()
             }
         }
+
+        /// What settled before the run was cancelled.
+        var retained: [EntryRunOutcome] { settledBeforeCancel }
 
         /// Counts the entries this chunk never reached, after `runChunk` returns.
         func topUp() async {
@@ -292,6 +326,9 @@ extension SchemataMutationRunner {
         let record: VerifiedMutationRecord
         let durationSeconds: Double
         let testDurationSeconds: Double?
+        /// The raw observations `record` was verified from; `nil` for a record no cache may store (a chunk-level
+        /// or launch failure).
+        var observations: MutationObservations?
     }
 
     /// One mutation's `MultiTargetVerdict`, paired with the raw

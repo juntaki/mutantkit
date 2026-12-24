@@ -430,8 +430,8 @@ extension MutationRunner {
     ///     went through (see `WaveSurvivor.attempts`) — empty outside
     ///     wave-based early kill.
     ///   - appendCurrentAttempt: whether `run` itself is a NEW attempt to
-    ///     record (true for a real invocation: a wave's own test, or a
-    ///     standalone ground-truth verification) as opposed to a synthetic
+    ///     record (the default: every real invocation — a wave's own test, a batch, an
+    ///     isolated or standalone verification — so a report can name the tests that ran) as opposed to a synthetic
     ///     repackaging of a survivor's already-recorded last wave (the
     ///     `exhausted` case in `testOneWave`, where `run` merely restates
     ///     `priorTestAttempts`'s own last entry and appending it again would
@@ -446,7 +446,7 @@ extension MutationRunner {
         attribution: TestExecutionRecord.Attribution,
         testDurationSeconds: Double? = nil,
         priorTestAttempts: [TestAttemptEvidence] = [],
-        appendCurrentAttempt: Bool = false,
+        appendCurrentAttempt: Bool = true,
         currentAttemptWaveIndex: Int? = nil,
         witness explicitWitness: TestIdentifier? = nil,
         alreadyPreserved: ResultArtifactStore.Published? = nil
@@ -551,9 +551,11 @@ extension MutationRunner {
         // Tests a scheduling wrapper ran before `run` are real attempts too: which tests ran, in what
         // order, and which one detected.
         var testAttempts = priorTestAttempts + (run.precedingAttempts ?? [])
-        if appendCurrentAttempt || run.witnessTest != nil {
+        // Not a new attempt: an infrastructure failure never ran a test, and a scheduling wrapper's summary
+        // restates the per-test attempts it already put in `precedingAttempts`.
+        if (appendCurrentAttempt && run.status != .infrastructureFailure && run.precedingAttempts == nil) || run.witnessTest != nil {
             testAttempts.append(TestAttemptEvidence(
-                selectedTests: prepared.selectedTests?.map(\.onlyTestingArgument),
+                selectedTests: prepared.selectedTests?.map(\.onlyTestingArgument).sorted(),
                 status: run.status.rawValue,
                 summary: run.summary, command: run.command,
                 resultArtifact: resultArtifact?.reference, resultArtifactDigest: resultArtifact?.digest,

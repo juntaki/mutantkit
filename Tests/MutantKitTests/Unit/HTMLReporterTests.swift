@@ -10,6 +10,33 @@ import Testing
 /// suite holds it.
 @Suite("HTML reporter")
 struct HTMLReporterTests {
+    /// Unified-diff headers and hunk markers are styled apart from added and
+    /// removed lines, and blank diff lines survive as (empty) lines.
+    @Test("Diff lines get their header, hunk, added, removed and context classes")
+    func diffLinesAreClassified() throws {
+        let point = try makeAnchoredPoint()
+        let results = [
+            makeResult(
+                point: point,
+                outcome: .survived,
+                evidence: makeEvidence(diff: "--- a/F.swift\n+++ b/F.swift\n@@ -1,3 +1,3 @@\n ctx\n-old\n+new\n\n tail"),
+                diagnosis: "x"
+            )
+        ]
+
+        let html = try HTMLReporter().render(makeReport(plan: makePlan(mutations: [point]), results: results))
+
+        #expect(html.contains("<span class=\"diff-meta\">--- a/F.swift</span>"))
+        #expect(html.contains("<span class=\"diff-meta\">+++ b/F.swift</span>"))
+        #expect(html.contains("<span class=\"diff-meta\">@@ -1,3 +1,3 @@</span>"))
+        #expect(html.contains("<span class=\"diff-del\">-old</span>"))
+        #expect(html.contains("<span class=\"diff-add\">+new</span>"))
+        #expect(html.contains("<span class=\"diff-ctx\"> ctx</span>"))
+        #expect(html.contains(
+            "<span class=\"diff-add\">+new</span>\n<span class=\"diff-ctx\"></span>\n<span class=\"diff-ctx\"> tail</span>"
+        ))
+    }
+
     /// A surviving mutant whose source diff contains an inline `<script>` tag.
     /// The naive failure is to drop the diff verbatim into a `<pre>`, where it
     /// either breaks out of the element or, in some viewers, executes.

@@ -16,8 +16,7 @@ struct PerfCommand: ParsableCommand {
     var output: String?
 
     func run() throws {
-        let data = try Data(contentsOf: URL(fileURLWithPath: report))
-        let runReport = try RunReport.decode(from: data)
+        let runReport = try RunReport.load(path: report, json: false)
         print(try PerformanceReporter().render(runReport))
 
         if let output {

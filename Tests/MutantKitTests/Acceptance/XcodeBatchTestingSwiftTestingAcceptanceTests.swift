@@ -12,12 +12,12 @@ import Testing
 /// Whether the *batched* `OnlyTestIdentifiers` key needs the same `()` for a
 /// Swift Testing target had never been verified empirically — this is that
 /// verification, against a real `xcodebuild` batch run, mirroring
-/// `XcodeBatchTestingAcceptanceTests` exactly but for the
+/// `XcodeWaveEarlyKillAcceptanceTests` exactly but for the
 /// `SwiftTestingCheckoutDemo` scheme instead of `Checkout`.
 ///
 /// `SwiftTestingCheckoutTests` (`couponBelowBoundary`, `couponAtBoundary`)
 /// gives the same "two witnesses for one declaration" shape
-/// `XcodeBatchTestingAcceptanceTests` already relies on for
+/// `XcodeWaveEarlyKillAcceptanceTests` already relies on for
 /// `CheckoutTests`, so both of `canApplyCoupon(subtotal:)`'s mutants narrow
 /// to the same two tests and land in the same batch — the exact shape a
 /// silently-empty `OnlyTestIdentifiers` would misreport as
