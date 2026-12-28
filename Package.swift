@@ -355,7 +355,7 @@ let package = Package(
         // The one crypto API on every platform (`import Crypto`). Pinned to one
         // exact version so SHA-256 / hashing cannot move without a deliberate
         // edit here. 5.x needs Swift 6.2+ (Xcode 26+); 6.4.2 and 26.6 both qualify.
-        .package(url: "https://github.com/apple/swift-crypto.git", exact: "5.2.0")
+        .package(url: "https://github.com/apple/swift-crypto.git", exact: "5.4.0")
     ],
     targets: portableTargets + hostTargets
 )
